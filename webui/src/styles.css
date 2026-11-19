@@ -1,0 +1,224 @@
+/* InkFlow Flow 編輯器 — M1。深淺色跟隨系統，CJK 字體堆疊，列印僅輸出預覽。 */
+
+:root {
+  --bg: #ffffff;
+  --fg: #1f2328;
+  --pane-bg: #ffffff;
+  --divider: #d0d7de;
+  --status-bg: #f6f8fa;
+  --status-fg: #57606a;
+  --warn: #9a6700;
+  --error: #cf222e;
+  --accent: #0969da;
+  --katex-block-bg: #f6f8fa;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1117;
+    --fg: #e6edf3;
+    --pane-bg: #0d1117;
+    --divider: #30363d;
+    --status-bg: #161b22;
+    --status-fg: #8b949e;
+    --warn: #d29922;
+    --error: #f85149;
+    --accent: #58a6ff;
+    --katex-block-bg: #161b22;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: 'Microsoft JhengHei', '微軟正黑體', 'Noto Sans TC', 'PingFang TC',
+    system-ui, -apple-system, sans-serif;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+#app {
+  display: flex;
+  flex-direction: column;
+}
+
+#workspace {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: row;
+}
+
+#editor-pane {
+  width: 50%;
+  min-width: 0;
+  border-right: 1px solid var(--divider);
+  background: var(--pane-bg);
+  overflow: hidden;
+}
+
+#editor-pane .cm-editor {
+  height: 100%;
+  font-size: 15px;
+}
+
+#editor-pane .cm-editor.cm-focused {
+  outline: none;
+}
+
+#editor-pane .cm-content {
+  font-family: 'Microsoft JhengHei', '微軟正黑體', 'Noto Sans TC', 'PingFang TC',
+    ui-monospace, monospace;
+}
+
+#preview-pane {
+  width: 50%;
+  min-width: 0;
+  overflow-y: auto;
+  background: var(--pane-bg);
+}
+
+.preview-content {
+  padding: 16px 24px 64px;
+  line-height: 1.7;
+  word-wrap: break-word;
+}
+
+.preview-content h1,
+.preview-content h2,
+.preview-content h3,
+.preview-content h4 {
+  line-height: 1.3;
+  margin: 1.2em 0 0.5em;
+}
+
+.preview-content pre,
+.preview-content code {
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  background: var(--katex-block-bg);
+  border-radius: 4px;
+}
+
+.preview-content code {
+  padding: 0.1em 0.35em;
+}
+
+.preview-content pre {
+  padding: 10px 12px;
+  overflow-x: auto;
+}
+
+.preview-content pre code {
+  padding: 0;
+}
+
+.preview-content blockquote {
+  border-left: 3px solid var(--divider);
+  margin-left: 0;
+  padding-left: 1em;
+  color: var(--status-fg);
+}
+
+.katex-block {
+  display: block;
+  text-align: center;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.5em 0;
+  margin: 0.5em 0;
+  background: var(--katex-block-bg);
+  border-radius: 6px;
+}
+
+.status-bar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  height: 30px;
+  padding: 0 12px;
+  font-size: 12px;
+  background: var(--status-bg);
+  color: var(--status-fg);
+  border-top: 1px solid var(--divider);
+  flex: none;
+  user-select: none;
+}
+
+.status-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.status-dot.saved {
+  background: #1a1a1a;
+}
+
+@media (prefers-color-scheme: dark) {
+  .status-dot.saved {
+    background: #e6edf3;
+  }
+}
+
+.status-dot.saving {
+  background: #e36209; /* 橙 */
+}
+
+.status-warn {
+  color: var(--warn);
+}
+
+.status-error {
+  color: var(--error);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.download-btn {
+  margin-left: auto;
+  font-size: 12px;
+  padding: 2px 10px;
+  border: 1px solid var(--divider);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--status-fg);
+  cursor: pointer;
+}
+
+.download-btn:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+/* 列印：只輸出預覽（含數學字體），編輯區/狀態行隱藏 */
+@media print {
+  #editor-pane,
+  #status-bar {
+    display: none !important;
+  }
+
+  #preview-pane {
+    width: 100%;
+    overflow: visible;
+  }
+
+  .preview-content {
+    padding: 0;
+  }
+
+  .katex-block {
+    background: none;
+    break-inside: avoid;
+  }
+}
