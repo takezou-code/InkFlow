@@ -99,8 +99,7 @@ shared/       跨平臺共用（KMP）：協定、文件模型、儲存契約、
 ├── desktopApp/           Windows 桌面（鏡像）
 │   ├── smoke-test.ps1     打包後啟動檢查
 │   └── SYNC_PROTOCOL.md   協定真相來源
-├── shared/                跨平臺共用（KMP：android / jvm("desktop") / iosArm64 / iosSimulatorArm64）
-└── legacy-prototype/      早期原型，僅供參考
+└── shared/                跨平臺共用（KMP：android / jvm("desktop") / iosArm64 / iosSimulatorArm64）
 ```
 
 ---

@@ -30,6 +30,9 @@ local.properties
 # 只擋根目錄的 shot*.png —— 專案裡有真正的 png 資產（launcher icon、桌面 icon），
 # 用 *.png 會讓新資產被安靜地忽略掉.
 /shot*.png
+# agent 診斷截圖（ink_diag_*.png／railstate.png 曾被掃進過 status）
+/ink_diag_*.png
+/railstate.png
 
 # ─── 簽章／憑證（絕不提交，另行寄放）───
 *.pfx
