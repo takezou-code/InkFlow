@@ -123,6 +123,52 @@ class CalcEngineTest {
     }
 
     @Test
+    fun percentUsesCasioSemantics() {
+        // 加減以左邊為基準：100+10%＝110、100-10%＝90
+        assertClose(110.0, ok("100+10%"))
+        assertClose(90.0, ok("100-10%"))
+        // 乘除先化成小數：200×10%＝20
+        assertClose(20.0, ok("200*10%"))
+        assertClose(0.5, ok("50%"))
+        // 連續百分比以「上一個結果」為基準
+        assertClose(121.0, ok("100+10%+10%"))
+        // 括號不會把百分比變成小數：100+(10%) 仍是 110
+        assertClose(110.0, ok("100+(10%)"))
+        assertClose(90.0, ok("100-(10%)"))
+        // 負百分比照號碼走：100+-10%＝90、100--10%＝110
+        assertClose(90.0, ok("100+-10%"))
+        assertClose(110.0, ok("100--10%"))
+        // 左邊自己就是裸百分比時，先化成 0.1 再當基準
+        assertClose(0.105, ok("10%+5%"))
+        // 一旦進了乘除就沒有「基準值」可言：100 + 10%×2 = 100.2
+        assertClose(100.2, ok("100+10%*2"))
+        assertClose(0.0001, ok("1%*1%"))
+    }
+
+    @Test
+    fun inverseHyperbolicFunctions() {
+        assertClose(1.0, ok("sinh(asinh(1))"))
+        assertClose(0.5, ok("tanh(atanh(0.5))"))
+        assertEquals(0.0, ok("acosh(1)"), 0.0)
+        assertTrue(err("acosh(0)").contains("≥1"))
+        assertTrue(err("atanh(1)").isNotEmpty())
+    }
+
+    @Test
+    fun tanAtRightAngleIsUndefined() {
+        assertTrue(err("tan(90)").contains("定義"))
+        assertTrue(err("tan(π/2)", degrees = false).contains("定義"))
+        assertClose(1.0, ok("tan(45)"))
+    }
+
+    @Test
+    fun scientificExponentEntry() {
+        // EXP 鍵插入的是 ×10^：2×10³、2×10⁻³
+        assertClose(2000.0, ok("2*10^3"))
+        assertClose(0.002, ok("2*10^-3"))
+    }
+
+    @Test
     fun formatHidesBinaryNoiseAndSwitchesNotation() {
         assertEquals("0.3", CalcEngine.format(0.1 + 0.2))
         assertEquals("0.333333333333", CalcEngine.format(1.0 / 3.0))

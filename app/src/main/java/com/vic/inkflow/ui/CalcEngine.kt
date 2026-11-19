@@ -7,8 +7,11 @@ import kotlin.math.E
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.acos
+import kotlin.math.acosh
 import kotlin.math.asin
+import kotlin.math.asinh
 import kotlin.math.atan
+import kotlin.math.atanh
 import kotlin.math.cbrt
 import kotlin.math.ceil
 import kotlin.math.cos
@@ -49,8 +52,8 @@ internal enum class CalcNotation { AUTO, SCI, ENG }
  * 為什麼自己寫 parser 而不是 `ScriptEngine`／`eval`：平板端沒有 JS 引擎可以借用
  * （那個只在 WebView 裡），而 Android 的 `Rhino`／`ScriptEngine` 早就被移除；
  * 帶一個幾百 KB 的 expression library 進 APK 也不值得。這支支援的東西不多，
- * 剛好是一台工程計算機該有的：四則、括號、次方（右結合）、階乘、三角／對數／根號、
- * π／e、隱含乘法（`2π`、`3(1+2)`、`2sin(30)`），以及 DEG／RAD。
+ * 剛好是一台工程計算機該有的：四則、括號、次方（右結合）、階乘、百分比、三角／雙曲／
+ * 反三角／反雙曲、對數／根號、π／e、隱含乘法（`2π`、`3(1+2)`、`2sin(30)`），以及 DEG／RAD。
  *
  * **錯誤一律回 [CalcResult.Err]，不丟例外**：UI 把它顯示在結果行，使用者改一個字
  * 就重算，不會因為打錯一個括號整台計算機變空白。
@@ -80,7 +83,7 @@ internal object CalcEngine {
         if (src.isBlank()) return CalcResult.Err("空白")
         return try {
             val parser = Parser(src, degrees)
-            val value = parser.parseExpression()
+            val value = parser.parseExpression().resolved()
             parser.expectEnd()
             if (value.isNaN()) CalcResult.Err("結果不是數字") else CalcResult.Ok(value)
         } catch (e: CalcError) {
@@ -164,6 +167,16 @@ internal object CalcEngine {
     private class CalcError(override val message: String?) : Exception(message)
 
     /**
+     * 一個值＋「它是不是裸百分比」。
+     *
+     * `percent` 只在加減層有意義：`100+10%` 是 110，不是 100.1。
+     * 進了乘除／次方／函數就必須先 [resolved] 成小數，否則 `2×10%` 會變成 20。
+     */
+    private class Quantity(val value: Double, val percent: Boolean = false) {
+        fun resolved(): Double = if (percent) value / 100.0 else value
+    }
+
+    /**
      * 遞迴下降 parser。
      *
      * 文法（由寬到窄）：
@@ -172,25 +185,46 @@ internal object CalcEngine {
      * term       := unary (('*' | '/') unary | 隱含乘法)*
      * unary      := ('+' | '-') unary | power
      * power      := postfix ('^' unary)?        // 右結合，且容許 2^-3
-     * postfix    := primary ('!')*
+     * postfix    := primary ('!' | '%')*
      * primary    := 數字 | 常數 | 函數 '(' expression ')' | '(' expression ')'
      * ```
      * `-2^2` 因此是 −4（一元負號比次方鬆），與多數工程計算機一致；
      * 要 (−2)² 就自己加括號。
+     *
+     * `%` 採 Casio ClassWiz 的語意（不是單純 ÷100）：
+     * `100+10%` = 110、`100-10%` = 90、`200×10%` = 20、單獨 `50%` = 0.5。
+     * 因此 term 要保留「這一項是裸百分比」的旗標，只有加減層看得到它；
+     * 一旦進了乘除、次方或函數，就先化成小數。
      */
     private class Parser(private val text: String, private val degrees: Boolean) {
         private var index = 0
 
-        fun parseExpression(): Double {
+        fun parseExpression(): Quantity {
             var value = parseTerm()
             while (true) {
                 skipSpaces()
                 when (peek()) {
-                    '+' -> { index++; value += parseTerm() }
-                    '-' -> { index++; value -= parseTerm() }
+                    '+' -> { index++; value = addPercent(value, parseTerm(), subtract = false) }
+                    '-' -> { index++; value = addPercent(value, parseTerm(), subtract = true) }
                     else -> return value
                 }
             }
+        }
+
+        /**
+         * `a ± b%` 以 a 為基準；`a ± b` 就是普通加減。
+         *
+         * 左邊自己就是裸百分比時（`10%+5%`）先化成 0.1 再當基準＝0.105：
+         * 「10% 再加它的 5%」比「0.1+0.05」更符合百分比鍵的直覺。
+         */
+        private fun addPercent(base: Quantity, rhs: Quantity, subtract: Boolean): Quantity {
+            if (rhs.percent) {
+                val factor = 1.0 + (if (subtract) -rhs.value else rhs.value) / 100.0
+                return Quantity(base.resolved() * factor)
+            }
+            return Quantity(
+                if (subtract) base.resolved() - rhs.resolved() else base.resolved() + rhs.resolved()
+            )
         }
 
         fun expectEnd() {
@@ -198,68 +232,75 @@ internal object CalcEngine {
             if (index < text.length) fail("看不懂的「${text.substring(index)}」")
         }
 
-        private fun parseTerm(): Double {
+        private fun parseTerm(): Quantity {
             var value = parseUnary()
             while (true) {
                 skipSpaces()
                 when {
-                    peek() == '*' -> { index++; value *= parseUnary() }
+                    peek() == '*' -> { index++; value = multiplied(value, parseUnary()) }
                     peek() == '/' -> {
                         index++
-                        val divisor = parseUnary()
+                        val divisor = parseUnary().resolved()
                         if (divisor == 0.0) fail("除以零")
-                        value /= divisor
+                        value = Quantity(value.resolved() / divisor)
                     }
                     // 隱含乘法：2π、3(1+2)、2sin(30)。工程計算機沒有這條會很難用。
-                    startsPrimary() -> value *= parseUnary()
+                    startsPrimary() -> value = multiplied(value, parseUnary())
                     else -> return value
                 }
             }
         }
 
-        private fun parseUnary(): Double {
+        /** 乘除會把裸百分比化掉：`200×10%` 是 200×0.1，不是 200×10。 */
+        private fun multiplied(a: Quantity, b: Quantity): Quantity =
+            Quantity(a.resolved() * b.resolved())
+
+        private fun parseUnary(): Quantity {
             skipSpaces()
             return when (peek()) {
                 '+' -> { index++; parseUnary() }
-                '-' -> { index++; -parseUnary() }
+                '-' -> { index++; val inner = parseUnary(); Quantity(-inner.value, inner.percent) }
                 else -> parsePower()
             }
         }
 
-        private fun parsePower(): Double {
+        private fun parsePower(): Quantity {
             val base = parsePostfix()
             skipSpaces()
             if (peek() != '^') return base
             index++
-            val exponent = parseUnary()
-            if (base < 0 && exponent != floor(exponent)) fail("負數的無理次方沒有實數解")
-            return base.pow(exponent)
+            val exponent = parseUnary().resolved()
+            if (base.resolved() < 0 && exponent != floor(exponent)) fail("負數的無理次方沒有實數解")
+            return Quantity(base.resolved().pow(exponent))
         }
 
-        private fun parsePostfix(): Double {
+        private fun parsePostfix(): Quantity {
             var value = parsePrimary()
             while (true) {
                 skipSpaces()
-                if (peek() != '!') return value
-                index++
-                value = factorial(value)
+                when (peek()) {
+                    '!' -> { index++; value = Quantity(factorial(value.resolved())) }
+                    '%' -> { index++; value = Quantity(value.resolved(), percent = true) }
+                    else -> return value
+                }
             }
         }
 
-        private fun parsePrimary(): Double {
+        private fun parsePrimary(): Quantity {
             skipSpaces()
             val ch = peek()
             return when {
                 ch == '(' -> {
                     index++
+                    // 括號不改變「裸百分比」的身份：`100+(10%)` 與 `100+10%` 都是 110。
                     val value = parseExpression()
                     skipSpaces()
                     if (peek() != ')') fail("缺少 )")
                     index++
                     value
                 }
-                ch.isDigit() || ch == '.' -> parseNumber()
-                ch == 'π' -> { index++; PI }
+                ch.isDigit() || ch == '.' -> Quantity(parseNumber())
+                ch == 'π' -> { index++; Quantity(PI) }
                 ch.isLetter() || ch == '√' || ch == '∛' -> parseIdentifier()
                 ch == '\u0000' -> fail("算式不完整")
                 else -> fail("看不懂的字元「$ch」")
@@ -287,7 +328,7 @@ internal object CalcEngine {
             return raw.toDoubleOrNull() ?: fail("數字「$raw」看不懂")
         }
 
-        private fun parseIdentifier(): Double {
+        private fun parseIdentifier(): Quantity {
             val start = index
             // 名稱可以含數字：`log2`、`log10` 都是真實存在的函數名。
             // 只有**開頭**必須是字母（數字開頭的一律走 parseNumber）。
@@ -299,20 +340,22 @@ internal object CalcEngine {
             val name = text.substring(start, index).lowercase()
             skipSpaces()
             if (peek() != '(') {
-                return when (name) {
-                    "e" -> E
-                    "pi", "π" -> PI
-                    "tau" -> PI * 2
-                    "ans" -> fail("ANS 要先按過一次＝")
-                    else -> fail("「$name」缺少 (")
-                }
+                return Quantity(
+                    when (name) {
+                        "e" -> E
+                        "pi", "π" -> PI
+                        "tau" -> PI * 2
+                        "ans" -> fail("ANS 要先按過一次＝")
+                        else -> fail("「$name」缺少 (")
+                    }
+                )
             }
             index++
-            val argument = parseExpression()
+            val argument = parseExpression().resolved()
             skipSpaces()
             if (peek() != ')') fail("$name( 缺少 )")
             index++
-            return applyFunction(name, argument)
+            return Quantity(applyFunction(name, argument))
         }
 
         private fun applyFunction(name: String, x: Double): Double {
@@ -321,7 +364,12 @@ internal object CalcEngine {
             return when (name) {
                 "sin" -> sin(toRadians(x))
                 "cos" -> cos(toRadians(x))
-                "tan" -> tan(toRadians(x))
+                "tan" -> {
+                    // tan(90°) 在 double 裡是 1.6e16 這種垃圾值；工程計算機一律回「沒有定義」。
+                    val radians = toRadians(x)
+                    if (abs(cos(radians)) < 1e-12) fail("tan 在此角度沒有定義")
+                    tan(radians)
+                }
                 "asin" -> {
                     if (x < -1 || x > 1) fail("asin 只吃 −1..1")
                     fromRadians(asin(x))
@@ -334,6 +382,9 @@ internal object CalcEngine {
                 "sinh" -> sinh(x)
                 "cosh" -> cosh(x)
                 "tanh" -> tanh(x)
+                "asinh" -> asinh(x)
+                "acosh" -> { if (x < 1) fail("acosh 只吃 ≥1"); acosh(x) }
+                "atanh" -> { if (x <= -1 || x >= 1) fail("atanh 只吃 −1..1（不含端點）"); atanh(x) }
                 "ln" -> { if (x <= 0) fail("ln 只吃正數"); ln(x) }
                 "log" -> { if (x <= 0) fail("log 只吃正數"); log10(x) }
                 "log2" -> { if (x <= 0) fail("log2 只吃正數"); log2(x) }

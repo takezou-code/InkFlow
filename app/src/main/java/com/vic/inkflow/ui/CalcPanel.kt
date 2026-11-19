@@ -3,6 +3,7 @@ package com.vic.inkflow.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,8 +12,11 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -28,7 +32,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -39,6 +45,18 @@ import dev.chrisbanes.haze.HazeState
 
 /** 計算機的歷史一筆：左邊是算式原樣，右邊是收斂後的結果。 */
 internal data class CalcHistoryEntry(val expression: String, val result: String)
+
+/**
+ * 鍵盤尺寸：七列固定高度。
+ *
+ * 這些不是魔術數字，是「數字鍵要大到不用看也能按」與「對話框不能高過平板」的交集：
+ * 46dp 的鍵面、7dp 的鍵距；歷史面板用同一個高度，切換時對話框不會跳。
+ */
+private val CalcKeyHeight = 46.dp
+
+private val CalcKeyGap = 7.dp
+
+private val CalcKeypadHeight = (46 * 7 + 7 * 6).dp
 
 /**
  * 工程計算機的輸入狀態。
@@ -65,6 +83,14 @@ internal class CalcSession {
         private set
 
     var notation by mutableStateOf(CalcNotation.AUTO)
+        private set
+
+    /** 雙曲函數層：sin/cos/tan 的鍵面換成 sinh/cosh/tanh（2nd 再給反雙曲）。 */
+    var hyp by mutableStateOf(false)
+        private set
+
+    /** 歷史面板是否展開。與算式狀態一起留在 session，關掉對話框再開仍然記得。 */
+    var showHistory by mutableStateOf(false)
         private set
 
     var memory by mutableStateOf<Double?>(null)
@@ -94,30 +120,103 @@ internal class CalcSession {
          * 比對時取最長的那個，所以 `asin(` 不會被誤認成 `sin(`。
          */
         val FUNCTION_TOKENS = listOf(
-            "asin(", "acos(", "atan(", "sinh(", "cosh(", "tanh(",
+            "asinh(", "acosh(", "atanh(", "asin(", "acos(", "atan(",
+            "sinh(", "cosh(", "tanh(",
             "sqrt(", "cbrt(", "log2(", "round(", "floor(", "ceil(", "exp(", "abs(",
-            "sin(", "cos(", "tan(", "log(", "ln(", "√(", "∛("
+            "sin(", "cos(", "tan(", "log(", "ln(", "√(", "∛(", "*10^"
         )
     }
 
     fun insert(text: String) {
         if (text.isEmpty()) return
         error = null
+        showHistory = false
         if (second) second = false
         if (justEvaluated) {
             justEvaluated = false
-            val continuesResult = text.first() in "+-*/^!"
+            val continuesResult = text.first() in "+-*/^!%"
             if (!continuesResult) expression = ""
         }
         if (text == ".") {
-            val currentNumber = expression.takeLastWhile { it.isDigit() || it == '.' }
-            if (currentNumber.contains('.')) return
-            if (currentNumber.isEmpty()) {
-                expression += "0."
-                return
+            val literal = currentNumberLiteral()
+            val literalStart = expression.length - literal.length
+            // 同一個數只能有一個小數點；指數（1e-3、10^3）後面也不能再補小數點。
+            if (literal.contains('.') || literal.contains('e') || literal.contains('E')) return
+            val isPowerExponent = literalStart > 0 && (
+                expression[literalStart - 1] == '^' ||
+                    (
+                        literalStart >= 2 &&
+                            (expression[literalStart - 1] == '+' || expression[literalStart - 1] == '-') &&
+                            expression[literalStart - 2] == '^'
+                        )
+                )
+            if (literal.isNotEmpty() && isPowerExponent) return
+            when {
+                literal.isNotEmpty() -> expression += "."
+                expression.isEmpty() || expression.last() in "+-*/^(" -> expression += "0."
+                // π、)、!、% 後面接小數點會變成看不懂的算式，直接忽略。
+                else -> return
             }
+            return
+        }
+        if (text == "%") {
+            insertPercent()
+            return
         }
         expression += text
+    }
+
+    /**
+     * `%`：只接在「已經有一個值」後面（數字、右括號、π、e、!、%）。
+     * 空白或運算子尾端按了不會產生壞算式。
+     */
+    fun insertPercent() {
+        error = null
+        second = false
+        showHistory = false
+        val last = expression.lastOrNull() ?: return
+        if (last.isDigit() || last == ')' || last == 'π' || last == 'e' || last == '!' || last == '%') {
+            // 按＝之後再按 %：把「結果的百分比」直接算成新結果（15 → 0.15），
+            // 下一個數字才會從頭開始，而不是接到結果後面變成隱含乘法。
+            val wasEvaluated = justEvaluated
+            expression += "%"
+            justEvaluated = false
+            if (wasEvaluated) evaluateNow()
+        }
+    }
+
+    /**
+     * `EXP`：插入 `×10^`，也就是科學記號的指數入口。
+     * 算式空白或停在運算子後面時補一個 `1`，避免產生 `*10^` 這種開頭壞算式。
+     */
+    fun insertExponent() {
+        error = null
+        second = false
+        showHistory = false
+        if (justEvaluated) justEvaluated = false
+        val trimmed = expression.trimEnd()
+        val needsOne = trimmed.isEmpty() || trimmed.last() in "+-*/^("
+        expression += if (needsOne) "1*10^" else "*10^"
+    }
+
+    /** 從目前位置往左切出「這一個數字字面量」（含 1e-3 這種指數形式）。 */
+    private fun currentNumberLiteral(): String {
+        var i = expression.length
+        var exponentSignSeen = false
+        while (i > 0) {
+            val ch = expression[i - 1]
+            when {
+                ch.isDigit() || ch == '.' -> i--
+                (ch == '+' || ch == '-') && !exponentSignSeen &&
+                    i >= 2 && (expression[i - 2] == 'e' || expression[i - 2] == 'E') -> {
+                    exponentSignSeen = true
+                    i--
+                }
+                else -> break
+            }
+        }
+        if (i > 0 && (expression[i - 1] == 'e' || expression[i - 1] == 'E')) i--
+        return expression.substring(i)
     }
 
     fun clear() {
@@ -164,8 +263,28 @@ internal class CalcSession {
         }
     }
 
+    fun toggleHyp() {
+        error = null
+        hyp = !hyp
+    }
+
+    fun toggleHistory() {
+        error = null
+        showHistory = !showHistory
+    }
+
+    fun clearHistory() {
+        history = emptyList()
+    }
+
     fun evaluateNow() {
         second = false
+        // 空白按＝不該跳「空白」錯誤；連按＝也不該重複記同一筆歷史。
+        if (justEvaluated) return
+        if (expression.isBlank()) {
+            error = null
+            return
+        }
         when (val result = CalcEngine.evaluate(expression, degrees)) {
             is CalcResult.Ok -> {
                 val text = CalcEngine.format(result.value, notation)
@@ -192,7 +311,9 @@ internal class CalcSession {
     fun recall(entry: CalcHistoryEntry) {
         expression = entry.expression
         justEvaluated = false
+        second = false
         error = null
+        showHistory = false
     }
 
     fun memoryAdd() {
@@ -269,10 +390,24 @@ internal fun EngineeringCalculatorDialog(
             hazeState = hazeState,
             title = { Text("工程計算機") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // 平板橫放 + 系統大字級時，面板可能高過可用高度；留一個「可捲動」的退路，
+                // 正常字級下內容比上限矮，捲動條不會出現。
+                val maxContentHeight = (LocalConfiguration.current.screenHeightDp - 190)
+                    .coerceAtLeast(240).dp
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = maxContentHeight)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
                     CalcScreen(session, isDark)
+                    CalcUtilityRow(session, isDark)
                     CalcMemoryRow(session, isDark)
-                    CalcKeypad(session, isDark)
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        if (session.showHistory) CalcHistoryPanel(session, isDark)
+                        else CalcKeypad(session, isDark)
+                    }
                 }
             },
             buttons = {
@@ -306,13 +441,13 @@ private fun Modifier.calculatorScreen(isDark: Boolean): Modifier {
         .drawBehind {
             val corner = CornerRadius(radius.toPx(), radius.toPx())
             drawRoundRect(
-                color = if (isDark) Color.Black.copy(alpha = 0.34f) else Color.White.copy(alpha = 0.60f),
+                color = if (isDark) Color.Black.copy(alpha = 0.52f) else Color.White.copy(alpha = 0.88f),
                 cornerRadius = corner
             )
             drawRoundRect(
                 brush = Brush.verticalGradient(
-                    0f to Color.Black.copy(alpha = if (isDark) 0.30f else 0.14f),
-                    0.5f to Color.Transparent
+                    0f to Color.Black.copy(alpha = if (isDark) 0.38f else 0.16f),
+                    0.55f to Color.Transparent
                 ),
                 cornerRadius = corner
             )
@@ -325,7 +460,7 @@ private fun Modifier.calculatorScreen(isDark: Boolean): Modifier {
                 cornerRadius = corner
             )
             drawRoundRect(
-                color = ink.copy(alpha = 0.10f),
+                color = ink.copy(alpha = 0.16f),
                 cornerRadius = corner,
                 style = Stroke(width = 1.dp.toPx())
             )
@@ -350,7 +485,7 @@ private fun CalcScreen(session: CalcSession, isDark: Boolean) {
 
     val expressionText = when {
         showingResult && last != null -> "${last.expression} ="
-        session.expression.isBlank() -> "0"
+        session.expression.isBlank() -> ""
         else -> session.expression
     }
     val resultText = when {
@@ -403,24 +538,31 @@ private fun CalcScreen(session: CalcSession, isDark: Boolean) {
         Text(
             text = expressionText,
             modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-            style = MaterialTheme.typography.titleMedium,
-            color = ink.copy(alpha = 0.66f),
+            style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp),
+            color = ink.copy(alpha = 0.78f),
             textAlign = TextAlign.End,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
-        // 結果字級隨位數縮：12 位以上的科學記號不能把它撐出面板（各家計算機的共同做法）
+        // 結果字級隨位數縮：12 位以上的科學記號不能把它撐出面板（各家計算機的共同做法）。
+        // tnum＝每個數字等寬，按鍵時結果不會左右跳。
+        val resultDisplay = errorText?.let { "⚠ $it" }
+            ?: resultText
+            ?: if (session.expression.isBlank()) "0" else ""
         val big = when {
-            errorText != null -> 18.sp
-            resultText == null -> 26.sp
-            resultText.length <= 10 -> 36.sp
-            resultText.length <= 14 -> 28.sp
-            else -> 22.sp
+            errorText != null -> 17.sp
+            resultDisplay.length <= 9 -> 40.sp
+            resultDisplay.length <= 13 -> 32.sp
+            else -> 25.sp
         }
         Text(
-            text = errorText ?: resultText ?: "",
-            modifier = Modifier.fillMaxWidth().height(46.dp),
-            style = MaterialTheme.typography.headlineSmall.copy(fontSize = big),
+            text = resultDisplay,
+            modifier = Modifier.fillMaxWidth().height(50.dp),
+            style = MaterialTheme.typography.headlineSmall.copy(
+                fontSize = big,
+                fontWeight = FontWeight.Bold,
+                fontFeatureSettings = "tnum"
+            ),
             color = if (errorText != null) MaterialTheme.colorScheme.error else accent,
             textAlign = TextAlign.End,
             maxLines = 1,
@@ -440,7 +582,7 @@ private fun StatusChip(
     val ink = glassContentColor(isDark)
     Box(
         modifier = Modifier
-            .height(24.dp)
+            .height(26.dp)
             .clip(ShapeMd)
             .then(if (active) Modifier.glassSelectionPill(ShapeMd) else Modifier.fauxGlassPanel(isDark, ShapeMd))
             .glassClickable(onClick = onClick, shape = ShapeMd)
@@ -449,8 +591,8 @@ private fun StatusChip(
     ) {
         Text(
             text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (active) GlassSelectionInk else ink.copy(alpha = 0.72f),
+            style = MaterialTheme.typography.labelMedium,
+            color = if (active) GlassSelectionInk else ink.copy(alpha = 0.85f),
             maxLines = 1
         )
     }
@@ -476,7 +618,7 @@ private fun MemChip(label: String, isDark: Boolean, onClick: () -> Unit) {
     val ink = glassContentColor(isDark)
     Box(
         modifier = Modifier
-            .height(24.dp)
+            .height(26.dp)
             .fauxGlassPanel(isDark, ShapeMd)
             .glassClickable(onClick = onClick, shape = ShapeMd)
             .padding(horizontal = 10.dp),
@@ -484,48 +626,241 @@ private fun MemChip(label: String, isDark: Boolean, onClick: () -> Unit) {
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = ink.copy(alpha = 0.78f),
+            style = MaterialTheme.typography.labelMedium,
+            color = ink.copy(alpha = 0.86f),
             maxLines = 1
         )
     }
 }
 
+/**
+ * 工具列：ANS／EXP／hyp／歷史。
+ *
+ * 這些是「取用與模式」而不是每次都要按的數字，所以放在主鍵盤上方、做成等寬的鍵面：
+ * 塞進主鍵盤只會把數字鍵擠小，正是這次要修的可讀性問題。
+ */
+@Composable
+private fun CalcUtilityRow(session: CalcSession, isDark: Boolean) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(CalcKeyGap)
+    ) {
+        UtilityChip(
+            label = "ANS",
+            isDark = isDark,
+            active = false,
+            modifier = Modifier.weight(1f),
+            onClick = session::insertAnswer
+        )
+        UtilityChip(
+            label = "EXP",
+            isDark = isDark,
+            active = false,
+            modifier = Modifier.weight(1f),
+            onClick = session::insertExponent
+        )
+        UtilityChip(
+            label = "hyp",
+            isDark = isDark,
+            active = session.hyp,
+            modifier = Modifier.weight(1f),
+            onClick = session::toggleHyp
+        )
+        UtilityChip(
+            label = "歷史",
+            isDark = isDark,
+            active = session.showHistory,
+            modifier = Modifier.weight(1f),
+            onClick = session::toggleHistory
+        )
+    }
+}
+
+/** 工具列的一顆鍵：比記憶體列高、比主鍵盤矮，字級仍以讀得清楚為準。 */
+@Composable
+private fun UtilityChip(
+    label: String,
+    isDark: Boolean,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val ink = glassContentColor(isDark)
+    val accent = MaterialTheme.colorScheme.primary
+    Box(
+        modifier = modifier
+            .height(34.dp)
+            .clip(ShapeMd)
+            .then(
+                if (active) Modifier.glassSelectionPill(ShapeMd)
+                else Modifier.fauxGlassPanel(isDark, ShapeMd)
+            )
+            .background(
+                if (active) Color.Transparent
+                else accent.copy(alpha = if (isDark) 0.10f else 0.07f),
+                ShapeMd
+            )
+            .glassClickable(onClick = onClick, shape = ShapeMd),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = if (active) GlassSelectionInk else ink.copy(alpha = 0.92f),
+            maxLines = 1
+        )
+    }
+}
+
+/**
+ * 歷史面板：與主鍵盤同高，切換時對話框不跳版。
+ *
+ * 點一筆＝把算式叫回蟳幕改（`recall`）；歷史只存在這次工作階段，
+ * 不做資料庫——計算機的歷史是「剛才算到哪」，不是文件內容。
+ */
+@Composable
+private fun CalcHistoryPanel(session: CalcSession, isDark: Boolean) {
+    val ink = glassContentColor(isDark)
+    val accent = MaterialTheme.colorScheme.primary
+    // 不用 LazyColumn：歷史最多 20 筆，外層已經是 verticalScroll；
+    // 兩個同向捲動容器疊在一起會互搶手勢（reviewer 抓到的 nested scroll）。
+    Column(modifier = Modifier.fillMaxWidth().heightIn(min = CalcKeypadHeight)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "歷史紀錄",
+                style = MaterialTheme.typography.labelLarge,
+                color = ink.copy(alpha = 0.88f)
+            )
+            Spacer(Modifier.weight(1f))
+            if (session.history.isNotEmpty()) {
+                GlassTextButton(text = "清空", onClick = session::clearHistory, color = accent)
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        if (session.history.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(CalcKeypadHeight - 42.dp)
+                    .clip(ShapeMd)
+                    .fauxGlassPanel(isDark, ShapeMd),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "按 = 之後，算式會留在這裡",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = ink.copy(alpha = 0.68f)
+                )
+            }
+        } else {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                session.history.forEach { entry ->
+                    Column {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(ShapeMd)
+                                .glassClickable(onClick = { session.recall(entry) }, shape = ShapeMd)
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = entry.expression,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ink.copy(alpha = 0.74f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "= ${entry.result}",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
+                                    color = accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = "↩",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = ink.copy(alpha = 0.38f)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(1.dp)
+                                .background(ink.copy(alpha = 0.08f))
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun CalcKeypad(session: CalcSession, isDark: Boolean) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(CalcKeyGap)) {
         CalcRow {
             CalcKey("2nd", isDark = isDark, tier = CalcKeyTier.FUNCTION, active = session.second, modifier = Modifier.weight(1f)) {
                 session.toggleSecond()
             }
-            // 三角三鍵：2nd 是反三角（實體機的小字慣例）
-            CalcKey("sin", alt = "sin⁻¹", isDark = isDark, tier = CalcKeyTier.FUNCTION, modifier = Modifier.weight(1f)) {
-                session.insert(if (session.second) "asin(" else "sin(")
+            // 三角三鍵：2nd＝反三角；hyp 開關＝雙曲（2nd 再給反雙曲）。
+            val sinBase = if (session.hyp) "sinh" else "sin"
+            val cosBase = if (session.hyp) "cosh" else "cos"
+            val tanBase = if (session.hyp) "tanh" else "tan"
+            CalcKey(sinBase, alt = "$sinBase⁻¹", isDark = isDark, tier = CalcKeyTier.FUNCTION, active = session.second, modifier = Modifier.weight(1f)) {
+                session.insert(
+                    when {
+                        session.hyp && session.second -> "asinh("
+                        session.hyp -> "sinh("
+                        session.second -> "asin("
+                        else -> "sin("
+                    }
+                )
             }
-            CalcKey("cos", alt = "cos⁻¹", isDark = isDark, tier = CalcKeyTier.FUNCTION, modifier = Modifier.weight(1f)) {
-                session.insert(if (session.second) "acos(" else "cos(")
+            CalcKey(cosBase, alt = "$cosBase⁻¹", isDark = isDark, tier = CalcKeyTier.FUNCTION, active = session.second, modifier = Modifier.weight(1f)) {
+                session.insert(
+                    when {
+                        session.hyp && session.second -> "acosh("
+                        session.hyp -> "cosh("
+                        session.second -> "acos("
+                        else -> "cos("
+                    }
+                )
             }
-            CalcKey("tan", alt = "tan⁻¹", isDark = isDark, tier = CalcKeyTier.FUNCTION, modifier = Modifier.weight(1f)) {
-                session.insert(if (session.second) "atan(" else "tan(")
+            CalcKey(tanBase, alt = "$tanBase⁻¹", isDark = isDark, tier = CalcKeyTier.FUNCTION, active = session.second, modifier = Modifier.weight(1f)) {
+                session.insert(
+                    when {
+                        session.hyp && session.second -> "atanh("
+                        session.hyp -> "tanh("
+                        session.second -> "atan("
+                        else -> "tan("
+                    }
+                )
             }
-            CalcKey("ln", alt = "eˣ", isDark = isDark, tier = CalcKeyTier.FUNCTION, modifier = Modifier.weight(1f)) {
+            CalcKey("ln", alt = "eˣ", isDark = isDark, tier = CalcKeyTier.FUNCTION, active = session.second, modifier = Modifier.weight(1f)) {
                 session.insert(if (session.second) "exp(" else "ln(")
             }
         }
         CalcRow {
-            CalcKey("x²", alt = "x³", isDark = isDark, tier = CalcKeyTier.FUNCTION, modifier = Modifier.weight(1f)) {
+            CalcKey("x²", alt = "x³", isDark = isDark, tier = CalcKeyTier.FUNCTION, active = session.second, modifier = Modifier.weight(1f)) {
                 session.insert(if (session.second) "^3" else "^2")
             }
             CalcKey("xʸ", isDark = isDark, tier = CalcKeyTier.FUNCTION, modifier = Modifier.weight(1f)) {
                 session.insert("^")
             }
-            CalcKey("√", alt = "∛", isDark = isDark, tier = CalcKeyTier.FUNCTION, modifier = Modifier.weight(1f)) {
+            CalcKey("√", alt = "∛", isDark = isDark, tier = CalcKeyTier.FUNCTION, active = session.second, modifier = Modifier.weight(1f)) {
                 session.insert(if (session.second) "∛(" else "√(")
             }
             CalcKey("x!", isDark = isDark, tier = CalcKeyTier.FUNCTION, modifier = Modifier.weight(1f)) {
                 session.insert("!")
             }
-            CalcKey("log", alt = "10ˣ", isDark = isDark, tier = CalcKeyTier.FUNCTION, modifier = Modifier.weight(1f)) {
+            CalcKey("log", alt = "10ˣ", isDark = isDark, tier = CalcKeyTier.FUNCTION, active = session.second, modifier = Modifier.weight(1f)) {
                 session.insert(if (session.second) "10^" else "log(")
             }
         }
@@ -584,8 +919,8 @@ private fun CalcKeypad(session: CalcSession, isDark: Boolean) {
             CalcKey(".", isDark = isDark, tier = CalcKeyTier.DIGIT, modifier = Modifier.weight(1f)) {
                 session.insert(".")
             }
-            CalcKey("ANS", isDark = isDark, tier = CalcKeyTier.OPERATOR, modifier = Modifier.weight(1f)) {
-                session.insertAnswer()
+            CalcKey("%", isDark = isDark, tier = CalcKeyTier.OPERATOR, modifier = Modifier.weight(1f)) {
+                session.insertPercent()
             }
             CalcKey("+", isDark = isDark, tier = CalcKeyTier.OPERATOR, modifier = Modifier.weight(1f)) {
                 session.insert("+")
@@ -608,7 +943,7 @@ private fun RowScope.DigitKey(label: String, session: CalcSession, isDark: Boole
 private fun CalcRow(content: @Composable RowScope.() -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(CalcKeyGap),
         content = content
     )
 }
@@ -646,28 +981,44 @@ private fun CalcKey(
 ) {
     val accent = MaterialTheme.colorScheme.primary
     val ink = glassContentColor(isDark)
-    val tint = when (tier) {
-        CalcKeyTier.FUNCTION -> accent.copy(alpha = if (isDark) 0.04f else 0.02f)
-        CalcKeyTier.DIGIT -> Color.Transparent
-        CalcKeyTier.OPERATOR -> accent.copy(alpha = if (isDark) 0.13f else 0.09f)
+    // 2nd 只作用在「下一顆有替代功能的鍵」：主/副標籤互換，但不要把整排鍵都點亮，
+    // 否則使用者分不清哪個是模式、哪個是按鍵。
+    val swap = active && alt != null
+    val selected = tier == CalcKeyTier.ACCENT || (active && alt == null)
+    // 鍵面一定要有「實體」：純透明鍵壓在玻璃對話框上會整顆消失（實機回報）。
+    val face = when (tier) {
+        CalcKeyTier.FUNCTION -> accent.copy(alpha = if (isDark) 0.18f else 0.12f)
+        CalcKeyTier.DIGIT -> Color.White.copy(alpha = if (isDark) 0.14f else 0.94f)
+        CalcKeyTier.OPERATOR -> accent.copy(alpha = if (isDark) 0.30f else 0.20f)
         CalcKeyTier.ACCENT -> Color.Transparent
     }
+    val edge = if (isDark) Color.White.copy(alpha = 0.16f) else ink.copy(alpha = 0.16f)
     val mainColor = when (tier) {
-        CalcKeyTier.FUNCTION -> ink.copy(alpha = 0.78f)
+        CalcKeyTier.FUNCTION -> ink.copy(alpha = 0.92f)
         CalcKeyTier.DIGIT -> ink
         CalcKeyTier.OPERATOR -> accent
         CalcKeyTier.ACCENT -> GlassSelectionInk
     }
-    val secondActive = active
+    val mainSize = when (tier) {
+        CalcKeyTier.FUNCTION -> 15.sp
+        CalcKeyTier.DIGIT -> 21.sp
+        CalcKeyTier.OPERATOR -> 20.sp
+        CalcKeyTier.ACCENT -> 23.sp
+    }
+    val mainWeight = when (tier) {
+        CalcKeyTier.DIGIT, CalcKeyTier.ACCENT -> FontWeight.Bold
+        else -> FontWeight.SemiBold
+    }
     Box(
         modifier = modifier
-            .height(44.dp)
+            .height(CalcKeyHeight)
             .clip(ShapeMd)
             .then(
-                if (tier == CalcKeyTier.ACCENT || secondActive) Modifier.glassSelectionPill(ShapeMd)
+                if (selected) Modifier.glassSelectionPill(ShapeMd)
                 else Modifier.fauxGlassPanel(isDark, ShapeMd)
             )
-            .background(tint, ShapeMd)
+            .background(face, ShapeMd)
+            .then(if (selected) Modifier else Modifier.border(0.8.dp, edge, ShapeMd))
             .glassClickable(onClick = onClick, shape = ShapeMd),
         contentAlignment = Alignment.Center
     ) {
@@ -676,19 +1027,23 @@ private fun CalcKey(
             verticalArrangement = Arrangement.Center
         ) {
             if (alt != null) {
-                // 2nd 開啟時角色互換：替代功能變主標籤，原功能退成小字
                 Text(
-                    text = if (secondActive) label else alt,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                    color = if (secondActive) GlassSelectionInk.copy(alpha = 0.7f)
-                    else accent.copy(alpha = 0.85f),
+                    text = if (swap) label else alt,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = accent.copy(alpha = 0.92f),
                     maxLines = 1
                 )
             }
             Text(
-                text = if (secondActive && alt != null) alt else label,
-                style = MaterialTheme.typography.titleMedium,
-                color = if (secondActive) GlassSelectionInk else mainColor,
+                text = if (swap) alt else label,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = mainSize,
+                    fontWeight = mainWeight
+                ),
+                color = if (selected) GlassSelectionInk else mainColor,
                 maxLines = 1
             )
         }
