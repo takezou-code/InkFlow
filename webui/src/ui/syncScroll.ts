@@ -22,9 +22,11 @@ export function setupSyncScroll(
     rafId = requestAnimationFrame(() => {
       rafId = 0;
       if (disposed) return;
-      // viewport.from 是文件位置；換算成 0-based 行號
-      const pos = editorView.viewport.from;
-      const line = editorView.state.doc.lineAt(pos).number - 1;
+      // 用 scrollTop 直接換算可見首行（0-based）；不依賴 CM6 的 viewport，
+      // 否則 rAF 可能與 CM6 自己的捲動量測搶順序，讀到舊的 viewport.from。
+      const sc = editorView.scrollDOM;
+      const block = editorView.lineBlockAtHeight(sc.scrollTop);
+      const line = block ? editorView.state.doc.lineAt(block.from).number - 1 : 0;
       preview.scrollToLine(line);
     });
   };
