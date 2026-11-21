@@ -7,6 +7,16 @@ import com.vic.inkflow.data.TextAnnotation
 
 sealed class DrawCommand {
     data class AddStroke(val stroke: StrokeWithSamples) : DrawCommand()
+
+    /**
+     * 一筆手寫跨頁時按紙界切出的多段：**一個手勢一格 undo**。
+     *
+     * 為什麼要獨立一個命令：連貫畫布允許一筆橫跨多頁，落庫時按紙界切成 N 段
+     * （每段有自己的 pageIndex）。若拆成 N 個 [AddStroke]，使用者就要按 N 次復原
+     * 才回到提筆前——與「一個手勢一格」的規則衝突。`strokes` 依頁序排列，
+     * redo 重新插入時 rowid 也就依頁序遞增。
+     */
+    data class AddStrokes(val strokes: List<StrokeWithSamples>) : DrawCommand()
     data class RemoveStrokes(val strokes: List<StrokeWithSamples>) : DrawCommand()
     data class MoveStrokes(
         val originals: List<StrokeWithSamples>,

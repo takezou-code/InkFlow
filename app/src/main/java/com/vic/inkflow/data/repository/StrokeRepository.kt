@@ -189,10 +189,19 @@ class RoomStrokeRepository(
     /**
      * 快照整批覆蓋＋序號前進（移動／縮放的寫入漏斗）。
      *
-     * **不能只覆蓋不 bump。** 這裡走的是 insertStroke（REPLACE 整列），而呼叫端傳進來的
-     * swp.stroke 帶的是讀取時的**舊 version** —— REPLACE 會把序號蓋回舊值，仲裁就再也
-     * 看不出這筆被改過。筆數、座標都變了但 version 不動，正是「修改 vs 修改時平板恆輸」
-     * 的那個 bug。
+     * **不能只覆蓋不 bump。** 呼叫端傳進來的 swp.stroke 帶的是讀取時的**舊 version**，
+     * 只覆蓋不前進，仲裁就再也看不出這筆被改過。筆數、座標都變了但 version 不動，
+     * 正是「修改 vs 修改時平板恆輸」的那個 bug。
+     *
+     * **已存在的列走 UPDATE，不走 REPLACE。** 這不是風格問題：`insertStroke` 是
+     * `INSERT OR REPLACE`，而主鍵是 TEXT → REPLACE 等於 DELETE＋INSERT，rowid 會變。
+     * 頁面查詢沒有 ORDER BY，渲染順序就是 rowid 插入序（`StrokePipeline` 已用這個
+     * 前提接樂觀筆），所以 REPLACE 一次＝把這筆搬到所有筆跡的最上層。橡皮擦 undo
+     * （列還在，只是墓碑）與套索移動／縮放（列一直在）都會經過這裡——使用者回報的
+     * 「undo 之後筆畫順序錯亂」就是這樣來的。UPDATE 保 rowid，z 序不動。
+     *
+     * 真的不在表裡的（AddStroke 的 redo、本機自生自滅的複製品）才 INSERT：那些
+     * 本來就該回到最上層。
      *
      * 為什麼在同一個交易里：bump 的 UPDATE 讀的是 SQLite 在寫入當下的舊值（見
      * [StrokeDao.bumpStrokeVersion] 的註解），覆蓋與遞增必須原子，否則中間插入的
@@ -209,14 +218,22 @@ class RoomStrokeRepository(
                 // REPLACE 先把序號蓋回舊值、再 +1 又回到上一個寫入的數字——本機看是「沒改過」，
                 // 頁流指紋（id + version）不變 → distinctUntilChanged 把這次移動整筆吃掉，
                 // 畫面停在第一次的位置（實機 2026-11-16：第 1 次會動，第 2 次以後不動）。
-                val currentVersion = dao.getStrokeVersion(swp.stroke.id)?.version ?: swp.stroke.version
-                dao.deleteSamplesForStroke(swp.stroke.id)
-                dao.insertStroke(
-                    swp.stroke.toRow().copy(
-                        version = currentVersion + 1,
-                        versionNonce = MergeVersion.nextNonce()
-                    )
+                //
+                // 墓碑也算「存在」：`getStrokeVersion` 不看 deletedAt，橡皮擦 undo 要的
+                // 正是把墓碑那一列就地復活（rowid 不變），不是插一列新的。
+                val existing = dao.getStrokeVersion(swp.stroke.id)
+                val row = swp.stroke.toRow().copy(
+                    version = (existing?.version ?: swp.stroke.version) + 1,
+                    versionNonce = MergeVersion.nextNonce()
                 )
+                dao.deleteSamplesForStroke(swp.stroke.id)
+                // 已存在就就地改（保 rowid＝保 z 序）；只有真的不在表裡才插入。
+                // 交易內照理不會有「查到之後被刪掉」，仍以 affected rows 兜底：
+                // 回 0 就補插，寧可多一列也不要讓 undo 靜默吃掉一筆墨。
+                val updatedInPlace = existing != null && dao.updateStroke(row) > 0
+                if (!updatedInPlace) {
+                    dao.insertStroke(row)
+                }
                 insertPoints(swp.points)
             }
         }

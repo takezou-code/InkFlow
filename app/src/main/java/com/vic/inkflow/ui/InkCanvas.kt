@@ -2133,16 +2133,25 @@ fun InkCanvas(
                             // 手勢途中若 relayout，兩者不同 → 整筆按比例偏移。
                             val frameW = frameOfPoints.width
                             val frameH = frameOfPoints.height
-                            segs.forEach { (pg, segPts) ->
-                                if (segPts.size >= 2) {
-                                    viewModel.saveStroke(
-                                        segPts, selectedColor, activeTool, strokeWidth,
-                                        targetPage = pg,
-                                        frameW = frameW,
-                                        frameH = frameH
-                                    )?.let { id -> if (pg == pageIndexRef.value) bridged += id }
-                                    lastPage = pg
+                            // 一段紙界＝一段落庫，但**一個手勢只記一格 undo**：所有段交給
+                            // saveStrokes 同一批寫、合成一個 AddStrokes，跨頁一筆按一次復原
+                            // 就整筆消失（不是按頁數次）。
+                            val liveSegs = segs.filter { it.second.size >= 2 }
+                            val liveIds = viewModel.saveStrokes(
+                                segments = liveSegs.map { (pg, segPts) ->
+                                    EditorViewModel.StrokeSegment(segPts, pg)
+                                },
+                                color = selectedColor,
+                                tool = activeTool,
+                                baseWidth = strokeWidth,
+                                frameW = frameW,
+                                frameH = frameH
+                            )
+                            liveSegs.forEachIndexed { index, (pg, _) ->
+                                if (pg == pageIndexRef.value) {
+                                    liveIds.getOrNull(index)?.let { bridged += it }
                                 }
+                                lastPage = pg
                             }
                             bridgingIds = bridged.takeIf { it.isNotEmpty() }
                             bridgingSeq = if (bridgingIds != null) strokeGestureSeq else -1

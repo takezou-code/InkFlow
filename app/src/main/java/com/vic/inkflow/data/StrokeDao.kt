@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
+import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -12,6 +13,20 @@ interface StrokeDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertStroke(stroke: StrokeEntity)
+
+    /**
+     * 就地改寫一列（**不換 rowid**）。
+     *
+     * 為什麼不能拿 [insertStroke] 代替：主鍵是 TEXT，`INSERT OR REPLACE` 是
+     * DELETE＋INSERT，會拿到新的 rowid；而頁面查詢沒有 ORDER BY，渲染順序就是
+     * rowid 插入序（見 [getStrokeRowsForPage] 與 `StrokePipeline` 的註解）。
+     * 用 REPLACE 改寫既有筆跡＝把它搬到 z 序最上層——橡皮擦 undo 與套索移動
+     * 都會踩到（使用者看到「筆畫順序錯亂」）。
+     *
+     * 回傳受影響列數；0 代表這筆不在表裡（呼叫端應改走 [insertStroke]）。
+     */
+    @Update
+    suspend fun updateStroke(stroke: StrokeEntity): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSamples(samples: List<StrokeSamplesEntity>)

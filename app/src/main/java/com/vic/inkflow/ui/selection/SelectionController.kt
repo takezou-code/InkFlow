@@ -49,7 +49,16 @@ internal class SelectionController(
     private val pushUndo: (DrawCommand) -> Unit,
     private val replaceStrokeSnapshots: suspend (List<StrokeWithSamples>) -> Unit,
     private val hideIds: (Collection<String>) -> Unit,
-    private val showIds: (Collection<String>) -> Unit
+    private val showIds: (Collection<String>) -> Unit,
+    /**
+     * 可復原寫入的開始／結束（見 EditorViewModel.pendingEdits）。
+     *
+     * 套索的移動／縮放／刪除／複製也是「寫 DB → 成功後 pushUndo」，而且它有自己的
+     * writeMutex——但 undo 不吃那把鎖。不註冊的話，「拖完立刻按復原」會 undo 到上一格，
+     * 之後這次移動才落庫＝畫面停在新位置（看起來就是 undo 沒用）。
+     */
+    private val beginEdit: () -> Unit,
+    private val endEdit: () -> Unit
 ) {
     private val _state = MutableStateFlow(SelectionState.IDLE)
     val state: StateFlow<SelectionState> = _state.asStateFlow()
@@ -222,35 +231,51 @@ internal class SelectionController(
         settle(newItems, newRegion, newFrame)
         reduce(SelectionIntent.SetCommitPreview(movedStrokes.takeIf { it.isNotEmpty() }))
 
+        beginEdit()
         scope.launch(Dispatchers.IO) {
-            writeMutex.withLock {
-                repos.transaction {
-                    if (movedStrokes.isNotEmpty()) replaceStrokeSnapshots(movedStrokes)
-                    movedImages.forEach { repos.images.update(it) }
-                    movedTexts.forEach { repos.texts.updateAndBump(it) }
+            try {
+                writeMutex.withLock {
+                    repos.transaction {
+                        if (movedStrokes.isNotEmpty()) replaceStrokeSnapshots(movedStrokes)
+                        movedImages.forEach { repos.images.update(it) }
+                        movedTexts.forEach { repos.texts.updateAndBump(it) }
+                    }
                 }
-            }
-            withContext(Dispatchers.Main) {
-                if (_state.value.commitPreview === movedStrokes) {
-                    reduce(SelectionIntent.SetCommitPreview(null))
-                }
-                val noObjs = origin.images.isEmpty() && origin.texts.isEmpty()
-                when {
-                    noObjs && appliedShift == 0 ->
-                        pushUndo(DrawCommand.MoveStrokes(origin.strokes, transform.translation))
-                    noObjs ->
-                        pushUndo(DrawCommand.MoveStrokes(origin.strokes, transform.translation, movedStrokes))
-                    else -> pushUndo(
-                        DrawCommand.MoveSelectionMixed(
-                            strokeOriginals = origin.strokes,
-                            strokeUpdated = redocStrokes,
-                            imageOriginals = origin.images,
-                            imageUpdated = redocImages,
-                            textOriginals = origin.texts,
-                            textUpdated = redocTexts
+                withContext(Dispatchers.Main) {
+                    if (_state.value.commitPreview === movedStrokes) {
+                        reduce(SelectionIntent.SetCommitPreview(null))
+                    }
+                    val noObjs = origin.images.isEmpty() && origin.texts.isEmpty()
+                    when {
+                        noObjs && appliedShift == 0 ->
+                            pushUndo(DrawCommand.MoveStrokes(origin.strokes, transform.translation))
+                        noObjs ->
+                            pushUndo(DrawCommand.MoveStrokes(origin.strokes, transform.translation, movedStrokes))
+                        else -> pushUndo(
+                            DrawCommand.MoveSelectionMixed(
+                                strokeOriginals = origin.strokes,
+                                strokeUpdated = redocStrokes,
+                                imageOriginals = origin.images,
+                                imageUpdated = redocImages,
+                                textOriginals = origin.texts,
+                                textUpdated = redocTexts
+                            )
                         )
-                    )
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 寫失敗＝這次移動沒發生：收掉 commit preview，下一次 Flow 重發把墨拉回原位。
+                // 不推 undo 格——否則 undo 會「復原」一個從未提交的移動。
+                withContext(Dispatchers.Main) {
+                    if (_state.value.commitPreview === movedStrokes) {
+                        reduce(SelectionIntent.SetCommitPreview(null))
+                    }
+                }
+                android.util.Log.e("Selection", "commit move failed", e)
+            } finally {
+                endEdit()
             }
         }
         return if (appliedShift != 0) targetPage else null
@@ -306,32 +331,46 @@ internal class SelectionController(
         settle(newItems, newRegion, newFrame)
         reduce(SelectionIntent.SetCommitPreview(updatedStrokes.takeIf { it.isNotEmpty() }))
 
+        beginEdit()
         scope.launch(Dispatchers.IO) {
-            writeMutex.withLock {
-                repos.transaction {
-                    if (updatedStrokes.isNotEmpty()) replaceStrokeSnapshots(updatedStrokes)
-                    updatedImages.forEach { repos.images.update(it) }
-                    updatedTexts.forEach { repos.texts.updateAndBump(it) }
+            try {
+                writeMutex.withLock {
+                    repos.transaction {
+                        if (updatedStrokes.isNotEmpty()) replaceStrokeSnapshots(updatedStrokes)
+                        updatedImages.forEach { repos.images.update(it) }
+                        updatedTexts.forEach { repos.texts.updateAndBump(it) }
+                    }
                 }
-            }
-            withContext(Dispatchers.Main) {
-                if (_state.value.commitPreview === updatedStrokes) {
-                    reduce(SelectionIntent.SetCommitPreview(null))
-                }
-                when {
-                    origin.images.isEmpty() && origin.texts.isEmpty() ->
-                        pushUndo(DrawCommand.ResizeStrokes(origin.strokes, redocStrokes))
-                    else -> pushUndo(
-                        DrawCommand.ResizeSelectionMixed(
-                            strokeOriginals = origin.strokes,
-                            strokeUpdated = redocStrokes,
-                            imageOriginals = origin.images,
-                            imageUpdated = redocImages,
-                            textOriginals = origin.texts,
-                            textUpdated = redocTexts
+                withContext(Dispatchers.Main) {
+                    if (_state.value.commitPreview === updatedStrokes) {
+                        reduce(SelectionIntent.SetCommitPreview(null))
+                    }
+                    when {
+                        origin.images.isEmpty() && origin.texts.isEmpty() ->
+                            pushUndo(DrawCommand.ResizeStrokes(origin.strokes, redocStrokes))
+                        else -> pushUndo(
+                            DrawCommand.ResizeSelectionMixed(
+                                strokeOriginals = origin.strokes,
+                                strokeUpdated = redocStrokes,
+                                imageOriginals = origin.images,
+                                imageUpdated = redocImages,
+                                textOriginals = origin.texts,
+                                textUpdated = redocTexts
+                            )
                         )
-                    )
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    if (_state.value.commitPreview === updatedStrokes) {
+                        reduce(SelectionIntent.SetCommitPreview(null))
+                    }
+                }
+                android.util.Log.e("Selection", "commit resize failed", e)
+            } finally {
+                endEdit()
             }
         }
     }
@@ -365,46 +404,64 @@ internal class SelectionController(
         hideIds(items.strokeIds)
         hideIds(items.imageIds)
         hideIds(items.textIds)
+        beginEdit()
         scope.launch(Dispatchers.IO) {
             // 逐類回滾（不整包回滾）：部分失敗只放回失敗的那類。
             val strokeIds = items.strokes.map { it.stroke.id }
             val imageIds = items.images.map { it.id }
             val textIds = items.texts.map { it.id }
-            if (strokeIds.isNotEmpty()) {
-                try {
-                    repos.strokes.tombstoneStrokesByIds(strokeIds)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    showIds(strokeIds)
-                    android.util.Log.e("Selection", "delete strokes failed, unhidden", e)
-                }
-            }
-            if (items.images.isNotEmpty()) {
-                try {
-                    repos.transaction {
-                        items.images.forEach { repos.images.deleteById(it.id) }
+            var strokesDeleted = false
+            var imagesDeleted = false
+            var textsDeleted = false
+            try {
+                if (strokeIds.isNotEmpty()) {
+                    try {
+                        repos.strokes.tombstoneStrokesByIds(strokeIds)
+                        strokesDeleted = true
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        showIds(strokeIds)
+                        android.util.Log.e("Selection", "delete strokes failed, unhidden", e)
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    showIds(imageIds)
-                    android.util.Log.e("Selection", "delete images failed, unhidden", e)
                 }
-            }
-            if (items.texts.isNotEmpty()) {
-                try {
-                    repos.texts.tombstoneByIds(textIds)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    showIds(textIds)
-                    android.util.Log.e("Selection", "delete texts failed, unhidden", e)
+                if (items.images.isNotEmpty()) {
+                    try {
+                        repos.transaction {
+                            items.images.forEach { repos.images.deleteById(it.id) }
+                        }
+                        imagesDeleted = true
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        showIds(imageIds)
+                        android.util.Log.e("Selection", "delete images failed, unhidden", e)
+                    }
                 }
-            }
-            withContext(Dispatchers.Main) {
-                clear()
-                pushUndo(DrawCommand.RemoveSelectionMixed(items.strokes, items.images, items.texts))
+                if (items.texts.isNotEmpty()) {
+                    try {
+                        repos.texts.tombstoneByIds(textIds)
+                        textsDeleted = true
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        showIds(textIds)
+                        android.util.Log.e("Selection", "delete texts failed, unhidden", e)
+                    }
+                }
+                withContext(Dispatchers.Main) {
+                    clear()
+                    // 只記**真的刪掉**的那幾類。把失敗的類別也記進去，redo 就會把從沒刪過的
+                    // 東西寫墓碑——幽靈刪除＝真的刪資料。
+                    val undoneStrokes = if (strokesDeleted) items.strokes else emptyList()
+                    val undoneImages = if (imagesDeleted) items.images else emptyList()
+                    val undoneTexts = if (textsDeleted) items.texts else emptyList()
+                    if (undoneStrokes.isNotEmpty() || undoneImages.isNotEmpty() || undoneTexts.isNotEmpty()) {
+                        pushUndo(DrawCommand.RemoveSelectionMixed(undoneStrokes, undoneImages, undoneTexts))
+                    }
+                }
+            } finally {
+                endEdit()
             }
         }
     }
@@ -413,36 +470,60 @@ internal class SelectionController(
         val source = _state.value.items
         if (source.isEmpty) return
 
+        beginEdit()
         scope.launch(Dispatchers.IO) {
-            val copiedStrokes = source.strokes.map { original ->
-                val newId = UUID.randomUUID().toString()
-                val copiedStroke = original.stroke.copy(id = newId)
-                val copiedPoints = original.points.map { it.copy(id = 0, strokeId = newId) }
-                repos.transaction {
-                    repos.strokes.insertStroke(copiedStroke)
-                    repos.strokes.insertPoints(copiedPoints)
+            val createdStrokes = mutableListOf<StrokeWithSamples>()
+            val createdImages = mutableListOf<ImageAnnotation>()
+            val createdTexts = mutableListOf<TextAnnotation>()
+            try {
+                source.strokes.forEach { original ->
+                    val newId = UUID.randomUUID().toString()
+                    val copiedStroke = original.stroke.copy(id = newId)
+                    val copiedPoints = original.points.map { it.copy(id = 0, strokeId = newId) }
+                    repos.transaction {
+                        repos.strokes.insertStroke(copiedStroke)
+                        repos.strokes.insertPoints(copiedPoints)
+                    }
+                    createdStrokes += StrokeWithSamples(copiedStroke, copiedPoints)
                 }
-                StrokeWithSamples(copiedStroke, copiedPoints)
-            }
-            val copiedImages = source.images.map { original ->
-                original.copy(id = UUID.randomUUID().toString()).also { repos.images.insert(it) }
-            }
-            val copiedTexts = source.texts.map { original ->
-                // 複製品是獨立文字框：不能共用 flowId（否則重排會把兩份互相推擠）。
-                original.copy(id = UUID.randomUUID().toString(), flowId = null)
-                    .also { repos.texts.insert(it) }
-            }
-            withContext(Dispatchers.Main) {
-                val st = _state.value
-                val items = SelectionItems(copiedStrokes, copiedImages, copiedTexts)
-                reduce(
-                    SelectionIntent.Settled(
-                        items = items,
-                        region = st.region,
-                        frame = LassoGeometry.frameOf(items, st.region)
+                source.images.forEach { original ->
+                    original.copy(id = UUID.randomUUID().toString())
+                        .also { repos.images.insert(it); createdImages += it }
+                }
+                source.texts.forEach { original ->
+                    // 複製品是獨立文字框：不能共用 flowId（否則重排會把兩份互相推擠）。
+                    original.copy(id = UUID.randomUUID().toString(), flowId = null)
+                        .also { repos.texts.insert(it); createdTexts += it }
+                }
+                withContext(Dispatchers.Main) {
+                    val st = _state.value
+                    val items = SelectionItems(createdStrokes, createdImages, createdTexts)
+                    reduce(
+                        SelectionIntent.Settled(
+                            items = items,
+                            region = st.region,
+                            frame = LassoGeometry.frameOf(items, st.region)
+                        )
                     )
-                )
-                pushUndo(DrawCommand.AddSelectionCopies(copiedStrokes, copiedImages, copiedTexts))
+                    pushUndo(DrawCommand.AddSelectionCopies(createdStrokes, createdImages, createdTexts))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 部分複製失敗＝把已插進去的複製品收回，且**不記 undo 格**。
+                // 留著的話畫面上有複製品、歷史裡卻沒有那一格 → 使用者刪不掉也復原不了。
+                runCatching {
+                    repos.transaction {
+                        if (createdStrokes.isNotEmpty()) {
+                            repos.strokes.deleteStrokesByIds(createdStrokes.map { it.stroke.id })
+                        }
+                        createdImages.forEach { repos.images.deleteById(it.id) }
+                        createdTexts.forEach { repos.texts.deleteById(it.id) }
+                    }
+                }.onFailure { android.util.Log.w("Selection", "copy rollback failed", it) }
+                android.util.Log.e("Selection", "copy selected failed, rolled back", e)
+            } finally {
+                endEdit()
             }
         }
     }

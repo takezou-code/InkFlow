@@ -30,12 +30,16 @@ import com.vic.inkflow.util.EnvelopeUtils
 import com.vic.inkflow.util.StrokePoint
 import com.vic.inkflow.util.StrokeTransformUtils
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.first
@@ -414,10 +418,81 @@ class EditorViewModel(
     // 比較吃記憶體）。規則是共用的，數字是各平台自己調。
     private val undoRedo = UndoStack<DrawCommand>(maxDepth = 200)
 
-    val canUndo: StateFlow<Boolean> get() = undoRedo.canUndo
+    /**
+     * undo／redo 的套用鎖。
+     *
+     * 命令的「取用」留在 Main（`takeUndo()`／`takeRedo()` 同步做，連點的取用順序＝
+     * 點擊順序），但「套用＋回推」必須一次一筆：每格 undo 都是一條獨立的 IO coroutine，
+     * 兩條並行時完成順序可能相反，`pushRedo`／`pushUndo` 就會把另一棧寫成相反的次序
+     * （下一次 redo 先套用後面那一格）——使用者看到的就是「undo/redo 順序錯亂」。
+     */
+    private val undoMutex = Mutex()
+
+    /**
+     * 最近一次 undo／redo 的套用工作；新工作先 `join()` 它。
+     *
+     * 光有 [undoMutex] 還不夠：`launch(Dispatchers.IO)` 不保證先 launch 的先拿到鎖
+     * （兩條 coroutine 會被不同執行緒同時撿起），所以「套用順序＝點擊順序」必須由
+     * 串接明著保證，不能靠排程剛好先跑第一條。只在 Main 上讀寫（undo/redo 只從 UI 呼叫）。
+     */
+    private var undoJob: Job? = null
+
+    /**
+     * 進行中的**可復原寫入**（一次編輯＝寫 DB → 成功後 pushUndo）的數量。
+     *
+     * 為什麼需要它：undo 命令是「寫入成功後」才推入，而寫入是 async 的。畫完一筆
+     * 立刻按復原時，棧頂還是上一筆（或空的）——使用者看到「按了沒反應／復原錯格」。
+     * undo/redo 因此必須先等這個計數歸零（見 [awaitPendingEdits]），才會取命令；
+     * [canUndo] 也把它算進去，按鈕在寫入飛行中就是可按的（按下去會等到落定再撤）。
+     *
+     * 註冊必須**同步**發生在呼叫執行緒（Main，見 [beginEdit]）：若等 coroutine 被
+     * 排程才 +1，按下 undo 的那一瞬間可能還沒註冊，等待就被跳過。
+     */
+    private val pendingEdits = MutableStateFlow(0)
+
+    val canUndo: StateFlow<Boolean> =
+        combine(undoRedo.canUndo, pendingEdits) { hasCommand, pending -> hasCommand || pending > 0 }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, false)
     val canRedo: StateFlow<Boolean> get() = undoRedo.canRedo
 
     private fun pushUndo(command: DrawCommand) = undoRedo.push(command)
+
+    /** 標記一次可復原寫入開始。必須在呼叫執行緒同步呼叫（見 [pendingEdits]）。 */
+    private fun beginEdit() {
+        pendingEdits.update { it + 1 }
+    }
+
+    /** 標記一次可復原寫入結束；**每條路徑都必須走到**（放 finally）。 */
+    private fun endEdit() {
+        pendingEdits.update { (it - 1).coerceAtLeast(0) }
+    }
+
+    /**
+     * 包住「寫 DB → 成功後 pushUndo」的 IO 工作，讓 undo 能等到它落定。
+     *
+     * 只用在**會推 undo 的寫入**：多算會讓 canUndo 在沒有命令時亮起，少算則回到
+     * 「按了沒反應」。取消也一定會跑 finally，所以計數不會漏減。
+     */
+    private fun launchEdit(block: suspend CoroutineScope.() -> Unit): Job {
+        beginEdit()
+        return viewModelScope.launch(Dispatchers.IO) {
+            try {
+                block()
+            } finally {
+                endEdit()
+            }
+        }
+    }
+
+    /**
+     * 等所有飛行中的可復原寫入落定。鎖必配超時（同擦除累積器的紀律）：
+     * 寫入卡住也不能讓 undo 永遠不回來。
+     */
+    private suspend fun awaitPendingEdits() {
+        if (withTimeoutOrNull(5_000) { pendingEdits.first { it == 0 } } == null) {
+            Log.w("EditorViewModel", "pending edits still in flight after 5s; undoing anyway")
+        }
+    }
 
     /**
      * R2：頁面增刪移是結構操作、超出復原範圍——呼叫方在動頁前清棧，
@@ -660,6 +735,13 @@ class EditorViewModel(
         else -> penStrokeWidth
     }
 
+    /**
+     * 一筆手寫按紙界切出的一段（跨頁筆＝多段）。
+     *
+     * `targetPage` 為 null 表示作用頁（舊行為）。
+     */
+    data class StrokeSegment(val points: List<StrokePoint>, val targetPage: Int?)
+
     fun saveStroke(
         points: List<StrokePoint>,
         color: Color,
@@ -674,104 +756,148 @@ class EditorViewModel(
          */
         frameW: Float? = null,
         frameH: Float? = null
-    ): String? {
-        if (points.size < 2) return null
+    ): String? = saveStrokes(
+        segments = listOf(StrokeSegment(points, targetPage)),
+        color = color,
+        tool = tool,
+        baseWidth = baseWidth,
+        frameW = frameW,
+        frameH = frameH
+    ).firstOrNull()
+
+    /**
+     * 落一筆手寫的所有頁段（跨頁筆＝多段），**一個手勢一格 undo**。
+     *
+     * 為什麼要一次落一批：連貫畫布允許一筆橫跨多頁，舊寫法是每段呼叫一次
+     * [saveStroke]，於是跨 3 頁的一筆要按 3 次復原——與「一個手勢一格」衝突。
+     * 這裡所有段在同一個交易裡寫完、只推一個 [DrawCommand.AddStrokes]。
+     *
+     * 回傳與 segments 等長、對齊的 id（未滿兩點的段為 null）。id 在呼叫執行緒
+     * 同步產生：提筆交接靠它等資料流出現該筆（見 InkCanvas 的 F3）。
+     */
+    fun saveStrokes(
+        segments: List<StrokeSegment>,
+        color: Color,
+        tool: Tool = Tool.PEN,
+        baseWidth: Float = 5f,
+        frameW: Float? = null,
+        frameH: Float? = null
+    ): List<String?> {
         val cW = frameW?.takeIf { it > 0f } ?: canvasW
         val cH = frameH?.takeIf { it > 0f } ?: canvasH
-        val strokeId = UUID.randomUUID().toString()
 
         // Normalize immediately on the caller thread so the just-finished stroke can move
         // from the active layer to the pending layer without a visible gap on stylus lift.
         val zoom = _docZoom.value
-        val normalizedStroke = normalizeStrokePoints(points, cW, cH, modelWidth, modelHeight, zoom)
-        val normalizedPoints = normalizedStroke.points
-        val widthScaleX = normalizedStroke.widthScale
-        val path = EnvelopeUtils.generateEnvelopePath(normalizedPoints)
-        val bounds = path.getBounds()
-        // S1 雙寫：頁空間照舊，docY 錨點同步存（S2 才讀）。
-        val strokePage = targetPage ?: pageIndex.value
-        val stroke = Stroke(
-            id = strokeId,
-            documentUri = documentUri,
-            pageIndex = strokePage,
-            docY = strokePage * docStride + bounds.top,
-            color = color.toArgb(),
-            // Store the user-selected base width (normalized to model space) so PDF export
-            // uses the correct line thickness rather than the velocity-derived per-point width.
-            // 寬度同上用 zoom=1 基準。
-            strokeWidth = baseWidth * widthScaleX,
-            boundsLeft = bounds.left,
-            boundsTop = bounds.top,
-            boundsRight = bounds.right,
-            boundsBottom = bounds.bottom,
-            isHighlighter = tool == Tool.HIGHLIGHTER
-        )
-        val pointEntities = normalizedPoints.map {
-            Point(strokeId = strokeId, x = it.x, y = it.y, width = it.width)
+        val ids = ArrayList<String?>(segments.size)
+        val saved = ArrayList<StrokeWithSamples>(segments.size)
+        segments.forEach { seg ->
+            val points = seg.points
+            if (points.size < 2) {
+                ids += null
+                return@forEach
+            }
+            val strokeId = UUID.randomUUID().toString()
+            val normalizedStroke = normalizeStrokePoints(points, cW, cH, modelWidth, modelHeight, zoom)
+            val normalizedPoints = normalizedStroke.points
+            val widthScaleX = normalizedStroke.widthScale
+            val path = EnvelopeUtils.generateEnvelopePath(normalizedPoints)
+            val bounds = path.getBounds()
+            // S1 雙寫：頁空間照舊，docY 錨點同步存（S2 才讀）。
+            val strokePage = seg.targetPage ?: pageIndex.value
+            val stroke = Stroke(
+                id = strokeId,
+                documentUri = documentUri,
+                pageIndex = strokePage,
+                docY = strokePage * docStride + bounds.top,
+                color = color.toArgb(),
+                // Store the user-selected base width (normalized to model space) so PDF export
+                // uses the correct line thickness rather than the velocity-derived per-point width.
+                // 寬度同上用 zoom=1 基準。
+                strokeWidth = baseWidth * widthScaleX,
+                boundsLeft = bounds.left,
+                boundsTop = bounds.top,
+                boundsRight = bounds.right,
+                boundsBottom = bounds.bottom,
+                isHighlighter = tool == Tool.HIGHLIGHTER
+            )
+            val pointEntities = normalizedPoints.map {
+                Point(strokeId = strokeId, x = it.x, y = it.y, width = it.width)
+            }
+            // 存檔護欄（release 也可見，不是 Log.d——優化版 release 會把 Log.d/Log.v 拿掉，
+            // 之前那行法醫線在平板上根本看不到）。這行是「提筆偏移」的判定線：
+            // 落點＝手指位置 ×(繪製當下 size.width / 這裡的 canvas)，比值≠1 就是整筆等比偏移。
+            // over＝正規化後超出紙面的量（用錯框架時會整片越界，只是筆寬造成的貼邊不算）。
+            val firstPt = normalizedPoints.first()
+            val lastPt = normalizedPoints.last()
+            // WIDE 法醫線：筆寬剖面（min/avg/max 與最大相鄰跳動）。
+            // 用來分辨「跳粗跳細」是壓力路徑的逐點震盪（竹節）還是交接/渲染層的問題。
+            val widths = points.map { it.width }
+            val wMin = widths.minOrNull() ?: 0f
+            val wMax = widths.maxOrNull() ?: 0f
+            val wAvg = widths.average().toFloat()
+            val wMed = widths.sorted().let { it[it.size / 2] }
+            val maxJump = widths.zipWithNext()
+                .maxOfOrNull { (a, b) -> kotlin.math.abs(a - b) }
+                ?: 0f
+            android.util.Log.w(
+                "InkFlowDiag",
+                "WIDE id=${strokeId.take(8)} n=${points.size} base=${"%.2f".format(baseWidth)} " +
+                    "z=${"%.2f".format(zoom)} sw=${"%.2f".format(wAvg * zoom)} " +
+                    "min=${"%.2f".format(wMin)} avg=${"%.2f".format(wAvg)} med=${"%.2f".format(wMed)} " +
+                    "max=${"%.2f".format(wMax)} jump=${"%.2f".format(maxJump)} " +
+                    "jumpRatio=${"%.2f".format(maxJump / baseWidth.coerceAtLeast(0.01f))}"
+            )
+            val overX = maxOf(-bounds.left, bounds.right - modelWidth, 0f)
+            val overY = maxOf(-bounds.top, bounds.bottom - modelHeight, 0f)
+            android.util.Log.w(
+                "InkFlowDiag",
+                "SAVE id=${strokeId.take(8)} n=${normalizedPoints.size} " +
+                    "canvas=${cW.toInt()}x${cH.toInt()} " +
+                    "frame=${if (frameW != null && frameH != null) "gesture" else "live"} " +
+                    "model=${modelWidth.toInt()}x${modelHeight.toInt()} " +
+                    "zoom=$zoom page=$strokePage " +
+                    "px=[${points.first().x.toInt()},${points.first().y.toInt()}" +
+                    "..${points.last().x.toInt()},${points.last().y.toInt()}] " +
+                    "model=[${firstPt.x.toInt()},${firstPt.y.toInt()}" +
+                    "..${lastPt.x.toInt()},${lastPt.y.toInt()}] " +
+                    "bounds=[${bounds.left.toInt()},${bounds.top.toInt()}," +
+                    "${bounds.right.toInt()},${bounds.bottom.toInt()}] " +
+                    "over=[${overX.toInt()},${overY.toInt()}]"
+            )
+            ids += strokeId
+            saved += StrokeWithSamples(stroke, pointEntities)
         }
-        // 存檔護欄（release 也可見，不是 Log.d——優化版 release 會把 Log.d/Log.v 拿掉，
-        // 之前那行法醫線在平板上根本看不到）。這行是「提筆偏移」的判定線：
-        // 落點＝手指位置 ×(繪製當下 size.width / 這裡的 canvas)，比值≠1 就是整筆等比偏移。
-        // over＝正規化後超出紙面的量（用錯框架時會整片越界，只是筆寬造成的貼邊不算）。
-        val firstPt = normalizedPoints.first()
-        val lastPt = normalizedPoints.last()
-        // WIDE 法醫線：筆寬剖面（min/avg/max 與最大相鄰跳動）。
-        // 用來分辨「跳粗跳細」是壓力路徑的逐點震盪（竹節）還是交接/渲染層的問題。
-        val widths = points.map { it.width }
-        val wMin = widths.minOrNull() ?: 0f
-        val wMax = widths.maxOrNull() ?: 0f
-        val wAvg = widths.average().toFloat()
-        val wMed = widths.sorted().let { it[it.size / 2] }
-        val maxJump = widths.zipWithNext()
-            .maxOfOrNull { (a, b) -> kotlin.math.abs(a - b) }
-            ?: 0f
-        android.util.Log.w(
-            "InkFlowDiag",
-            "WIDE id=${strokeId.take(8)} n=${points.size} base=${"%.2f".format(baseWidth)} " +
-                "z=${"%.2f".format(zoom)} sw=${"%.2f".format(wAvg * zoom)} " +
-                "min=${"%.2f".format(wMin)} avg=${"%.2f".format(wAvg)} med=${"%.2f".format(wMed)} " +
-                "max=${"%.2f".format(wMax)} jump=${"%.2f".format(maxJump)} " +
-                "jumpRatio=${"%.2f".format(maxJump / baseWidth.coerceAtLeast(0.01f))}"
-        )
-        val overX = maxOf(-bounds.left, bounds.right - modelWidth, 0f)
-        val overY = maxOf(-bounds.top, bounds.bottom - modelHeight, 0f)
-        android.util.Log.w(
-            "InkFlowDiag",
-            "SAVE id=${strokeId.take(8)} n=${normalizedPoints.size} " +
-                "canvas=${cW.toInt()}x${cH.toInt()} " +
-                "frame=${if (frameW != null && frameH != null) "gesture" else "live"} " +
-                "model=${modelWidth.toInt()}x${modelHeight.toInt()} " +
-                "zoom=$zoom page=$strokePage " +
-                "px=[${points.first().x.toInt()},${points.first().y.toInt()}" +
-                "..${points.last().x.toInt()},${points.last().y.toInt()}] " +
-                "model=[${firstPt.x.toInt()},${firstPt.y.toInt()}" +
-                "..${lastPt.x.toInt()},${lastPt.y.toInt()}] " +
-                "bounds=[${bounds.left.toInt()},${bounds.top.toInt()}," +
-                "${bounds.right.toInt()},${bounds.bottom.toInt()}] " +
-                "over=[${overX.toInt()},${overY.toInt()}]"
-        )
-        val pendingStroke = StrokeWithSamples(stroke, pointEntities)
-        _pendingStrokes.value = _pendingStrokes.value + (strokeId to pendingStroke)
+        if (saved.isEmpty()) return ids
 
-        viewModelScope.launch(Dispatchers.IO) {
+        // 樂觀層一次收全部段：逐段更新會讓中間那一幀只看到部分段（跨頁筆閃一下）。
+        _pendingStrokes.value = _pendingStrokes.value + saved.associateBy { it.stroke.id }
+
+        val savedIds = saved.map { it.stroke.id }
+        launchEdit {
             try {
                 repos.transaction {
-                    repos.strokes.insertStroke(stroke)
-                    repos.strokes.insertPoints(pointEntities)
+                    saved.forEach { swp ->
+                        repos.strokes.insertStroke(swp.stroke)
+                        repos.strokes.insertPoints(swp.points)
+                    }
                 }
+            } catch (e: CancellationException) {
+                withContext(Dispatchers.Main) { _pendingStrokes.value = _pendingStrokes.value - savedIds }
+                throw e
             } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    _pendingStrokes.value = _pendingStrokes.value - strokeId
-                }
-                Log.e("EditorViewModel", "Failed to persist stroke $strokeId", e)
-                return@launch
+                withContext(Dispatchers.Main) { _pendingStrokes.value = _pendingStrokes.value - savedIds }
+                Log.e("EditorViewModel", "Failed to persist stroke batch ${savedIds.map { it.take(8) }}", e)
+                return@launchEdit
             }
-
-            val command = DrawCommand.AddStroke(pendingStroke)
-            withContext(Dispatchers.Main) { pushUndo(command) }
+            withContext(Dispatchers.Main) {
+                // 單段維持舊命令型別（既有路徑與測試不受影響）；多段＝跨頁筆合成一格。
+                if (saved.size == 1) pushUndo(DrawCommand.AddStroke(saved.first()))
+                else pushUndo(DrawCommand.AddStrokes(saved))
+            }
         }
         // F3：回傳 id 供提筆交接（呼叫方等資料流出現該 id 才清活路徑，不再按幀猜）。
-        return strokeId
+        return ids
     }
 
     /** 手勢被系統取消/縮放丟棄時清掉本手勢累積的命中，避免污染下次手勢。 */
@@ -882,26 +1008,31 @@ class EditorViewModel(
      * 這裡的 append 不會被清掉，也不會把下一手勢的命中算進這一格 undo。
      */
     private fun finishEraseGesture(acc: EraseGestureAccumulator) {
+        beginEdit()
         viewModelScope.launch(Dispatchers.Default) {
-            acc.awaitIdle()
-            // 等待期間可能發生結構操作（增刪移頁）→ 棧已清，這一格 pageIndex 已錯位。
-            // 跟 clearUndoStacks 的語意一致：結構操作後不接受舊手勢的 undo。
-            if (!undoRedo.isCurrentGeneration(acc.undoGeneration)) {
-                android.util.Log.w("EditorViewModel", "erase gesture outlived clearUndoStacks; undo step dropped")
-                return@launch
-            }
-            val (strokes, texts) = withContext(Dispatchers.Main) {
-                // 去重防禦：同一筆若被兩批都命中（Flow 尚未重發），累積器裡也只留一份。
-                val s = acc.strokes.distinctBy { it.stroke.id }
-                val t = acc.texts.distinctBy { it.id }
-                acc.strokes.clear()
-                acc.texts.clear()
-                s to t
-            }
-            if (strokes.isNotEmpty() || texts.isNotEmpty()) {
-                withContext(Dispatchers.Main) {
-                    pushUndo(DrawCommand.EraseGesture(strokes, texts))
+            try {
+                acc.awaitIdle()
+                // 等待期間可能發生結構操作（增刪移頁）→ 棧已清，這一格 pageIndex 已錯位。
+                // 跟 clearUndoStacks 的語意一致：結構操作後不接受舊手勢的 undo。
+                if (!undoRedo.isCurrentGeneration(acc.undoGeneration)) {
+                    android.util.Log.w("EditorViewModel", "erase gesture outlived clearUndoStacks; undo step dropped")
+                    return@launch
                 }
+                val (strokes, texts) = withContext(Dispatchers.Main) {
+                    // 去重防禦：同一筆若被兩批都命中（Flow 尚未重發），累積器裡也只留一份。
+                    val s = acc.strokes.distinctBy { it.stroke.id }
+                    val t = acc.texts.distinctBy { it.id }
+                    acc.strokes.clear()
+                    acc.texts.clear()
+                    s to t
+                }
+                if (strokes.isNotEmpty() || texts.isNotEmpty()) {
+                    withContext(Dispatchers.Main) {
+                        pushUndo(DrawCommand.EraseGesture(strokes, texts))
+                    }
+                }
+            } finally {
+                endEdit()
             }
         }
     }
@@ -950,6 +1081,10 @@ class EditorViewModel(
         // end 卸下欄位，這批仍會 append 到正確的那一格 undo。
         val gestureAcc = if (accumulateToGesture) eraseAccumulator else null
         gestureAcc?.beginBatch()
+        // 非手勢路徑會在成功後直接推 undo 格 → 註冊到 pendingEdits，undo 才等得到。
+        // 手勢路徑由 finishEraseGesture 註冊（那裡才推格子）。
+        val tracksUndo = gestureAcc == null
+        if (tracksUndo) beginEdit()
         viewModelScope.launch(Dispatchers.Default) {
             try {
                 // ── 快路徑：命中＋樂觀隱藏，絕不碰 DB ──────────────────────────
@@ -1055,6 +1190,7 @@ class EditorViewModel(
                 }
             } finally {
                 gestureAcc?.endBatch()
+                if (tracksUndo) endEdit()
             }
         }
     }
@@ -1139,7 +1275,7 @@ class EditorViewModel(
         val cW = canvasW
         val cH = canvasH
         val shapeType = _selectedShapeSubType.value.name
-        viewModelScope.launch(Dispatchers.IO) {
+        launchEdit {
             val strokeId = UUID.randomUUID().toString()
             val scaleX = DocTransform.invScaleXUnchecked(cW, modelWidth)
             val scaleY = DocTransform.invScaleYUnchecked(cH, modelHeight)
@@ -1168,9 +1304,17 @@ class EditorViewModel(
                 Point(strokeId = strokeId, x = p0.x, y = p0.y),
                 Point(strokeId = strokeId, x = p1.x, y = p1.y)
             )
-            repos.transaction {
-                repos.strokes.insertStroke(stroke)
-                repos.strokes.insertPoints(pointEntities)
+            try {
+                repos.transaction {
+                    repos.strokes.insertStroke(stroke)
+                    repos.strokes.insertPoints(pointEntities)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 沒落庫就不記 undo 格：否則 undo 會去刪一筆不存在的資料。
+                Log.e("EditorViewModel", "Failed to persist shape $strokeId", e)
+                return@launchEdit
             }
             val command = DrawCommand.AddStroke(StrokeWithSamples(stroke, pointEntities))
             withContext(Dispatchers.Main) { pushUndo(command) }
@@ -1209,8 +1353,16 @@ class EditorViewModel(
             // 圖章（超大 emoji）不進文字框：折行會把它拆成好幾行。
             boxWidth = if (isStamp) null else textBoxWidth
         )
-        viewModelScope.launch(Dispatchers.IO) {
-            repos.texts.insert(ann)
+        launchEdit {
+            try {
+                repos.texts.insert(ann)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 沒落庫就不記 undo 格：否則 undo 刪不到東西、redo 又插一筆幽靈。
+                Log.e("EditorViewModel", "Failed to persist text ${ann.id}", e)
+                return@launchEdit
+            }
             withContext(Dispatchers.Main) { pushUndo(DrawCommand.AddTextAnnotation(ann)) }
         }
     }
@@ -1248,8 +1400,16 @@ class EditorViewModel(
             boxWidth = boxWidth,
             flowId = flowId
         )
-        viewModelScope.launch(Dispatchers.IO) {
-            repos.texts.insert(ann)
+        launchEdit {
+            try {
+                repos.texts.insert(ann)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 沒落庫就不記 undo 格：否則 undo 刪不到東西、redo 又插一筆幽靈。
+                Log.e("EditorViewModel", "Failed to persist text ${ann.id}", e)
+                return@launchEdit
+            }
             withContext(Dispatchers.Main) { pushUndo(DrawCommand.AddTextAnnotation(ann)) }
         }
     }
@@ -1269,8 +1429,15 @@ class EditorViewModel(
             modelWidth = modelW,
             modelHeight = modelH
         )
-        viewModelScope.launch(Dispatchers.IO) {
-            repos.images.insert(ann)
+        launchEdit {
+            try {
+                repos.images.insert(ann)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("EditorViewModel", "Failed to persist image ${ann.id}", e)
+                return@launchEdit
+            }
             withContext(Dispatchers.Main) { pushUndo(DrawCommand.AddImageAnnotation(ann)) }
         }
     }
@@ -1381,12 +1548,20 @@ class EditorViewModel(
         val old = findTextAnnotation(id) ?: return
         if (old.text == newText || newText.isBlank()) return
         val updated = old.copy(text = newText)
-        viewModelScope.launch(Dispatchers.IO) {
-            val flow = planFlowReflow(updated)
-            if (flow == null) {
-                repos.texts.updateAndBump(updated)
-            } else {
-                repos.transaction { flow.updated.forEach { repos.texts.updateAndBump(it) } }
+        launchEdit {
+            val flow = try {
+                val planned = planFlowReflow(updated)
+                if (planned == null) {
+                    repos.texts.updateAndBump(updated)
+                } else {
+                    repos.transaction { planned.updated.forEach { repos.texts.updateAndBump(it) } }
+                }
+                planned
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("EditorViewModel", "Failed to persist text edit ${old.id}", e)
+                return@launchEdit
             }
             withContext(Dispatchers.Main) {
                 pushUndo(
@@ -1399,7 +1574,7 @@ class EditorViewModel(
     fun deleteTextAnnotation(id: String) {
         val ann = findTextAnnotation(id) ?: return
         hideIds(listOf(id))
-        viewModelScope.launch(Dispatchers.IO) {
+        launchEdit {
             try {
                 // 先量收合（要在墓碑之前，見 planFlowCollapse），再寫墓碑。
                 val collapse = planFlowCollapse(ann)
@@ -1435,44 +1610,51 @@ class EditorViewModel(
         val scaleY = DocTransform.invScaleYUnchecked(canvasH, modelHeight)
         val modelDx = canvasDeltaX * scaleX
         val modelDy = canvasDeltaY * scaleY
-        viewModelScope.launch(Dispatchers.IO) {
-            val flowId = old.flowId
-            val members = if (flowId == null) emptyList()
-            else flowMembersOf(repos.texts.getForPageSync(documentUri, old.pageIndex), flowId)
-            if (flowId == null || members.size < 2 || members.none { it.id == old.id }) {
-                val newModelY = old.modelY + modelDy
-                val updated = old.copy(
-                    modelX = old.modelX + modelDx,
-                    modelY = newModelY,
-                    // S1 雙寫：docY 與座標同步算。
-                    docY = old.pageIndex * docStride + newModelY
+        launchEdit {
+            try {
+                val flowId = old.flowId
+                val members = if (flowId == null) emptyList()
+                else flowMembersOf(repos.texts.getForPageSync(documentUri, old.pageIndex), flowId)
+                if (flowId == null || members.size < 2 || members.none { it.id == old.id }) {
+                    val newModelY = old.modelY + modelDy
+                    val updated = old.copy(
+                        modelX = old.modelX + modelDx,
+                        modelY = newModelY,
+                        // S1 雙寫：docY 與座標同步算。
+                        docY = old.pageIndex * docStride + newModelY
+                    )
+                    repos.texts.update(updated)
+                    withContext(Dispatchers.Main) { pushUndo(DrawCommand.MoveTextAnnotation(old, updated)) }
+                    return@launchEdit
+                }
+                // 整條流共用同一個位移：格與格之間的間距不變，就不會被重排拉走。
+                val ddx = clampShift(
+                    modelDx,
+                    -members.minOf { it.modelX },
+                    modelWidth - members.maxOf { it.modelX + (it.boxWidth ?: 0f) }
                 )
-                repos.texts.update(updated)
-                withContext(Dispatchers.Main) { pushUndo(DrawCommand.MoveTextAnnotation(old, updated)) }
-                return@launch
-            }
-            // 整條流共用同一個位移：格與格之間的間距不變，就不會被重排拉走。
-            val ddx = clampShift(
-                modelDx,
-                -members.minOf { it.modelX },
-                modelWidth - members.maxOf { it.modelX + (it.boxWidth ?: 0f) }
-            )
-            val ddy = clampShift(
-                modelDy,
-                -members.minOf { it.modelY },
-                modelHeight - members.maxOf { it.modelY }
-            )
-            val moved = members.map { m ->
-                val y = m.modelY + ddy
-                m.copy(
-                    modelX = m.modelX + ddx,
-                    modelY = y,
-                    docY = m.pageIndex * docStride + y
+                val ddy = clampShift(
+                    modelDy,
+                    -members.minOf { it.modelY },
+                    modelHeight - members.maxOf { it.modelY }
                 )
-            }
-            repos.transaction { moved.forEach { repos.texts.updateAndBump(it) } }
-            withContext(Dispatchers.Main) {
-                pushUndo(DrawCommand.TextFlowEdit(members, moved))
+                val moved = members.map { m ->
+                    val y = m.modelY + ddy
+                    m.copy(
+                        modelX = m.modelX + ddx,
+                        modelY = y,
+                        docY = m.pageIndex * docStride + y
+                    )
+                }
+                repos.transaction { moved.forEach { repos.texts.updateAndBump(it) } }
+                withContext(Dispatchers.Main) {
+                    pushUndo(DrawCommand.TextFlowEdit(members, moved))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 沒寫成就沒有這一格（文字停在原位，下一次 Flow 重發會拉回真相）。
+                Log.e("EditorViewModel", "Failed to persist text move ${old.id}", e)
             }
         }
     }
@@ -1501,8 +1683,15 @@ class EditorViewModel(
             flowId = if (newPage == old.pageIndex) old.flowId else null
         )
         if (updated == old) return
-        viewModelScope.launch(Dispatchers.IO) {
-            repos.texts.updateAndBump(updated)
+        launchEdit {
+            try {
+                repos.texts.updateAndBump(updated)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("EditorViewModel", "Failed to persist text page move ${old.id}", e)
+                return@launchEdit
+            }
             withContext(Dispatchers.Main) { pushUndo(DrawCommand.MoveTextAnnotation(old, updated)) }
         }
     }
@@ -1517,13 +1706,21 @@ class EditorViewModel(
             // S1 雙寫：docY 與座標同步算。
             docY = old.pageIndex * docStride + newY
         )
-        viewModelScope.launch(Dispatchers.IO) {
+        launchEdit {
             // 字級變了 → 行高變了 → 流裡下面的格子要跟著讓位。
-            val flow = planFlowReflow(updated)
-            if (flow == null) {
-                repos.texts.updateAndBump(updated)
-            } else {
-                repos.transaction { flow.updated.forEach { repos.texts.updateAndBump(it) } }
+            val flow = try {
+                val planned = planFlowReflow(updated)
+                if (planned == null) {
+                    repos.texts.updateAndBump(updated)
+                } else {
+                    repos.transaction { planned.updated.forEach { repos.texts.updateAndBump(it) } }
+                }
+                planned
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("EditorViewModel", "Failed to persist text resize ${old.id}", e)
+                return@launchEdit
             }
             withContext(Dispatchers.Main) {
                 pushUndo(
@@ -1543,12 +1740,21 @@ class EditorViewModel(
         val clamped = newBoxWidthModel.coerceAtLeast(TEXT_BOX_MIN_WIDTH)
         if (kotlin.math.abs((old.boxWidth ?: 0f) - clamped) < 0.01f) return
         val updated = old.copy(boxWidth = clamped)
-        viewModelScope.launch(Dispatchers.IO) {
-            val flow = planFlowReflow(updated)
-            if (flow == null) {
-                repos.texts.updateAndBump(updated)
-            } else {
-                repos.transaction { flow.updated.forEach { repos.texts.updateAndBump(it) } }
+        launchEdit {
+            // 字級／框寬變了 → 行高變了 → 流裡下面的格子要跟著讓位。
+            val flow = try {
+                val planned = planFlowReflow(updated)
+                if (planned == null) {
+                    repos.texts.updateAndBump(updated)
+                } else {
+                    repos.transaction { planned.updated.forEach { repos.texts.updateAndBump(it) } }
+                }
+                planned
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("EditorViewModel", "Failed to persist text resize ${old.id}", e)
+                return@launchEdit
             }
             withContext(Dispatchers.Main) {
                 pushUndo(
@@ -1565,8 +1771,15 @@ class EditorViewModel(
         val a = alignment.coerceIn(TEXT_ALIGN_LEFT, TEXT_ALIGN_RIGHT)
         if (old.alignment == a) return
         val updated = old.copy(alignment = a)
-        viewModelScope.launch(Dispatchers.IO) {
-            repos.texts.updateAndBump(updated)
+        launchEdit {
+            try {
+                repos.texts.updateAndBump(updated)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("EditorViewModel", "Failed to persist text alignment ${old.id}", e)
+                return@launchEdit
+            }
             withContext(Dispatchers.Main) { pushUndo(DrawCommand.EditTextAnnotation(old, updated)) }
         }
     }
@@ -1595,8 +1808,15 @@ class EditorViewModel(
             modelWidth = canvasWidth * scaleX,
             modelHeight = canvasHeight * scaleY
         )
-        viewModelScope.launch(Dispatchers.IO) {
-            repos.images.insert(ann)
+        launchEdit {
+            try {
+                repos.images.insert(ann)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("EditorViewModel", "Failed to persist image ${ann.id}", e)
+                return@launchEdit
+            }
             withContext(Dispatchers.Main) { pushUndo(DrawCommand.AddImageAnnotation(ann)) }
         }
     }
@@ -1657,11 +1877,18 @@ class EditorViewModel(
         anchorModel: Offset? = null
     ): String {
         val ann = buildPlacedImageAnnotation(uri, targetPageIndex, imagePixelWidth, imagePixelHeight, anchorModel)
-        withContext(Dispatchers.IO) {
-            repos.images.insert(ann)
-        }
-        withContext(Dispatchers.Main) {
-            pushUndo(DrawCommand.AddImageAnnotation(ann))
+        // 這是 suspend 函式（呼叫端在自己的 coroutine 裡等它）：用 begin/end 包住整段，
+        // undo 才等得到「圖插好了、undo 格也推了」。
+        beginEdit()
+        try {
+            withContext(Dispatchers.IO) {
+                repos.images.insert(ann)
+            }
+            withContext(Dispatchers.Main) {
+                pushUndo(DrawCommand.AddImageAnnotation(ann))
+            }
+        } finally {
+            endEdit()
         }
         return ann.id
     }
@@ -1695,8 +1922,15 @@ class EditorViewModel(
         targetPage: Int? = null
     ): String {
         val ann = buildPlacedImageAnnotation(uri, targetPage ?: pageIndex.value, imagePixelWidth, imagePixelHeight)
-        viewModelScope.launch(Dispatchers.IO) {
-            repos.images.insert(ann)
+        launchEdit {
+            try {
+                repos.images.insert(ann)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("EditorViewModel", "Failed to persist image ${ann.id}", e)
+                return@launchEdit
+            }
             withContext(Dispatchers.Main) { pushUndo(DrawCommand.AddImageAnnotation(ann)) }
         }
         return ann.id
@@ -1714,8 +1948,15 @@ class EditorViewModel(
             // S1 雙寫：docY 與座標同步算。
             docY = old.pageIndex * docStride + newModelY
         )
-        viewModelScope.launch(Dispatchers.IO) {
-            repos.images.update(updated)
+        launchEdit {
+            try {
+                repos.images.update(updated)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("EditorViewModel", "Failed to persist image move ${old.id}", e)
+                return@launchEdit
+            }
             withContext(Dispatchers.Main) { pushUndo(DrawCommand.MoveImageAnnotation(old, updated)) }
         }
     }
@@ -1741,8 +1982,15 @@ class EditorViewModel(
         docY = newImgPage * docStride + newImgModelY
     )
     if (updated == old) return
-        viewModelScope.launch(Dispatchers.IO) {
-            repos.images.update(updated)
+        launchEdit {
+            try {
+                repos.images.update(updated)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("EditorViewModel", "Failed to persist image move ${old.id}", e)
+                return@launchEdit
+            }
             withContext(Dispatchers.Main) { pushUndo(DrawCommand.MoveImageAnnotation(old, updated)) }
         }
     }
@@ -1757,8 +2005,15 @@ class EditorViewModel(
             // S1 雙寫：docY 與座標同步算。
             docY = old.pageIndex * docStride + newY
         )
-        viewModelScope.launch(Dispatchers.IO) {
-            repos.images.update(updated)
+        launchEdit {
+            try {
+                repos.images.update(updated)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("EditorViewModel", "Failed to persist image resize ${old.id}", e)
+                return@launchEdit
+            }
             withContext(Dispatchers.Main) { pushUndo(DrawCommand.ResizeImageAnnotation(old, updated)) }
         }
     }
@@ -1769,8 +2024,15 @@ class EditorViewModel(
         val normalized = ((degrees % 360f) + 360f) % 360f
         if (old.rotation == normalized) return
         val updated = old.copy(rotation = normalized)
-        viewModelScope.launch(Dispatchers.IO) {
-            repos.images.update(updated)
+        launchEdit {
+            try {
+                repos.images.update(updated)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("EditorViewModel", "Failed to persist image resize ${old.id}", e)
+                return@launchEdit
+            }
             withContext(Dispatchers.Main) { pushUndo(DrawCommand.ResizeImageAnnotation(old, updated)) }
         }
     }
@@ -1778,7 +2040,7 @@ class EditorViewModel(
     fun deleteImageAnnotation(id: String) {
         val ann = findImageAnnotation(id) ?: return
         hideIds(listOf(id))
-        viewModelScope.launch(Dispatchers.IO) {
+        launchEdit {
             try {
                 repos.images.deleteById(id)
                 withContext(Dispatchers.Main) { pushUndo(DrawCommand.RemoveImageAnnotation(ann)) }
@@ -1791,18 +2053,59 @@ class EditorViewModel(
         }
     }
 
+    /**
+     * 復原。
+     *
+     * 命令的「取用」留在呼叫端（Main），所以連點兩下的取用順序＝點擊順序；
+     * 「套用＋回推」由 [undoJob] 串接保證次序、[undoMutex] 保證互斥（見兩者的說明）。
+     *
+     * 失敗一律把命令放回原棧：`takeUndo()` 已經把它彈出，寫入失敗若不管，這一格就
+     * 從歷史裡消失——使用者看到的是「按了沒反應」，因為棧頂已經被吃掉。
+     */
     fun undo() {
         // 選取快照指向舊資料，undo 後一律作廢（不然框還在、內容已經回滾）。
         invalidateSelection()
-        val command = undoRedo.takeUndo() ?: return
+        val previous = undoJob
+        undoJob = viewModelScope.launch(Dispatchers.IO) {
+            previous?.join()
+            undoMutex.withLock {
+                // 先等飛行中的編輯落定：命令是「寫入成功後」才入棧，不等就會 undo
+                // 到上一筆（或棧空→按了沒反應）。等完才取命令＝取的永遠是最新那一格。
+                awaitPendingEdits()
+                val command = withContext(Dispatchers.Main) { undoRedo.takeUndo() } ?: return@withLock
+                try {
+                    val redoCommand = applyUndo(command)
+                    withContext(Dispatchers.Main) { undoRedo.pushRedo(redoCommand) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    withContext(Dispatchers.Main) { undoRedo.pushUndo(command) }
+                    Log.e("EditorViewModel", "undo failed; command returned to the undo stack", e)
+                }
+            }
+        }
+    }
+
+    /**
+     * [undo] 的實作：把 [command] 反向套用一次，回傳該放進 redo 分支的命令。
+     *
+     * 只在 [undoMutex] 內被呼叫。`coroutineScope` 只負責結構化取消（不換執行緒），
+     * 也讓這一整段維持原本的縮排層級。
+     */
+    private suspend fun applyUndo(command: DrawCommand): DrawCommand {
         // R3：默認 redo 原樣奉還；提取守衛留頁時改記 pageKept 版（redo 不再建頁）。
         var redoCommand: DrawCommand = command
-        viewModelScope.launch(Dispatchers.IO) {
+        coroutineScope {
             when (command) {
                 is DrawCommand.AddStroke -> {
                     // 剛畫的拿掉：先藏（它從沒被 show 過，不在集合裡也無害）。
                     hideIds(listOf(command.stroke.stroke.id))
                     repos.strokes.deleteStrokesByIds(listOf(command.stroke.stroke.id))
+                }
+                is DrawCommand.AddStrokes -> {
+                    // 跨頁的一筆＝一個手勢：撤就整筆消失，不能只撤其中一段。
+                    hideIds(command.strokes.map { it.stroke.id })
+                    repos.strokes.deleteStrokesByIds(command.strokes.map { it.stroke.id })
                 }
                 is DrawCommand.RemoveStrokes -> {
                     // 恢復：先放回畫面（同 id 之前被 hide 過，不先清會永久隱形）。
@@ -1830,10 +2133,11 @@ class EditorViewModel(
                         throw e
                     } catch (e: Exception) {
                         // 還原失敗：畫面不能留著「復活了但 DB 沒有」的墨——下一次 Flow
-                        // 重發就閃一下不見。藏回去，undo 格已彈出但內容還在，可重試。
+                        // 重發就閃一下不見。藏回去後 rethrow：命令由呼叫端放回 undo 棧，
+                        // 使用者可以再按一次重試（舊寫法在這裡吞掉例外＝那格永久消失）。
                         hideIds(command.strokes.map { it.stroke.id })
                         hideIds(command.texts.map { it.id })
-                        android.util.Log.e("EditorViewModel", "undo of erase failed, re-hidden", e)
+                        throw e
                     }
                 }
                 is DrawCommand.MoveStrokes -> {
@@ -1943,21 +2247,48 @@ class EditorViewModel(
                     }
                 }
             }
-            withContext(Dispatchers.Main) {
-                undoRedo.pushRedo(redoCommand)
+        }
+        return redoCommand
+    }
+
+    /**
+     * 重做。結構與 [undo] 對稱：取用在呼叫端（Main），套用＋回推由 [undoJob] 串接、
+     * [undoMutex] 互斥，失敗把命令放回 redo 棧。
+     */
+    fun redo() {
+        invalidateSelection()
+        val previous = undoJob
+        undoJob = viewModelScope.launch(Dispatchers.IO) {
+            previous?.join()
+            undoMutex.withLock {
+                awaitPendingEdits()
+                val command = withContext(Dispatchers.Main) { undoRedo.takeRedo() } ?: return@withLock
+                try {
+                    applyRedo(command)
+                    withContext(Dispatchers.Main) { undoRedo.pushUndo(command) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    withContext(Dispatchers.Main) { undoRedo.pushRedo(command) }
+                    Log.e("EditorViewModel", "redo failed; command returned to the redo stack", e)
+                }
             }
         }
     }
 
-    fun redo() {
-        invalidateSelection()
-        val command = undoRedo.takeRedo() ?: return
-        viewModelScope.launch(Dispatchers.IO) {
+    /** [redo] 的實作。只在 [undoMutex] 內被呼叫。 */
+    private suspend fun applyRedo(command: DrawCommand) {
+        coroutineScope {
             when (command) {
                 is DrawCommand.AddStroke -> {
                     // 重畫回來：先放回畫面（undo 時被 hide 過）。
                     showIds(listOf(command.stroke.stroke.id))
                     repos.strokes.replaceStrokeSnapshots(listOf(command.stroke))
+                }
+                is DrawCommand.AddStrokes -> {
+                    // 列已被 undo 硬刪 → 這裡走 INSERT，rowid 依 segments 的頁序遞增。
+                    showIds(command.strokes.map { it.stroke.id })
+                    repos.strokes.replaceStrokeSnapshots(command.strokes)
                 }
                 is DrawCommand.RemoveStrokes -> {
                     // redo 重新蓋墓碑，而不是硬刪（undo 是 insertStroke 把列覆蓋回來，
@@ -1987,10 +2318,9 @@ class EditorViewModel(
                         // 連重擦都擦不到（命中讀的是過濾後流）。跟 undo 失敗的處置對稱。
                         showIds(command.strokes.map { it.stroke.id })
                         showIds(command.texts.map { it.id })
-                        // redo 這格已經被 takeRedo() 拿走了（共用 UndoStack 會自己更新旗標），
-                        // 所以這裡不用再手動清 redo 分支。
-                        android.util.Log.e("EditorViewModel", "redo of erase failed, unhidden", e)
-                        return@launch
+                        // rethrow：命令由呼叫端放回 redo 棧（舊寫法吞掉例外＋return，
+                        // 命令已被 takeRedo() 取走 → 那格就此消失）。
+                        throw e
                     }
                 }
                 is DrawCommand.MoveStrokes -> {
@@ -2118,9 +2448,6 @@ class EditorViewModel(
                     repos.images.insert(command.image)
                 }
             }
-            withContext(Dispatchers.Main) {
-                undoRedo.pushUndo(command)
-            }
         }
     }
 
@@ -2150,7 +2477,9 @@ class EditorViewModel(
         pushUndo = { command -> pushUndo(command) },
         replaceStrokeSnapshots = { strokes -> replaceStrokeSnapshots(strokes) },
         hideIds = { ids -> hideIds(ids) },
-        showIds = { ids -> showIds(ids) }
+        showIds = { ids -> showIds(ids) },
+        beginEdit = { beginEdit() },
+        endEdit = { endEdit() }
     )
 
     /** 圈選唯一狀態：選取內容、區域、框、拖曳草稿、commit preview 全在這裡。 */
@@ -2245,7 +2574,15 @@ class EditorViewModel(
         sourcePageIndex: Int,
         targetPageIndex: Int,
         pdfPageBitmap: android.graphics.Bitmap?
-    ): Boolean = exportController.extractRegionToNewPage(context, sourcePageIndex, targetPageIndex, pdfPageBitmap)
+    ): Boolean {
+        // 整段（渲染 → 插圖 → pushUndo）算一次可復原寫入：undo 才等得到這格。
+        beginEdit()
+        return try {
+            exportController.extractRegionToNewPage(context, sourcePageIndex, targetPageIndex, pdfPageBitmap)
+        } finally {
+            endEdit()
+        }
+    }
 
     /** 套索裁切 → 存成分享用的 PNG（不寫 DB）。 */
     suspend fun extractRegionToShareFile(
