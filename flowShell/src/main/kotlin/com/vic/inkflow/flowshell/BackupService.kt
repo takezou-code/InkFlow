@@ -1,0 +1,77 @@
+package com.vic.inkflow.flowshell
+
+import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+
+/**
+ * Windows 版備份／還原（Android BackupManager 的對等簡化版）：
+ * 把 inkflow.db、settings.json、documents 資料夾內的 pdf 打成一份 .inkbak（zip）。
+ * 還原時先把 DB 解到暫存，交給 Main 在 close DB 後覆寫並重啟，避免邊開邊寫壞庫。
+ */
+object BackupService {
+    fun create(): String {
+        val dir = File(FlowDb.inkflowDir, "backups").apply { mkdirs() }
+        val out = File(dir, "inkflow-${System.currentTimeMillis()}.inkbak")
+        ZipOutputStream(out.outputStream().buffered()).use { zip ->
+            add(zip, FlowDb.defaultDbFile(), "inkflow.db")
+            val settings = File(FlowDb.inkflowDir, "settings.json")
+            if (settings.isFile) add(zip, settings, "settings.json")
+            File(FlowDb.inkflowDir, "documents").listFiles { f -> f.extension.equals("pdf", true) }
+                ?.forEach { add(zip, it, "documents/${it.name}") }
+        }
+        DebugLog.w("Backup", "created ${out.path} (${out.length()} bytes)")
+        return out.path
+    }
+
+    /**
+     * 每日自動備份（Android AutoBackupScheduler 對等）：24 小時內做過就跳過，
+     * 備份後依 keepCount 清掉舊檔。失敗不影響啟動。
+     */
+    fun autoBackupIfDue(settings: AppSettings) {
+        if (!settings.autoBackup) return
+        val dir = File(FlowDb.inkflowDir, "backups")
+        val marker = File(dir, ".last-auto")
+        val now = System.currentTimeMillis()
+        if (marker.isFile && now - marker.lastModified() < 24 * 60 * 60 * 1000L) return
+        runCatching {
+            create()
+            marker.writeText(now.toString())
+            val keep = settings.backupKeepCount.coerceIn(1, 20)
+            dir.listFiles { f -> f.name.startsWith("inkflow-") && f.name.endsWith(".inkbak") }
+                ?.sortedByDescending { it.lastModified() }
+                ?.drop(keep)
+                ?.forEach { it.delete() }
+            DebugLog.w("Backup", "auto backup done, keep=$keep")
+        }.onFailure { DebugLog.w("Backup", it) }
+    }
+
+    /** 回傳解出來的 DB 檔案（Main 負責關庫→覆寫→重啟）；其餘檔案直接就地還原。 */
+    fun restore(file: File): File? {
+        val staging = File(FlowDb.inkflowDir, ".restore-${System.currentTimeMillis()}").apply { mkdirs() }
+        ZipInputStream(file.inputStream().buffered()).use { zip ->
+            var entry: ZipEntry?
+            while (zip.nextEntry.also { entry = it } != null) {
+                val e = entry ?: continue
+                if (e.isDirectory) continue
+                val safe = e.name.replace("\\", "/").removePrefix("/")
+                if (safe.contains("..")) continue
+                val dest = File(if (safe == "inkflow.db") staging else FlowDb.inkflowDir, safe)
+                dest.parentFile.mkdirs()
+                dest.outputStream().use { out -> zip.copyTo(out) }
+                zip.closeEntry()
+            }
+        }
+        val db = File(staging, "inkflow.db")
+        DebugLog.w("Backup", "restored from ${file.path}, db=${db.isFile}")
+        return db.takeIf { it.isFile }
+    }
+
+    private fun add(zip: ZipOutputStream, file: File, name: String) {
+        if (!file.isFile) return
+        zip.putNextEntry(ZipEntry(name))
+        file.inputStream().use { it.copyTo(zip) }
+        zip.closeEntry()
+    }
+}

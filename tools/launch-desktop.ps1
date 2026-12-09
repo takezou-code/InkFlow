@@ -34,7 +34,7 @@ $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $Root
 
-$Exe = Join-Path $Root 'desktopApp\build\compose\binaries\main\app\InkFlow\InkFlow.exe'
+$Exe = Join-Path $Root 'flowShell\build\compose\binaries\main\app\InkFlow Flow\InkFlow Flow.exe'
 $Wrapper = Join-Path $Root 'gradlew.bat'
 
 function Write-Step($Message) { Write-Host "==> $Message" -ForegroundColor Cyan }
@@ -97,7 +97,7 @@ if (-not (Test-Path -LiteralPath $Wrapper)) {
 function Test-Stale {
     if (-not (Test-Path -LiteralPath $Exe)) { return 'MISSING' }
 
-    $roots = @('shared\src', 'desktopApp\src', 'app\src')
+    $roots = @('shared\src', 'flowShell\src', 'app\src')
     $newest = $null
 
     foreach ($r in $roots) {
@@ -111,7 +111,7 @@ function Test-Stale {
     $configFiles = @(
         (Join-Path $Root 'gradle\libs.versions.toml'),
         (Join-Path $Root 'settings.gradle.kts'),
-        (Join-Path $Root 'desktopApp\build.gradle.kts'),
+        (Join-Path $Root 'flowShell\build.gradle.kts'),
         (Join-Path $Root 'shared\build.gradle.kts')
     )
     foreach ($c in $configFiles) {
@@ -140,7 +140,7 @@ else {
 
     if ($Rebuild) {
         Write-Step '清理桌面版編譯產物'
-        & $Wrapper ':desktopApp:clean' '--console=plain'
+        & $Wrapper ':flowShell:clean' '--console=plain'
         if ($LASTEXITCODE -ne 0) { Write-Fail 'clean 失敗。'; Read-Host '按 Enter 結束' | Out-Null; exit 1 }
     }
 
@@ -152,7 +152,7 @@ else {
     Write-Step "編譯桌面版（$why）— 這需要一到兩分鐘"
     Write-Host ''
 
-    & $Wrapper ':desktopApp:createDistributable' '--console=plain'
+    & $Wrapper ':flowShell:createDistributable' '--console=plain'
     if ($LASTEXITCODE -ne 0) {
         Write-Host ''
         Write-Fail '編譯失敗，上面的輸出是原因。'
@@ -163,7 +163,7 @@ else {
 
 if (-not (Test-Path -LiteralPath $Exe)) {
     Write-Host ''
-    Write-Fail "編譯看似成功，但找不到 InkFlow.exe：$Exe"
+    Write-Fail "編譯看似成功，但找不到 InkFlow Flow.exe：$Exe"
     Write-Host '  試試 --rebuild 重新完整建置。'
     Read-Host '按 Enter 結束' | Out-Null
     exit 1

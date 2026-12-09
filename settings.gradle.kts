@@ -9,8 +9,7 @@ pluginManagement {
         }
         mavenCentral()
         gradlePluginPortal()
-        // The Compose Multiplatform Gradle plugin resolves through here. Needed by
-        // :desktopApp now that it can no longer declare its own repositories.
+        // The Compose Multiplatform Gradle plugin resolves through here (used by :flowShell).
         maven("https://maven.pkg.jetbrains.space/public/p/compose/dev")
     }
 }
@@ -32,15 +31,10 @@ dependencyResolutionManagement {
 rootProject.name = "InkFlow"
 include(":app")
 
-// Windows desktop client. Same build as the tablet so a `:shared` module can be
-// referenced by both — the whole point of the merge. Previously this was a
-// separate Gradle build with its own settings.gradle.kts, which made sharing UI
-// impossible: the only option was hand-copying files, and they drifted.
-//
-// The module is `:desktopApp` and the directory is `desktopApp/` — the same name
-// on both sides, so there is no `projectDir` mapping to remember and no way to
-// type the wrong one.
-include(":desktopApp")
+// Windows 桌面：唯一的殼（Compose Desktop + JCEF windowed）。
+// 薄殼承載 webui（Flow 文件 + PDF 檢視 + 手寫），共用 ~/.inkflow/inkflow.db。
+// legacy :desktopApp 已移除；協定文件搬到根目錄 SYNC_PROTOCOL.md / SYNC_GUIDE.md。
+include(":flowShell")
 
 // Cross-platform library: the code both apps must agree on byte for byte —
 // the ink format, the sync protocol, the glass material, the motion language.

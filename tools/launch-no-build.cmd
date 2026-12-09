@@ -1,2 +1,2 @@
 @echo off
-start "" "%~dp0desktopApp\build\compose\binaries\main\app\InkFlow\InkFlow.exe"
+start "" "%~dp0flowShell\build\compose\binaries\main\app\InkFlow Flow\InkFlow Flow.exe"

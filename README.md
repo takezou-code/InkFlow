@@ -50,7 +50,7 @@ Kotlin 2.4.21 · Compose BOM 2026.08.00 · Compose Multiplatform 1.12.2 · Room 
 
 ```
 app/          Android 平板（真相來源：唯一的寫入者）
-desktopApp/   Windows 桌面（鏡像：拉取 ＋ 提案）
+flowShell/    Windows 桌面（薄殼 + JCEF）：Flow 文件／PDF 檢視／手寫
 shared/       跨平臺共用（KMP）：協定、文件模型、儲存契約、幾何、繪製、設計系統
 ```
 
@@ -96,9 +96,8 @@ shared/       跨平臺共用（KMP）：協定、文件模型、儲存契約、
 ```
 ├── app/                   Android 平板（來源）
 │   └── src/{main,debug}/
-├── desktopApp/           Windows 桌面（鏡像）
-│   ├── smoke-test.ps1     打包後啟動檢查
-│   └── SYNC_PROTOCOL.md   協定真相來源
+├── flowShell/             Windows 桌面（薄殼 + JCEF）
+├── webui/                 Flow 編輯器 + PDF.js（單一 bundle，兩平台共用）
 └── shared/                跨平臺共用（KMP：android / jvm("desktop") / iosArm64 / iosSimulatorArm64）
 ```
 
@@ -106,7 +105,7 @@ shared/       跨平臺共用（KMP）：協定、文件模型、儲存契約、
 
 ## 同步協定（v6）
 
-完整規格見 `desktopApp/SYNC_PROTOCOL.md`（協定的唯一人工文件）。
+完整規格見根目錄 `SYNC_PROTOCOL.md`（協定的唯一人工文件）。
 
 - **平板是唯一寫入者**；桌面端 pull 完整 manifest，逐份比對 `docVersion`（內容雜湊）決定要不要重抓。
 - **桌面端不能改平板的文件**。它只能送**提案**（`upsert_stroke` / `upsert_text` / `delete_*`），
@@ -154,20 +153,19 @@ ink build :shared:desktopTest :shared:testAndroidHostTest
 
 ### Windows
 ```powershell
-ink build :desktopApp:test
-ink build :desktopApp:createDistributable
-powershell -File desktopApp\smoke-test.ps1
+ink build :flowShell:test
+ink build :flowShell:createDistributable
 ```
 
-`smoke-test.ps1` 驗證的是 `gradlew run` **看不出來**的東西：打包後的 runtime image
-是否含 `java.sql`、launcher 是否找得到設定檔、日誌是否真的寫出來。這三個缺陷都曾經
-讓打包的 EXE 完全無法啟動，而開發時一切正常。
+`:flowShell:test` 裡的 `FlowBundleTest` 驗證 `gradlew run` 看不出來的事：jar 裡
+是否真有 `webui/index.html`、`webui/pdf.html`、cmaps 與 standard_fonts。少了它們
+打包的 EXE 看起來會啟動但編輯器／PDF 是空白，開發時 classpath 卻一切正常。
 
 ### 對真實平板的同步測試
 ```powershell
 $env:INKFLOW_PAIRING_CODE = <平板設定頁顯示的 8 位配對碼>
 $env:INKFLOW_TABLET_HOST = <平板區網 IP>
-ink build :desktopApp:test --tests '*AppDatabaseSyncTest*'
+ink build :app:testDebugUnitTest
 ```
 
 平板的探索廣播跟著 app 走：**平板 app 退到背景就同步不到**（桌面端會印
