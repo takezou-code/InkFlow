@@ -1,0 +1,200 @@
+/* AI 逐字稿：背景透明，玻璃由原生 Compose 畫；這裡只管氣泡與 Markdown。 */
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  color: #1f2328;
+  font-family: 'Microsoft JhengHei', '微軟正黑體', 'Noto Sans TC', 'PingFang TC',
+    system-ui, -apple-system, sans-serif;
+  overflow-y: auto;
+  -webkit-text-size-adjust: 100%;
+}
+
+:root[data-theme='dark'],
+:root[data-theme='dark'] body {
+  color: #e6edf3;
+}
+
+#transcript {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px 18px;
+}
+
+.ai-empty {
+  color: rgba(127, 127, 127, 0.92);
+  font-size: 13px;
+  line-height: 1.7;
+  padding: 14px 6px;
+}
+
+.ai-msg {
+  display: flex;
+  flex-direction: column;
+  max-width: 92%;
+}
+
+.ai-msg.user {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+
+.ai-msg.assistant {
+  align-self: flex-start;
+  align-items: flex-start;
+}
+
+.ai-bubble {
+  padding: 9px 12px;
+  border-radius: 16px;
+  font-size: 14px;
+  line-height: 1.68;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.ai-msg.user .ai-bubble {
+  background: rgba(88, 166, 255, 0.18);
+  border-bottom-right-radius: 5px;
+}
+
+.ai-msg.assistant .ai-bubble {
+  background: rgba(127, 127, 127, 0.13);
+  border-bottom-left-radius: 5px;
+}
+
+.ai-msg.edit .ai-bubble {
+  border: 1px dashed rgba(127, 127, 127, 0.5);
+  background: rgba(127, 127, 127, 0.08);
+}
+
+.ai-edit-note {
+  color: rgba(127, 127, 127, 0.95);
+  font-size: 13px;
+}
+
+.ai-plain {
+  white-space: pre-wrap;
+}
+
+.ai-body > :first-child {
+  margin-top: 0;
+}
+
+.ai-body > :last-child {
+  margin-bottom: 0;
+}
+
+.ai-body h1,
+.ai-body h2,
+.ai-body h3 {
+  font-size: 1.15em;
+  line-height: 1.35;
+  margin: 0.9em 0 0.4em;
+}
+
+.ai-body code {
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  background: rgba(127, 127, 127, 0.16);
+  border-radius: 4px;
+  padding: 0.1em 0.35em;
+}
+
+.ai-body pre {
+  padding: 10px 12px;
+  overflow-x: auto;
+  background: rgba(127, 127, 127, 0.16);
+  border-radius: 8px;
+}
+
+.ai-body pre code {
+  padding: 0;
+  background: none;
+}
+
+.ai-body blockquote {
+  border-left: 3px solid rgba(127, 127, 127, 0.5);
+  margin-left: 0;
+  padding-left: 1em;
+  opacity: 0.86;
+}
+
+.ai-body .katex-block {
+  display: block;
+  text-align: center;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.4em 0;
+  background: rgba(127, 127, 127, 0.1);
+  border-radius: 6px;
+}
+
+.ai-reasoning {
+  margin-bottom: 6px;
+  color: rgba(127, 127, 127, 0.95);
+  font-size: 12px;
+}
+
+.ai-reasoning summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.ai-reasoning-body {
+  margin-top: 4px;
+  white-space: pre-wrap;
+  max-height: 160px;
+  overflow-y: auto;
+  opacity: 0.86;
+}
+
+.ai-error {
+  margin-top: 6px;
+  color: #cf222e;
+  font-size: 12px;
+}
+
+:root[data-theme='dark'] .ai-error {
+  color: #f85149;
+}
+
+.ai-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+  padding-left: 4px;
+}
+
+.ai-actions button {
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  padding: 6px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(127, 127, 127, 0.4);
+  background: transparent;
+  color: inherit;
+  opacity: 0.82;
+}
+
+.ai-actions button:active {
+  background: rgba(127, 127, 127, 0.18);
+}
+
+.ai-actions button.ai-danger {
+  color: #cf222e;
+}
+
+:root[data-theme='dark'] .ai-actions button.ai-danger {
+  color: #f85149;
+}
+
+.ai-count {
+  margin-left: 4px;
+  font-size: 11px;
+  color: rgba(127, 127, 127, 0.9);
+}

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && node scripts/build-all.mjs && node scripts/check-singlefile.mjs",
     "test": "vitest run",
     "preview": "vite preview"
   },
@@ -17,7 +17,8 @@
     "@codemirror/view": "^6.43.15",
     "codemirror": "^6.0.2",
     "katex": "^0.19.1",
-    "markdown-it": "^15.0.3"
+    "markdown-it": "^15.0.3",
+    "pdfjs-dist": "6.5.438"
   },
   "devDependencies": {
     "@types/katex": "^0.16.8",

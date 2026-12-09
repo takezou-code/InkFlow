@@ -1,0 +1,298 @@
+import 'katex/dist/katex.min.css';
+import './aiStyles.css';
+import { renderFlowDoc } from '../flow/renderFlowDoc';
+import { applyForcedThemeAi } from './themeOverrideAi';
+import { stripEditBlocks } from './editBlocks';
+
+/** 原生 AI 面板送進來的訊息形狀（與 LocalAiPanel 的 JSON 一致）。 */
+interface AiMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  reasoning?: string;
+  streaming?: boolean;
+  error?: string | null;
+  kind?: 'chat' | 'edit';
+  applied?: boolean;
+}
+
+declare global {
+  interface Window {
+    aiChat?: {
+      setAll(json: string): void;
+      upsert(json: string): void;
+      setEmptyHint(text: string): void;
+    };
+    aiChatBridge?: {
+      copy(text: string): void;
+      action(id: string, action: string): void;
+      ready(): void;
+    };
+  }
+}
+
+applyForcedThemeAi();
+
+const CHROME = new URLSearchParams(location.search).get('chrome') === 'native';
+if (CHROME) document.body.dataset.chrome = 'native';
+
+const transcript = document.getElementById('transcript');
+if (!transcript) throw new Error('ai.html 缺少 #transcript');
+
+const store = new Map<string, AiMessage>();
+let emptyHint = '問 AI 任何問題；回覆可以寫入這份 Flow 文件。';
+
+function messageElement(m: AiMessage): HTMLElement {
+  const el = document.createElement('div');
+  el.className = `ai-msg ${m.role}${m.kind === 'edit' ? ' edit' : ''}`;
+  el.dataset.id = m.id;
+
+  const bubble = document.createElement('div');
+  bubble.className = 'ai-bubble';
+
+  if (m.role === 'assistant' && m.reasoning) {
+    const details = document.createElement('details');
+    details.className = 'ai-reasoning';
+    if (m.streaming && !m.content) details.open = true;
+    const summary = document.createElement('summary');
+    summary.textContent = m.streaming && !m.content ? '思考中…' : '思考過程';
+    const reasoning = document.createElement('div');
+    reasoning.className = 'ai-reasoning-body';
+    reasoning.textContent = m.reasoning;
+    details.append(summary, reasoning);
+    bubble.appendChild(details);
+  }
+
+  if (m.role === 'user') {
+    const body = document.createElement('div');
+    body.className = 'ai-body ai-plain';
+    body.textContent = m.content;
+    bubble.appendChild(body);
+  } else if (m.kind === 'edit') {
+    const note = document.createElement('div');
+    note.className = 'ai-edit-note';
+    note.textContent = m.applied
+      ? '編輯提案（已套用）— 長按可撤回'
+      : '編輯提案 — 在抽屜上方逐段檢視';
+    bubble.appendChild(note);
+    // 對話模式可能「說明＋區塊」混著回；區塊由提案卡呈現，這裡只留說明。
+    const prose = stripEditBlocks(m.content);
+    if (prose) {
+      const details = document.createElement('details');
+      details.className = 'ai-reasoning';
+      const summary = document.createElement('summary');
+      summary.textContent = 'AI 說明';
+      const body = document.createElement('div');
+      body.className = 'ai-body md';
+      body.innerHTML = renderFlowDoc(prose).html;
+      details.append(summary, body);
+      bubble.appendChild(details);
+    }
+  } else {
+    const body = document.createElement('div');
+    body.className = 'ai-body md';
+    if (m.content) {
+      body.innerHTML = renderFlowDoc(m.content).html;
+    } else if (m.streaming) {
+      body.textContent = '…';
+    }
+    bubble.appendChild(body);
+  }
+
+  if (m.error) {
+    const err = document.createElement('div');
+    err.className = 'ai-error';
+    err.textContent = `錯誤：${m.error}`;
+    bubble.appendChild(err);
+  }
+
+  el.appendChild(bubble);
+
+  if (m.role === 'assistant' && m.kind !== 'edit' && m.content && !m.streaming) {
+    const actions = document.createElement('div');
+    actions.className = 'ai-actions';
+
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.textContent = '複製';
+    copy.addEventListener('click', () => {
+      try {
+        window.aiChatBridge?.copy(m.content);
+      } catch {
+        // 原生橋不存在時不做事（dev 瀏覽器）。
+      }
+    });
+
+    const regen = document.createElement('button');
+    regen.type = 'button';
+    regen.textContent = '重新生成';
+    regen.addEventListener('click', () => window.aiChatBridge?.action(m.id, 'regen'));
+
+    const append = document.createElement('button');
+    append.type = 'button';
+    append.textContent = '寫入 Flow';
+    append.addEventListener('click', () => window.aiChatBridge?.action(m.id, 'append'));
+
+    const count = document.createElement('span');
+    count.className = 'ai-count';
+    count.textContent = `${m.content.length} 字`;
+
+    actions.append(copy, regen, append, count);
+    el.appendChild(actions);
+  }
+
+  attachMessageMenu(el, m);
+  return el;
+}
+
+/**
+ * 長按（或滑鼠右鍵）叫出原生選單：刪除／撤回。
+ *
+ * Android WebView 對純文字的長按通常只會進入選取模式、不一定送 `contextmenu`，
+ * 所以另外用 pointer 計時器偵測；兩條路徑用時間戳去重，避免同一個長按跳兩次選單。
+ */
+function attachMessageMenu(el: HTMLElement, m: AiMessage): void {
+  let timer: number | undefined;
+  let startX = 0;
+  let startY = 0;
+  let lastMenuAt = 0;
+
+  const cancel = () => {
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      timer = undefined;
+    }
+  };
+
+  const openMenu = () => {
+    cancel();
+    const now = Date.now();
+    if (now - lastMenuAt < 800) return;
+    lastMenuAt = now;
+    try {
+      window.aiChatBridge?.action(m.id, 'menu');
+    } catch {
+      // dev 瀏覽器沒有原生橋。
+    }
+  };
+
+  const isInteractive = (target: EventTarget | null): boolean =>
+    target instanceof HTMLElement && target.closest('button, summary, a, input, textarea') !== null;
+
+  el.addEventListener('pointerdown', (e) => {
+    if (isInteractive(e.target)) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    startX = e.clientX;
+    startY = e.clientY;
+    cancel();
+    timer = window.setTimeout(openMenu, 480);
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (timer === undefined) return;
+    if (Math.hypot(e.clientX - startX, e.clientY - startY) > 14) cancel();
+  });
+  el.addEventListener('pointerup', cancel);
+  el.addEventListener('pointercancel', cancel);
+  el.addEventListener('pointerleave', cancel);
+  el.addEventListener('contextmenu', (e) => {
+    if (isInteractive(e.target)) return;
+    e.preventDefault();
+    openMenu();
+  });
+}
+
+function renderAll(): void {
+  transcript!.innerHTML = '';
+  if (store.size === 0) {
+    const hint = document.createElement('div');
+    hint.className = 'ai-empty';
+    hint.textContent = emptyHint;
+    transcript!.appendChild(hint);
+    return;
+  }
+  for (const m of store.values()) transcript!.appendChild(messageElement(m));
+  requestAnimationFrame(() => {
+    transcript!.scrollTop = transcript!.scrollHeight;
+  });
+}
+
+function parseMessage(json: string): AiMessage | null {
+  try {
+    const raw = JSON.parse(json);
+    if (!raw || typeof raw !== 'object') return null;
+    const id = String(raw.id ?? '');
+    if (!id) return null;
+    return {
+      id,
+      role: raw.role === 'user' ? 'user' : 'assistant',
+      content: String(raw.content ?? ''),
+      reasoning: String(raw.reasoning ?? ''),
+      streaming: !!raw.streaming,
+      error: raw.error ? String(raw.error) : null,
+      kind: raw.kind === 'edit' ? 'edit' : 'chat',
+      applied: !!raw.applied,
+    };
+  } catch {
+    return null;
+  }
+}
+
+window.aiChat = {
+  setAll(json: string): void {    store.clear();
+    try {
+      const list = JSON.parse(json);
+      if (Array.isArray(list)) {
+        for (const raw of list) {
+          const id = String(raw?.id ?? '');
+          if (!id) continue;
+          store.set(id, {
+            id,
+            role: raw.role === 'user' ? 'user' : 'assistant',
+            content: String(raw.content ?? ''),
+            reasoning: String(raw.reasoning ?? ''),
+            streaming: !!raw.streaming,
+            error: raw.error ? String(raw.error) : null,
+            kind: raw.kind === 'edit' ? 'edit' : 'chat',
+            applied: !!raw.applied,
+          });
+        }
+      }
+    } catch {
+      // 壞資料當成空對話，不讓整個 WebView 白掉。
+    }
+    renderAll();
+  },
+  upsert(json: string): void {
+    const m = parseMessage(json);
+    if (!m) return;
+    store.set(m.id, m);
+    const existing = transcript!.querySelector(`[data-id="${CSS.escape(m.id)}"]`);
+    const next = messageElement(m);
+    if (existing) {
+      existing.replaceWith(next);
+      // 串流時保持貼底，但不要把使用者正在往回讀的畫面硬拉下來。
+      const nearBottom =
+        transcript!.scrollHeight - transcript!.scrollTop - transcript!.clientHeight < 80;
+      if (nearBottom) requestAnimationFrame(() => {
+        transcript!.scrollTop = transcript!.scrollHeight;
+      });
+    } else {
+      transcript!.querySelector('.ai-empty')?.remove();
+      transcript!.appendChild(next);
+      requestAnimationFrame(() => {
+        transcript!.scrollTop = transcript!.scrollHeight;
+      });
+    }
+  },
+  setEmptyHint(text: string): void {
+    emptyHint = text;
+    if (store.size === 0) renderAll();
+  },
+};
+
+// 原生端會排隊送 setAll；ready 之後才補送，避免 WebView 還沒載入就 evaluate。
+try {
+  window.aiChatBridge?.ready();
+} catch {
+  // dev 瀏覽器沒有原生橋。
+}

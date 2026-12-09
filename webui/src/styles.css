@@ -32,11 +32,13 @@
   box-sizing: border-box;
 }
 
+/* JCEF windowed 對 flex 計算有缺陷（(#app display:flex 被當 block），
+   改用絕對定位：workspace 填滿、status-bar 固定在底部。dev browser 也相容。 */
 html,
-body,
-#app {
-  height: 100%;
+body {
+  height: 100vh;
   margin: 0;
+  overflow: hidden;
 }
 
 body {
@@ -46,14 +48,21 @@ body {
   color: var(--fg);
 }
 
+/* Android WebView 在 Compose AndroidView 裡先用 0 高度量一次，
+   `height:100vh` 會被釘死成 0px（即使後來 WebView 撑滿也不重算），
+   整頁 #workspace/.status-bar 跟著塌掉——畫得出工具列但看不到內容、畫不到線。
+   改為 fixed + inset:0 直接跟視窗對齊，不依賴 vh 的初始量測。 */
 #app {
-  display: flex;
-  flex-direction: column;
+  position: fixed;
+  inset: 0;
 }
 
 #workspace {
-  flex: 1;
-  min-height: 0;
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 30px; /* 讓出底部 status-bar */
   display: flex;
   flex-direction: row;
 }
@@ -85,6 +94,8 @@ body {
   min-width: 0;
   overflow-y: auto;
   background: var(--pane-bg);
+  /* D10：手寫 canvas 當絕對定位子元素，必須以它為 containing block，才會隨內容捲動。 */
+  position: relative;
 }
 
 .preview-content {
@@ -139,7 +150,24 @@ body {
   border-radius: 6px;
 }
 
+/* D10 留白：::blank(N) 渲染成的手寫紙，有 data-source-line 可錨定筆跡。 */
+.ink-space {
+  margin: 0.5em 0;
+  border: 1px dashed var(--divider);
+  border-radius: 6px;
+  background: transparent;
+}
+
+body[data-mode="write"] .ink-space {
+  opacity: 0.5;
+}
+
 .status-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 3;
   display: flex;
   align-items: center;
   gap: 14px;
@@ -203,6 +231,11 @@ body {
 
 /* 列印：只輸出預覽（含數學字體），編輯區/狀態行隱藏 */
 @media print {
+  #app {
+    position: static;
+    inset: auto;
+  }
+
   #editor-pane,
   #status-bar {
     display: none !important;
@@ -221,4 +254,253 @@ body {
     background: none;
     break-inside: avoid;
   }
+
+  .ink-space {
+    border: none;
+    opacity: 1;
+    break-inside: avoid;
+  }
+}
+
+/* 原生壳強制主題：?theme=dark|light → documentElement[data-theme]；覆蓋 prefers-color-scheme。 */
+:root[data-theme="dark"] {
+  --bg: #0d1117;
+  --fg: #e6edf3;
+  --pane-bg: #0d1117;
+  --divider: #30363d;
+  --status-bg: #161b22;
+  --status-fg: #8b949e;
+  --warn: #d29922;
+  --error: #f85149;
+  --accent: #58a6ff;
+  --katex-block-bg: #161b22;
+}
+[data-theme="dark"] .status-dot.saved {
+  background: #e6edf3;
+}
+:root[data-theme="light"] {
+  --bg: #ffffff;
+  --fg: #1f2328;
+  --pane-bg: #ffffff;
+  --divider: #d0d7de;
+  --status-bg: #f6f8fa;
+  --status-fg: #57606a;
+  --warn: #9a6700;
+  --error: #cf222e;
+  --accent: #0969da;
+  --katex-block-bg: #f6f8fa;
+}
+[data-theme="light"] .status-dot.saved {
+  background: #1a1a1a;
+}
+
+/* ── D10 手寫覆蓋層 ───────────────────────────────────────────── */
+
+.ink-canvas {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 2;
+  touch-action: none; /* 平板手寫時不要被捲動／縮放手勢搶走（TOUCH_CONTRACT） */
+}
+
+/* 「僅觸控筆」模式：筆照畫，手指要能捲動；不能再用 touch-action:none。 */
+.ink-canvas.ink-stylus {
+  touch-action: pan-y;
+}
+
+/* ✋ 手勢捲動：整層讓給瀏覽器，筆和手指都只捲動。 */
+.ink-canvas.ink-hand {
+  pointer-events: none;
+  touch-action: auto;
+}
+
+/* 剛建立空白文件時的提示（不擋手寫）。 */
+.empty-hint {
+  position: absolute;
+  left: 50%;
+  top: 42%;
+  transform: translate(-50%, -50%);
+  z-index: 3;
+  max-width: 78%;
+  color: var(--status-fg);
+  font-size: 14px;
+  line-height: 1.7;
+  text-align: center;
+  pointer-events: none;
+}
+
+body[data-mode="edit"] .ink-canvas {
+  display: none;
+}
+
+body[data-mode="write"] #editor-pane {
+  display: none;
+}
+
+body[data-mode="write"] #preview-pane {
+  width: 100%;
+  user-select: none;
+}
+
+/* Android WebView 的固定圖層有時會讓先畫的內容被後加的透明 canvas 蓋住
+   （innerHTML 已更新、scrollTop=0，但文字就是不出來；瀏覽器沒有這問題）。
+   手寫模式把內文提到 canvas 之上，並讓事件穿透到 canvas，保證既看得到字又能寫。 */
+body[data-mode="write"] .preview-content {
+  position: relative;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.ink-toolbar {
+  position: fixed;
+  top: 10px;
+  right: 16px;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: calc(100vw - 32px);
+  gap: 5px;
+  padding: 5px 7px;
+  border: 1px solid var(--divider);
+  border-radius: 8px;
+  background: var(--status-bg);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
+  font-family: inherit;
+}
+
+.ink-btn {
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--status-fg);
+  cursor: pointer;
+}
+
+.ink-btn:hover {
+  border-color: var(--divider);
+}
+
+.ink-btn.active {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+}
+
+.ink-btn.ink-color {
+  width: 19px;
+  height: 19px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid transparent;
+}
+
+/* active 不能換背景（會蓋掉顏色本身），用雙層外框標示。 */
+.ink-btn.ink-color.active {
+  box-shadow: 0 0 0 2px var(--status-bg), 0 0 0 4px var(--accent);
+}
+
+.ink-toolbar:not(.is-writing) .ink-tool-btn,
+.ink-toolbar:not(.is-writing) .ink-color {
+  display: none;
+}
+
+@media print {
+  .ink-canvas,
+  .ink-toolbar {
+    display: none !important;
+  }
+}
+
+/* 平板／窄畫面：雙欄改上下堆疊；手寫模式預覽滿高。
+   Android WebView 的 CSS px = dp，直立約 800px、橫放約 1280px。 */
+@media (max-width: 900px) {
+  #workspace {
+    flex-direction: column;
+  }
+
+  #editor-pane {
+    width: 100%;
+    height: 50%;
+    border-right: none;
+    border-bottom: 1px solid var(--divider);
+  }
+
+  #preview-pane {
+    width: 100%;
+    height: 50%;
+  }
+
+  body[data-mode="write"] #preview-pane {
+    height: 100%;
+  }
+
+  /* 窄畫面工具列會折成兩排、幾乎蓋滿整條頂端；內文要往下讓開，
+     否則 Markdown 明明渲染了（DOM 有、color 正確）卻被工具列壓住看不到。 */
+  body[data-mode="write"] .preview-content {
+    padding-top: 96px;
+  }
+
+  .status-bar {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+}
+
+/* 觸控裝置：按鈕放大到手指／筆尖好按。 */
+@media (pointer: coarse) {
+  .ink-btn {
+    font-size: 14px;
+    padding: 8px 10px;
+  }
+
+  .ink-btn.ink-color {
+    width: 26px;
+    height: 26px;
+  }
+}
+
+/* 單一 bundle 還 inline 了 library/pdf 的 CSS，後面的 `#app{height:100vh;position:relative}`
+   會蓋掉上面的 fixed 修正。Android WebView 的 100vh 初始量測是 0，
+   必須用更高優先權強制 #app 跟視窗對齊，否則整个 workspace 高度 0、
+   工具列看得到但內容空白、手寫 canvas 畫不到東西。 */
+html body #app {
+  position: fixed !important;
+  inset: 0 !important;
+  height: auto !important;
+  max-height: none !important;
+}
+
+@media print {
+  html body #app {
+    position: static !important;
+    inset: auto !important;
+    height: auto !important;
+  }
+}
+
+/* ── 原生頂欄（Android ?chrome=native）────────────────────────────────────────
+   工具列與狀態列改由 Compose 畫，webui 只留內容。Windows/JCEF 不帶這個參數，
+   下面四條都不會生效。 */
+body[data-chrome="native"] .ink-toolbar {
+  display: none !important;
+}
+
+body[data-chrome="native"] #status-bar {
+  display: none !important;
+}
+
+body[data-chrome="native"] #workspace {
+  bottom: 0;
+}
+
+/* 工具列不在頁面上，手寫內容不需要再往下讓 96px。 */
+body[data-chrome="native"][data-mode="write"] .preview-content {
+  padding-top: 16px;
 }

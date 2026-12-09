@@ -57,4 +57,19 @@ describe('renderFlowDoc', () => {
     expect(html).toContain('<code');
     expect(mathWarnings).toBe(0);
   });
+
+  it('每個 block 都有穩定手寫錨點 key 與文字前綴', () => {
+    const src = '# 標題\n\n牛頓法的迭代式\n\n$$\nx=1\n$$';
+    const a = renderFlowDoc(src).html;
+    const b = renderFlowDoc(`# 插入的新行\n\n${src}`).html;
+    // 同一段的 key 不因前面插入行而改變
+    const keyOf = (html: string, text: string) => {
+      const m = html.match(new RegExp(`data-ink-anchor="([^"]+)"[^>]*>${text}`));
+      return m?.[1];
+    };
+    expect(keyOf(a, '牛頓法的迭代式')).toBeTruthy();
+    expect(keyOf(a, '牛頓法的迭代式')).toBe(keyOf(b, '牛頓法的迭代式'));
+    expect(a).toMatch(/data-ink-anchor="t[a-z0-9]+"/);
+    expect(a).toContain('data-ink-hint=');
+  });
 });
