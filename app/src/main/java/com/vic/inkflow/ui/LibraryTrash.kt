@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -43,6 +44,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.vic.inkflow.data.FlowDocumentEntity
 import com.vic.inkflow.data.TrashRetention
 import com.vic.inkflow.data.TrashedDocument
 import com.vic.inkflow.ui.theme.ShapeLg
@@ -64,12 +66,15 @@ import com.vic.inkflow.ui.theme.ShapeXl
 @Composable
 internal fun LibraryTrashView(
     trashed: List<TrashedDocument>,
+    trashedFlows: List<FlowDocumentEntity>,
     searchQuery: String,
     retentionDays: Int,
     docViewModel: DocumentViewModel,
     context: Context,
     onRestore: (String) -> Unit,
     onPurge: (String) -> Unit,
+    onRestoreFlow: (String) -> Unit,
+    onPurgeFlow: (String) -> Unit,
     onPurgeAll: () -> Unit,
     isDarkTheme: Boolean,
     brandGradient: Brush,
@@ -80,13 +85,20 @@ internal fun LibraryTrashView(
         if (q.isEmpty()) trashed
         else trashed.filter { it.document.displayName.contains(q, ignoreCase = true) }
     }
+    val visibleFlows = remember(trashedFlows, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) trashedFlows
+        else trashedFlows.filter { it.title.contains(q, ignoreCase = true) }
+    }
+    val totalCount = trashed.size + trashedFlows.size
     // One clock per trash snapshot: recomputing per row makes the countdown jitter.
-    val now = remember(trashed) { System.currentTimeMillis() }
+    val now = remember(trashed, trashedFlows) { System.currentTimeMillis() }
 
     var pendingPurge by remember { mutableStateOf<TrashedDocument?>(null) }
+    var pendingFlowPurge by remember { mutableStateOf<FlowDocumentEntity?>(null) }
     var showPurgeAll by remember { mutableStateOf(false) }
 
-    if (trashed.isEmpty()) {
+    if (totalCount == 0) {
         TrashEmptyState(
             modifier = modifier.fillMaxSize(),
             brandGradient = brandGradient,
@@ -111,22 +123,22 @@ internal fun LibraryTrashView(
                 )
                 Text(
                     text = if (retentionDays == 0) {
-                        "${trashed.size} 份・不會自動清除"
+                        "$totalCount 份・不會自動清除"
                     } else {
-                        "${trashed.size} 份・保留 $retentionDays 天"
+                        "$totalCount 份・保留 $retentionDays 天"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            if (trashed.isNotEmpty()) {
+            if (totalCount > 0) {
                 TextButton(onClick = { showPurgeAll = true }) {
                     Text("清空垃圾桶", color = MaterialTheme.colorScheme.error)
                 }
             }
         }
 
-        if (visible.isEmpty()) {
+        if (visible.isEmpty() && visibleFlows.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -161,6 +173,16 @@ internal fun LibraryTrashView(
                     isDarkTheme = isDarkTheme
                 )
             }
+            items(visibleFlows, key = { "flow:${it.id}" }) { flow ->
+                FlowTrashRow(
+                    flow = flow,
+                    retentionDays = retentionDays,
+                    now = now,
+                    onRestore = { onRestoreFlow(flow.id) },
+                    onPurge = { pendingFlowPurge = flow },
+                    isDarkTheme = isDarkTheme
+                )
+            }
         }
     }
 
@@ -184,12 +206,32 @@ internal fun LibraryTrashView(
         }
     }
 
+    AnimatedDialog(visible = pendingFlowPurge != null) {
+        val target = pendingFlowPurge
+        if (target != null) {
+            GlassDialog(
+                onDismissRequest = { pendingFlowPurge = null },
+                isDark = isDarkTheme,
+                title = { Text("永久刪除") },
+                text = {
+                    Text("「${target.title.ifBlank { "未命名" }}」的 Markdown 與手寫筆跡會一併刪除，無法復原。")
+                },
+                confirmText = "永久刪除",
+                onConfirm = {
+                    pendingFlowPurge = null
+                    onPurgeFlow(target.id)
+                },
+                confirmColor = MaterialTheme.colorScheme.error
+            )
+        }
+    }
+
     AnimatedDialog(visible = showPurgeAll) {
         GlassDialog(
             onDismissRequest = { showPurgeAll = false },
             isDark = isDarkTheme,
             title = { Text("清空垃圾桶") },
-            text = { Text("垃圾桶裡的 ${trashed.size} 份筆記會被永久刪除，無法復原。") },
+            text = { Text("垃圾桶裡的 $totalCount 份筆記會被永久刪除，無法復原。") },
             confirmText = "全部刪除",
             onConfirm = {
                 showPurgeAll = false
@@ -197,6 +239,89 @@ internal fun LibraryTrashView(
             },
             confirmColor = MaterialTheme.colorScheme.error
         )
+    }
+}
+
+@Composable
+private fun FlowTrashRow(
+    flow: FlowDocumentEntity,
+    retentionDays: Int,
+    now: Long,
+    onRestore: () -> Unit,
+    onPurge: () -> Unit,
+    isDarkTheme: Boolean
+) {
+    val veil = Color.White.copy(alpha = if (isDarkTheme) 0.10f else 0.35f)
+    val deletedAt = flow.deletedAt ?: now
+    val deletedOn = remember(deletedAt) {
+        java.text.SimpleDateFormat("yyyy/MM/dd", java.util.Locale.getDefault())
+            .format(java.util.Date(deletedAt))
+    }
+    val daysLeft = TrashRetention.daysLeft(deletedAt, now, retentionDays)
+    val countdown = when {
+        daysLeft == null -> "不會自動清除"
+        daysLeft <= 0 -> "今天到期"
+        else -> "剩 $daysLeft 天"
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(ShapeLg)
+            .glassCardSurface(isDarkTheme, ShapeLg, null)
+            .padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(width = 68.dp, height = 88.dp)
+                .clip(ShapeSm)
+                .background(veil),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.Outlined.Description,
+                contentDescription = null,
+                modifier = Modifier.size(28.dp),
+                tint = MaterialTheme.colorScheme.primary
+            )
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = flow.title.ifBlank { "未命名" },
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "Flow 文件・刪除於 $deletedOn・$countdown",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (daysLeft != null && daysLeft <= 0) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onRestore, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                    Icon(
+                        Icons.Outlined.RestoreFromTrash,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("還原")
+                }
+                TextButton(onClick = onPurge, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                    Text("永久刪除", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
     }
 }
 

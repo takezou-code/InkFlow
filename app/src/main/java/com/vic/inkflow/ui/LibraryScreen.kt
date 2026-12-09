@@ -260,6 +260,21 @@ fun DocumentLibraryScreen(
     val folderOperationMessage by docViewModel.folderOperationMessage.collectAsState()
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    // Flow 文件：Room 直連（data flow 獨立於 PDF documents，D4）
+    val flowRepos = remember(db) { InkFlowRepositories(db) }
+    val flowRepo = flowRepos.flowDocuments
+    // 搜尋結果計數也要算 Flow（Flow 專區在 Home 頁籤與 PDF 並列顯示）。
+    val flowDocs by flowRepo.observeAlive().collectAsState(initial = emptyList())
+    val trashedFlowDocs by flowRepo.observeTrashed().collectAsState(initial = emptyList())
+    val createFlowAndOpen: () -> Unit = {
+        scope.launch {
+            runCatching { flowRepo.create("未命名") }
+                .onSuccess { doc -> navController.navigate("flow/${doc.id}") }
+                .onFailure { e ->
+                    android.widget.Toast.makeText(context, "建立 Flow 文件失敗：${e.message}", android.widget.Toast.LENGTH_LONG).show()
+                }
+        }
+    }
     var showFabMenu by remember { mutableStateOf(false) }
     var showNewDocSizeDialog by remember { mutableStateOf(false) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
@@ -558,23 +573,39 @@ fun DocumentLibraryScreen(
         }
     }
     // 單層模式：扁平化，不再組巢狀樹
-    val folderTree = remember(folders, documents, normalizedQuery) {
+    val favoriteFlowDocs = remember(flowDocs) { flowDocs.filter { it.isFavorite } }
+    val flowDocsForLibrary = remember(flowDocs, normalizedQuery) {
+        if (normalizedQuery.isEmpty()) flowDocs
+        else flowDocs.filter { it.title.contains(normalizedQuery, ignoreCase = true) }
+    }
+    val knownFolderIds = remember(folders) { folders.map { it.id }.toHashSet() }
+    val uncategorizedFlowDocs = remember(flowDocsForLibrary, knownFolderIds) {
+        flowDocsForLibrary.filter { it.folderId == null || it.folderId !in knownFolderIds }
+    }
+    val flowDocsByFolder = remember(flowDocsForLibrary, knownFolderIds) {
+        flowDocsForLibrary
+            .filter { it.folderId != null && it.folderId in knownFolderIds }
+            .groupBy { it.folderId!! }
+    }
+    val folderTree = remember(folders, documents, normalizedQuery, flowDocsByFolder) {
         val docsByFolder = documents.groupBy { it.folderId }
         folders
             .sortedWith(compareBy<Folder>({ it.sortOrder }, { it.name.lowercase() }))
             .mapNotNull { folder ->
                 val docs = docsByFolder[folder.id].orEmpty()
+                val flowCount = flowDocsByFolder[folder.id].orEmpty().size
                 if (normalizedQuery.isNotEmpty()) {
                     val matchedDocs = docs.filter { it.displayName.contains(normalizedQuery, ignoreCase = true) }
                     val folderMatches = folder.name.contains(normalizedQuery, ignoreCase = true)
-                    if (matchedDocs.isNotEmpty() || folderMatches) FolderNode(folder, matchedDocs, emptyList()) else null
+                    if (matchedDocs.isNotEmpty() || flowCount > 0 || folderMatches) {
+                        FolderNode(folder, matchedDocs, emptyList())
+                    } else null
                 } else {
                     FolderNode(folder, docs, emptyList())
                 }
             }
     }
     val uncategorizedDocs = remember(folders, documents, normalizedQuery) {
-        val knownFolderIds = folders.map { it.id }.toHashSet()
         documents.filter { doc ->
             val matchesQuery = normalizedQuery.isEmpty() || doc.displayName.contains(normalizedQuery, ignoreCase = true)
             val noFolder = doc.folderId == null || doc.folderId !in knownFolderIds
@@ -582,11 +613,19 @@ fun DocumentLibraryScreen(
         }
     }
     val visibleDocumentCount = when (selectedNavIndex) {
-        1 -> folderTree.sumOf { it.documents.size } + uncategorizedDocs.size
+        1 -> folderTree.sumOf { it.documents.size + flowDocsByFolder[it.folder.id].orEmpty().size } +
+            uncategorizedDocs.size + uncategorizedFlowDocs.size
+        2 -> filteredDocs.size + favoriteFlowDocs.count {
+            normalizedQuery.isEmpty() || it.title.contains(normalizedQuery, ignoreCase = true)
+        }
         3 -> trashed.count {
             normalizedQuery.isEmpty() || it.document.displayName.contains(normalizedQuery, ignoreCase = true)
+        } + trashedFlowDocs.count {
+            normalizedQuery.isEmpty() || it.title.contains(normalizedQuery, ignoreCase = true)
         }
-        else -> filteredDocs.size
+        else -> filteredDocs.size + if (normalizedQuery.isEmpty()) 0 else flowDocs.count {
+            it.title.contains(normalizedQuery, ignoreCase = true)
+        }
     }
     var isGridView by rememberSaveable { mutableStateOf(true) }
 
@@ -746,6 +785,10 @@ fun DocumentLibraryScreen(
                         showFabMenu = false
                         showNewDocSizeDialog = true
                     },
+                    onCreateFlow = {
+                        showFabMenu = false
+                        createFlowAndOpen()
+                    },
                     onCreateFolder = {
                         showFabMenu = false
                         showCreateFolderDialog = true
@@ -801,23 +844,49 @@ fun DocumentLibraryScreen(
                     }
                 }
 
-                Box(modifier = Modifier.fillMaxSize()) {
+                // Flow 文件專區（首頁＝全部；收藏頁＝isFavorite 篩選；搜尋時依標題過濾）
+                if (selectedNavIndex == 0 || selectedNavIndex == 2) {
+                    FlowLibrarySection(
+                        repository = flowRepo,
+                        isDarkTheme = isDarkTheme,
+                        availableFolders = folders,
+                        query = normalizedQuery,
+                        docs = if (selectedNavIndex == 0) flowDocs else favoriteFlowDocs,
+                        showCreate = selectedNavIndex == 0,
+                        onOpen = { id -> navController.navigate("flow/$id") },
+                        onCreate = if (selectedNavIndex == 0) createFlowAndOpen else null
+                    )
+                }
+
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 if (selectedNavIndex == 3) {
                     LibraryTrashView(
                         trashed = trashed,
+                        trashedFlows = trashedFlowDocs,
                         searchQuery = normalizedQuery,
                         retentionDays = trashRetentionDays,
                         docViewModel = docViewModel,
                         context = context,
                         onRestore = { uri -> docViewModel.restoreFromTrash(uri) },
                         onPurge = { uri -> docViewModel.purge(context, uri) },
-                        onPurgeAll = { trashed.forEach { docViewModel.purge(context, it.document.uri) } },
+                        onRestoreFlow = { id ->
+                            scope.launch { runCatching { flowRepo.restore(id) } }
+                        },
+                        onPurgeFlow = { id ->
+                            scope.launch { runCatching { flowRepo.purge(id) } }
+                        },
+                        onPurgeAll = {
+                            trashed.forEach { docViewModel.purge(context, it.document.uri) }
+                            trashedFlowDocs.forEach { flow ->
+                                scope.launch { runCatching { flowRepo.purge(flow.id) } }
+                            }
+                        },
                         isDarkTheme = isDarkTheme,
                         brandGradient = brandGradient,
                         modifier = Modifier.fillMaxSize()
                     )
                 } else if (selectedNavIndex == 1) {
-                    if (folders.isEmpty() && uncategorizedDocs.isEmpty()) {
+                    if (folders.isEmpty() && uncategorizedDocs.isEmpty() && uncategorizedFlowDocs.isEmpty()) {
                         LibraryEmptyState(
                             modifier = Modifier.fillMaxSize(),
                             brandGradient = brandGradient,
@@ -852,22 +921,48 @@ fun DocumentLibraryScreen(
                                 docViewModel.moveFolderToParent(folderId, targetParentId)
                             },
                             hazeState = libraryChromeHaze,
-                            isDarkTheme = isDarkTheme
+                            isDarkTheme = isDarkTheme,
+                            flowRepository = flowRepo,
+                            flowDocsByFolder = flowDocsByFolder,
+                            uncategorizedFlowDocs = uncategorizedFlowDocs,
+                            onOpenFlow = { id -> navController.navigate("flow/$id") }
                         )
                     }
-                } else if (filteredDocs.isEmpty()) {
-                    LibraryEmptyState(
-                        modifier = Modifier.fillMaxSize(),
-                        brandGradient = brandGradient,
-                        isSearchActive = normalizedQuery.isNotEmpty(),
-                        searchQuery = normalizedQuery,
-                        onClearSearch = { searchQuery = "" },
-                        onOpenPdf = { pdfLauncher.launch(arrayOf("application/pdf")) },
+                } else if (filteredDocs.isEmpty() &&
+                    !(selectedNavIndex == 2 && favoriteFlowDocs.any {
+                        normalizedQuery.isEmpty() || it.title.contains(normalizedQuery, ignoreCase = true)
+                    })
+                ) {
+                    if (selectedNavIndex == 0 && normalizedQuery.isEmpty()) {
+                        // Home 頁籤上方已有 Flow 專區（含「新建 Flow 文件」卡片），
+                        // 不要再疊一整頁「尚無文件」；PDF 的新增/匯入仍在右下角 FAB。
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "尚無 PDF 文件 — 用右下角 ＋ 新增或匯入",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        LibraryEmptyState(
+                            modifier = Modifier.fillMaxSize(),
+                            brandGradient = brandGradient,
+                            isSearchActive = normalizedQuery.isNotEmpty(),
+                            searchQuery = normalizedQuery,
+                            onClearSearch = { searchQuery = "" },
+                            onOpenPdf = { pdfLauncher.launch(arrayOf("application/pdf")) },
                             onCreateBlank = { showNewDocSizeDialog = true },
                             hazeState = libraryChromeHaze,
                             isDarkTheme = isDarkTheme
                         )
+                    }
                 } else {
+                    // 下方 grid/list 佔滿剩餘高度（Flow 專區已移到上層，零 PDF 也看得到）
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Box(modifier = Modifier.weight(1f)) {
                     // 入場動畫：一支 screen-level 預算＋每張卡純算式（graphicsLayer 合成器層）。
                     //
                     // 之前是每張卡各開 LaunchedEffect(delay)→visible=true＋AnimatedVisibility。
@@ -975,6 +1070,8 @@ fun DocumentLibraryScreen(
                                     )
                                 }
                             }
+                        }
+                    }
                         }
                     }
                 }

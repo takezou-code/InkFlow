@@ -1,0 +1,653 @@
+package com.vic.inkflow.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.vic.inkflow.ui.theme.ShapeLg
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+
+/**
+ * Flow 文件的原生「本地模型」面板（v2）。
+ *
+ * 逐字稿改用內嵌 WebView（[AiChatTranscript]）重用 `markdown-it + KaTeX`，
+ * 原生只留標頭、context chips、輸入列與編輯提案卡。對話由外層持久化：
+ * 面板只回報「這則完成了」／「這則已套用」，不直接碰 Room。
+ */
+@Composable
+internal fun LocalAiPanel(
+    prefs: SharedPreferences,
+    isDarkTheme: Boolean,
+    messages: SnapshotStateList<LocalChatMessage>,
+    editMode: Boolean,
+    readDoc: suspend () -> String,
+    readSelection: suspend () -> String,
+    onAppend: (String) -> Unit,
+    onApplyEdits: (editsJson: String, label: String) -> Unit,
+    onPersist: (LocalChatMessage) -> Unit,
+    onMarkApplied: (LocalChatMessage) -> Unit,
+    onDeleteAssistantAfter: (Long) -> Unit,
+    onDeleteMessages: (List<LocalChatMessage>) -> Unit,
+    onUndoApplied: (LocalChatMessage) -> Unit,
+    onClear: () -> Unit,
+    scope: kotlinx.coroutines.CoroutineScope,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var config by remember { mutableStateOf(LocalAiConfig.read(prefs)) }
+    var models by remember { mutableStateOf<List<String>>(emptyList()) }
+    var modelMenu by remember { mutableStateOf(false) }
+    var input by remember { mutableStateOf("") }
+    var sending by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf<String?>(null) }
+    var job by remember { mutableStateOf<Job?>(null) }
+    // 對話模式預設自動讀文件（AI 自己看內容回答／產生編輯），不想附可以關掉。
+    var includeFullDoc by remember { mutableStateOf(true) }
+    var fullDocChars by remember { mutableStateOf(0) }
+    var fullDocExcerpt by remember { mutableStateOf(false) }
+    var selection by remember { mutableStateOf("") }
+    /** 長按訊息叫出的選單目標；null 代表不顯示。 */
+    var menuMessage by remember { mutableStateOf<LocalChatMessage?>(null) }
+
+    // 面板重開時，把上次被中斷的串流標記收乾淨，避免一直顯示「…」。
+    LaunchedEffect(Unit) {
+        for (i in messages.indices) {
+            if (messages[i].streaming) messages[i] = messages[i].copy(streaming = false)
+        }
+    }
+
+    LaunchedEffect(config.baseUrl) {
+        if (!config.ready) {
+            status = "請先到「設定 → 本地模型」填位址與模型"
+            return@LaunchedEffect
+        }
+        status = "連線中…"
+        LocalAiClient.listModels(config).fold(
+            onSuccess = { list ->
+                models = list
+                status = if (list.isEmpty()) "伺服器沒有可用模型" else null
+            },
+            onFailure = { status = it.message }
+        )
+    }
+
+    // 選取只在編輯模式有意義；手寫模式沒有可選文字，不假裝有。
+    LaunchedEffect(editMode, messages.size) {
+        selection = if (editMode) runCatching { readSelection() }.getOrDefault("") else ""
+    }
+
+    LaunchedEffect(includeFullDoc) {
+        fullDocChars = if (includeFullDoc) {
+            runCatching { readDoc().length }.getOrDefault(0)
+        } else {
+            0
+        }
+        fullDocExcerpt = fullDocChars > AUTO_DOC_MAX_CHARS
+    }
+
+    fun chooseModel(model: String) {
+        config = config.copy(model = model)
+        prefs.edit().putString(KEY_LOCAL_AI_MODEL, model).apply()
+    }
+
+    fun stop() {
+        job?.cancel()
+        job = null
+        sending = false
+    }
+
+    fun copyToClipboard(text: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("InkFlow AI", text))
+    }
+
+    fun persist(message: LocalChatMessage) {
+        onPersist(message)
+    }
+
+    /** 串流一輪助理回覆；[instruction] 是使用者這一輪說的話。 */
+    fun runAssistant(instruction: String, asEdit: Boolean) {
+        if (!config.ready) {
+            status = "請先到「設定 → 本地模型」填位址與模型"
+            return
+        }
+        val assistantIndex = messages.size
+        messages.add(
+            LocalChatMessage(
+                role = "assistant",
+                streaming = true,
+                kind = if (asEdit) "edit" else "chat"
+            )
+        )
+        sending = true
+        status = null
+        job = scope.launch {
+            var lastUi = 0L
+            val content = StringBuilder()
+            val reasoning = StringBuilder()
+            fun push(force: Boolean = false) {
+                val now = System.currentTimeMillis()
+                if (!force && now - lastUi < 70) return
+                lastUi = now
+                if (assistantIndex >= messages.size) return
+                messages[assistantIndex] = messages[assistantIndex].copy(
+                    content = content.toString(),
+                    reasoning = reasoning.toString()
+                )
+            }
+            try {
+                val doc = runCatching { readDoc() }.getOrDefault("")
+                val selected = if (asEdit) "" else runCatching { readSelection() }.getOrDefault("")
+                val history = if (asEdit) {
+                    listOf(
+                        LocalAiMessage("system", LOCAL_AI_EDIT_SYSTEM_PROMPT),
+                        LocalAiMessage("user", buildEditPrompt(doc, instruction))
+                    )
+                } else {
+                    buildList {
+                        // 只能有一則 system，而且必須在最前面：qwen3.5 的 chat template
+                        // 會直接拒收「第二則 system」（LM Studio 回 500）。
+                        // 文件／選取內容併進同一則 system，不另開訊息。
+                        val context = buildList {
+                            if (selected.isNotBlank()) {
+                                add("使用者選取的段落（優先處理）：\n$selected")
+                            }
+                            if (includeFullDoc) {
+                                buildAutoDocContext(doc)?.let { add(it) }
+                            }
+                        }
+                        val system = if (context.isEmpty()) {
+                            LOCAL_AI_SYSTEM_PROMPT
+                        } else {
+                            LOCAL_AI_SYSTEM_PROMPT + "\n\n" + context.joinToString("\n\n")
+                        }
+                        add(LocalAiMessage("system", system))
+                        val usable = messages.take(assistantIndex).filter { m ->
+                            m.error == null && m.content.isNotBlank() &&
+                                (m.role == "user" || !m.streaming) &&
+                                (m.kind == "chat" || m.kind == "edit")
+                        }
+                        for (m in recentChatHistory(usable)) {
+                            add(LocalAiMessage(m.role, m.content))
+                        }
+                    }
+                }
+
+                LocalAiClient.chat(config, history).collect { event ->
+                    when (event) {
+                        is LocalAiEvent.Reasoning -> {
+                            reasoning.append(event.text)
+                            push()
+                        }
+                        is LocalAiEvent.Delta -> {
+                            content.append(event.text)
+                            push()
+                        }
+                        is LocalAiEvent.Done -> {
+                            if (assistantIndex >= messages.size) return@collect
+                            // 思考吃滿 max_tokens 時 content 會是空的；假裝成功會留下一則空白訊息。
+                            if (event.full.isBlank()) {
+                                messages[assistantIndex] = messages[assistantIndex].copy(
+                                    streaming = false,
+                                    error = "回覆是空的（思考或生成被長度上限截斷）。請重試；或在設定把思考強度調低。"
+                                )
+                                status = "回覆是空的，請重試"
+                                return@collect
+                            }
+                            // 對話與編輯共用同一條解析：AI 在任何模式下回了
+                            // SEARCH/REPLACE，就直接變成可套用的編輯提案。
+                            val blocks = FlowEditBlocks.parse(event.full)
+                            when {
+                                blocks.isNotEmpty() -> {
+                                    val done = messages[assistantIndex].copy(
+                                        content = event.full,
+                                        reasoning = reasoning.toString(),
+                                        streaming = false,
+                                        error = null,
+                                        kind = "edit",
+                                        editsJson = FlowEditBlocks.encode(blocks)
+                                    )
+                                    messages[assistantIndex] = done
+                                    persist(done)
+                                    if (!asEdit) status = "已建立編輯提案，請在下方逐段確認"
+                                }
+                                asEdit -> {
+                                    messages[assistantIndex] = messages[assistantIndex].copy(
+                                        content = event.full,
+                                        reasoning = reasoning.toString(),
+                                        streaming = false,
+                                        error = "AI 沒有回傳可套用的編輯（格式不符）。請重試或換個說法。",
+                                        kind = "edit"
+                                    )
+                                    status = "AI 沒有回傳可套用的編輯"
+                                }
+                                else -> {
+                                    val done = messages[assistantIndex].copy(
+                                        content = event.full,
+                                        reasoning = reasoning.toString(),
+                                        streaming = false,
+                                        error = null,
+                                        kind = "chat"
+                                    )
+                                    messages[assistantIndex] = done
+                                    persist(done)
+                                }
+                            }
+                        }
+                        is LocalAiEvent.Failed -> {
+                            if (assistantIndex >= messages.size) return@collect
+                            messages[assistantIndex] = messages[assistantIndex].copy(
+                                streaming = false,
+                                error = event.message
+                            )
+                            status = event.message
+                        }
+                    }
+                }
+            } catch (t: CancellationException) {
+                if (assistantIndex < messages.size) {
+                    messages[assistantIndex] = messages[assistantIndex].copy(streaming = false)
+                }
+                throw t
+            } catch (t: Throwable) {
+                if (assistantIndex < messages.size) {
+                    messages[assistantIndex] = messages[assistantIndex].copy(
+                        streaming = false,
+                        error = t.message ?: "未知錯誤"
+                    )
+                }
+                status = t.message
+            } finally {
+                sending = false
+            }
+        }
+    }
+
+    fun send() {
+        val text = input.trim()
+        if (text.isEmpty() || sending) return
+        input = ""
+        messages.add(LocalChatMessage(role = "user", content = text))
+        persist(messages.last())
+        runAssistant(text, editMode)
+    }
+
+    fun regenerate(chatId: String) {
+        if (sending) return
+        val idx = messages.indexOfFirst { it.chatId() == chatId }
+        if (idx < 0) return
+        var userIdx = idx - 1
+        while (userIdx >= 0 && messages[userIdx].role != "user") userIdx--
+        if (userIdx < 0) return
+        val user = messages[userIdx]
+        val asEdit = messages.getOrNull(idx)?.kind == "edit"
+        while (messages.size > userIdx + 1) messages.removeAt(messages.lastIndex)
+        if (user.dbId > 0) onDeleteAssistantAfter(user.dbId)
+        runAssistant(user.content, asEdit)
+    }
+
+    /**
+     * 刪除單則訊息。
+     *
+     * 使用者訊息會連同它後面到下一個使用者訊息之前的助理回覆一起刪，
+     * 否則會留下沒有問題的孤兒回答；助理訊息只刪自己。
+     */
+    fun deleteMessage(chatId: String) {
+        if (sending) return
+        val idx = messages.indexOfFirst { it.chatId() == chatId }
+        if (idx < 0) return
+        val removed = if (messages[idx].role == "user") {
+            var end = idx + 1
+            while (end < messages.size && messages[end].role != "user") end++
+            messages.subList(idx, end).toList()
+        } else {
+            listOf(messages[idx])
+        }
+        val ids = removed.map { it.id }.toSet()
+        messages.removeAll { it.id in ids }
+        onDeleteMessages(removed)
+    }
+
+    val proposal = messages.lastOrNull { it.kind == "edit" && !it.editsJson.isNullOrBlank() }
+    var proposalDoc by remember(proposal?.editsJson) { mutableStateOf<String?>(null) }
+    var hiddenProposal by remember { mutableStateOf<String?>(null) }
+    val proposalBlocks = remember(proposal?.editsJson) {
+        proposal?.editsJson?.let { FlowEditBlocks.decode(it) } ?: emptyList()
+    }
+    val proposalVisible = editMode && proposal != null &&
+        proposalBlocks.isNotEmpty() && hiddenProposal != proposal.editsJson
+
+    LaunchedEffect(proposal?.editsJson, proposalVisible) {
+        if (proposalVisible) {
+            proposalDoc = runCatching { readDoc() }.getOrDefault("")
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .imePadding()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box {
+                GlassTextButton(
+                    text = config.model.ifBlank { "選擇模型" },
+                    onClick = { modelMenu = true }
+                )
+                GlassMenu(
+                    expanded = modelMenu,
+                    onDismissRequest = { modelMenu = false },
+                    isDark = isDarkTheme
+                ) {
+                    if (models.isEmpty()) {
+                        GlassMenuItem(
+                            text = "沒有模型（按重新整理）",
+                            isDark = isDarkTheme,
+                            onClick = { modelMenu = false }
+                        )
+                    } else {
+                        models.forEach { m ->
+                            GlassMenuItem(
+                                text = m,
+                                isDark = isDarkTheme,
+                                onClick = {
+                                    chooseModel(m)
+                                    modelMenu = false
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = config.baseUrl,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            GlassTextButton(
+                text = "重新整理",
+                onClick = {
+                    if (config.ready) {
+                        scope.launch {
+                            status = "連線中…"
+                            LocalAiClient.listModels(config).fold(
+                                onSuccess = { list ->
+                                    models = list
+                                    status = if (list.isEmpty()) "伺服器沒有可用模型" else null
+                                },
+                                onFailure = { status = it.message }
+                            )
+                        }
+                    }
+                },
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            GlassTextButton(
+                text = "新對話",
+                onClick = {
+                    stop()
+                    messages.clear()
+                    includeFullDoc = false
+                    selection = ""
+                    input = ""
+                    hiddenProposal = null
+                    status = null
+                    onClear()
+                },
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        status?.let { text ->
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (text.startsWith("連線中") || text.startsWith("伺服器沒有"))
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                else MaterialTheme.colorScheme.error,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
+            )
+        }
+
+        AiChatTranscript(
+            messages = messages,
+            isDarkTheme = isDarkTheme,
+            onAction = { id, action ->
+                when (action) {
+                    "regen" -> regenerate(id)
+                    "menu" -> { menuMessage = messages.firstOrNull { it.chatId() == id } }
+                    "delete" -> deleteMessage(id)
+                    "append" -> {
+                        val m = messages.firstOrNull { it.chatId() == id }
+                        if (m != null && m.content.isNotBlank()) onAppend(m.content)
+                    }
+                }
+            },
+            onCopy = { text -> copyToClipboard(text) },
+            modifier = Modifier.weight(1f).fillMaxWidth()
+        )
+
+        if (proposalVisible) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 300.dp)
+                    .padding(horizontal = 8.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = if (editMode) "AI 編輯提案" else "編輯提案",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    GlassTextButton(
+                        text = "收起",
+                        onClick = { hiddenProposal = proposal?.editsJson },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 4.dp)
+                ) {
+                    FlowEditProposal(
+                        blocks = proposalBlocks,
+                        docText = proposalDoc.orEmpty(),
+                        isDarkTheme = isDarkTheme,
+                        alreadyApplied = proposal?.applied == true,
+                        onApply = { indices ->
+                            val chosen = indices.mapNotNull { proposalBlocks.getOrNull(it) }
+                            if (chosen.isNotEmpty()) {
+                                onApplyEdits(FlowEditBlocks.encode(chosen), "local-edit")
+                                proposal?.let { onMarkApplied(it) }
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        // Context chips
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            GlassTextButton(
+                text = when {
+                    !includeFullDoc -> "附上文件"
+                    fullDocExcerpt -> "已附文件（節錄 ${fullDocChars} 字）"
+                    else -> "已附上文件（${fullDocChars} 字）"
+                },
+                onClick = { includeFullDoc = !includeFullDoc },
+                color = if (includeFullDoc) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (editMode && selection.isNotBlank()) {
+                Spacer(Modifier.width(4.dp))
+                GlassTextButton(
+                    text = "引用選取 ${selection.length} 字 ×",
+                    onClick = { selection = "" },
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            if (includeFullDoc && fullDocExcerpt) {
+                Text(
+                    text = "文件很長，只附前後段",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.Bottom
+        ) {
+            OutlinedTextField(
+                value = input,
+                onValueChange = { input = it },
+                placeholder = {
+                    Text(if (editMode) "告訴 AI 要怎麼改這份文件…" else "問本地模型…")
+                },
+                maxLines = 4,
+                colors = glassFieldColors(isDarkTheme),
+                shape = ShapeLg,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(8.dp))
+            if (sending) {
+                GlassTextButton(
+                    text = "停止",
+                    onClick = { stop() },
+                    color = MaterialTheme.colorScheme.error
+                )
+            } else {
+                GlassTextButton(
+                    text = "送出",
+                    onClick = { send() },
+                    enabled = input.isNotBlank() && config.ready,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
+
+    // 長按訊息的選單：刪除／撤回這次套用。內容由訊息型態決定，不做即時刪除按鈕牆。
+    AnimatedDialog(visible = menuMessage != null) {
+        menuMessage?.let { target ->
+            GlassDialogCustom(
+                onDismissRequest = { menuMessage = null },
+                isDark = isDarkTheme,
+                title = { Text(if (target.role == "user") "你的訊息" else "AI 訊息") },
+                text = {
+                    Column {
+                        if (target.kind == "edit" && target.applied) {
+                            GlassTextButton(
+                                text = "撤回這次套用（退回文件修改）",
+                                onClick = {
+                                    onUndoApplied(target)
+                                    menuMessage = null
+                                },
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        GlassTextButton(
+                            text = "刪除這則訊息",
+                            onClick = {
+                                deleteMessage(target.chatId())
+                                menuMessage = null
+                            },
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                },
+                buttons = {
+                    GlassTextButton(
+                        text = "取消",
+                        onClick = { menuMessage = null },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            )
+        }
+    }
+}
+
+/** 編輯模式的模型輸入：整份文件（不截斷）＋指令；格式提醒放最後（小模型最聽最後一句）。 */
+internal fun buildEditPrompt(doc: String, instruction: String): String = buildString {
+    appendLine("請修改下面這份文件。")
+    appendLine()
+    appendLine("===== 文件開始 =====")
+    appendLine(doc)
+    appendLine("===== 文件結束 =====")
+    appendLine()
+    appendLine("修改指令：")
+    appendLine(instruction)
+    append("只輸出取代區塊；SEARCH 必須逐字複製上面文件裡的原文。")
+}
+
+/** 小圓點狀態指示（灰＝未知、綠＝可用、紅＝錯誤）。 */
+@Composable
+internal fun AiStatusDot(color: androidx.compose.ui.graphics.Color) {
+    Box(
+        modifier = Modifier
+            .size(8.dp)
+            .clip(CircleShape)
+            .background(color)
+    )
+}

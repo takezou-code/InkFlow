@@ -1,0 +1,981 @@
+package com.vic.inkflow.ui
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.print.PrintAttributes
+import android.print.PrintManager
+import android.util.Log
+import android.view.View
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Print
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.navigation.NavController
+import com.vic.inkflow.data.AppDatabase
+import com.vic.inkflow.data.repository.InkFlowRepositories
+import com.vic.inkflow.ui.theme.ShapeLg
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.coroutines.resume
+
+/**
+ * Flow 文件編輯器（M2）：Compose 殼 ＋ 內嵌 WebView 載入 webui bundle。
+ *
+ * - 內容單一真相在 Room `flow_documents`（Markdown+LaTeX），落庫走 [FlowBridge]
+ *   （JSON-RPC，低頻整體式；hot path 一律不過橋，D8）。
+ * - bundle 打包在 APK assets `webui/index.html`（build.gradle.kts 的 syncWebUIAssets
+ *   由 npm run build 產出；dist/ 不入版控）。
+ * - **開文件即手寫**：URL 帶 `mode=write`，並把 Android 設定頁的筆寬／調色盤／橡皮／
+ *   觸控筆模式換成 webui 參數（換算集中在 [FlowEditorParams]，與 Windows 殼同一條契約）。
+ * - 返回／App 進背景前先 `inkFlushSave()`：webui 的存檔有 800ms debounce，
+ *   Android 橋是同步的，flush 完再 pop 才不會吃掉最後一段字。
+ * - 列印走 `PrintManager`（WebView 的 `window.print()` 在 Android 不存在）；
+ *   匯出 `.md` 走原生分享（blob 下載在 WebView 不會動）。
+ */
+@Composable
+fun FlowEditorScreen(
+    navController: NavController,
+    db: AppDatabase,
+    docId: String,
+    isDarkTheme: Boolean = false,
+    prefs: SharedPreferences,
+    accentArgb: Int
+) {
+    val context = LocalContext.current
+    val repos = remember(db) { InkFlowRepositories(db) }
+    // AI 寫入：先預覽再寫入；真正的存檔結果由 webui 的 `appendResult` 通知（見 FlowBridge）。
+    var pendingAppend by remember { mutableStateOf<String?>(null) }
+    // 預覽文字單獨留著：關閉對話框的淡出期間 pendingAppend 已變 null，內容才不會先閃空。
+    var appendPreview by remember { mutableStateOf("") }
+    var appendNotice by remember { mutableStateOf<AppendNotice?>(null) }
+    var appendPendingId by remember { mutableStateOf<String?>(null) }
+    val appendResult = remember { mutableStateOf<AppendResult?>(null) }
+
+    // ── 原生頂欄狀態（由 webui 的 inkState / flowStats 通知驅動）──────────────
+    var writeMode by remember { mutableStateOf(true) }
+    var inkTool by remember { mutableStateOf("pen") }
+    var inkHand by remember { mutableStateOf(false) }
+    var inkColor by remember { mutableStateOf("") }
+    var canUndoInk by remember { mutableStateOf(false) }
+    var canRedoInk by remember { mutableStateOf(false) }
+    var penWidth by remember { mutableStateOf(3f) }
+    var flowReady by remember { mutableStateOf(false) }
+    var charCount by remember { mutableStateOf(0) }
+    var mathWarnings by remember { mutableStateOf(0) }
+    var saveState by remember { mutableStateOf("saved") }
+    var saveError by remember { mutableStateOf<String?>(null) }
+
+    val bridge = remember(repos, context) {
+        FlowBridge(
+            context = context,
+            repository = repos.flowDocuments,
+            strokes = repos.flowStrokes,
+            aiMessages = repos.flowAiMessages,
+            onAppendResult = { requestId, ok, message ->
+                // 回呼在 WebView 的 JavaBridge 執行緒；Compose 狀態一律切回主執行緒再寫。
+                Handler(Looper.getMainLooper()).post {
+                    appendResult.value = AppendResult(requestId, ok, message)
+                }
+            },
+            onFlowStats = { chars, warnings, save, error ->
+                Handler(Looper.getMainLooper()).post {
+                    charCount = chars
+                    mathWarnings = warnings
+                    saveState = save
+                    saveError = error
+                }
+            },
+            onInkState = { write, tool, hand, color, undo, redo, width ->
+                Handler(Looper.getMainLooper()).post {
+                    writeMode = write
+                    inkTool = tool
+                    inkHand = hand
+                    inkColor = color
+                    canUndoInk = undo
+                    canRedoInk = redo
+                    penWidth = width
+                }
+            },
+            onFlowReady = {
+                Handler(Looper.getMainLooper()).post { flowReady = true }
+            },
+            onApplyResult = { _, applied, failedJson, length, error ->
+                Handler(Looper.getMainLooper()).post {
+                    appendNotice = when {
+                        error != null -> AppendNotice(false, "套用失敗：$error", canUndo = false)
+                        applied > 0 -> AppendNotice(
+                            true,
+                            "已套用 $applied 段編輯（全文 $length 字，可復原）",
+                            canUndo = true
+                        )
+                        else -> AppendNotice(
+                            false,
+                            "沒有套用任何段落${failedHint(failedJson)}",
+                            canUndo = false
+                        )
+                    }
+                }
+            }
+        )
+    }
+    val scope = rememberCoroutineScope()
+
+    var title by remember { mutableStateOf("Flow 文件") }
+    var showMenu by remember { mutableStateOf(false) }
+    var showRename by remember { mutableStateOf(false) }
+    var renameInput by remember { mutableStateOf("") }
+    var showDelete by remember { mutableStateOf(false) }
+    var inputModeVersion by remember { mutableStateOf(0) }
+
+    // 瀏覽器實例不是 Compose 狀態（factory 內寫 state 會造成 recomposition 抖動）
+    val webViewHolder = remember { arrayOfNulls<WebView>(1) }
+    // 返回只處理一次、只 pop 一次：evaluateJavascript 的回呼與逾時後備可能都到。
+    val exitGuard = remember { booleanArrayOf(false) }
+    val poppedGuard = remember { booleanArrayOf(false) }
+
+    fun popOnce() {
+        if (poppedGuard[0]) return
+        poppedGuard[0] = true
+        navController.popBackStack()
+    }
+
+    fun flushSave() {
+        webViewHolder[0]?.evaluateJavascript("window.inkFlushSave&&window.inkFlushSave()", null)
+    }
+
+    fun exitToLibrary() {
+        if (exitGuard[0]) return
+        exitGuard[0] = true
+        val wv = webViewHolder[0]
+        if (wv == null) {
+            popOnce()
+            return
+        }
+        wv.evaluateJavascript("window.inkFlushSave&&window.inkFlushSave()") { popOnce() }
+        // WebView 若已被 destroy（回呼不來），不要讓使用者卡在編輯器。
+        Handler(Looper.getMainLooper()).postDelayed({ popOnce() }, 800)
+    }
+
+    fun evalJs(code: String) {
+        webViewHolder[0]?.evaluateJavascript(code, null)
+    }
+
+    fun jsFloat(value: Float): String = String.format(java.util.Locale.US, "%.2f", value)
+
+    fun applyMode(write: Boolean) {
+        writeMode = write
+        evalJs("window.inkSetMode&&window.inkSetMode($write)")
+    }
+
+    fun applyTool(tool: String) {
+        inkTool = tool
+        evalJs("window.inkSetTool&&window.inkSetTool(${JSONObject.quote(tool)})")
+    }
+
+    fun applyHand(hand: Boolean) {
+        inkHand = hand
+        evalJs("window.inkSetHand&&window.inkSetHand($hand)")
+    }
+
+    fun applyColor(color: String) {
+        inkColor = color
+        evalJs("window.inkSetColor&&window.inkSetColor(${JSONObject.quote(color)})")
+    }
+
+    fun applyWidth(width: Float) {
+        penWidth = width
+        evalJs("window.inkSetWidth&&window.inkSetWidth(${jsFloat(width)})")
+    }
+
+    fun renameTo(next: String) {
+        scope.launch {
+            runCatching { repos.flowDocuments.rename(docId, next) }
+                .onSuccess { renamed ->
+                    title = renamed.title.ifBlank { "未命名" }
+                    // webui 的 currentDoc 仍拿著舊 title；不同步的話「匯出 .md」會用舊檔名。
+                    evalJs("window.inkSetTitle&&window.inkSetTitle(${JSONObject.quote(title)})")
+                }
+                .onFailure {
+                    android.widget.Toast.makeText(
+                        context, "重新命名失敗：${it.message}", android.widget.Toast.LENGTH_LONG
+                    ).show()
+                }
+        }
+    }
+
+    fun cycleInputMode() {
+        val current = prefs.getString("default_input_mode", InputMode.FREE.name)
+            ?: InputMode.FREE.name
+        val next = if (current == InputMode.STYLUS_ONLY.name) InputMode.FREE else InputMode.STYLUS_ONLY
+        flushSave()
+        prefs.edit().putString("default_input_mode", next.name).apply()
+        inputModeVersion++
+        android.widget.Toast.makeText(
+            context,
+            if (next == InputMode.STYLUS_ONLY) "輸入模式：僅觸控筆" else "輸入模式：手指也可以",
+            android.widget.Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    LaunchedEffect(docId) {
+        title = repos.flowDocuments.getById(docId)?.title ?: "Flow 文件"
+    }
+
+    // AI 寫入結果：webui 在 flush 完成（或失敗）後透過 appendResult 通知，這裡才說成功。
+    LaunchedEffect(appendResult.value) {
+        val result = appendResult.value ?: return@LaunchedEffect
+        appendResult.value = null
+        if (appendPendingId != result.requestId) return@LaunchedEffect
+        appendPendingId = null
+        appendNotice = if (result.ok) {
+            AppendNotice(true, "已寫入並存檔（全文 ${result.message} 字）", canUndo = true)
+        } else {
+            AppendNotice(false, "寫入未存檔：${result.message}", canUndo = false)
+        }
+    }
+    // 橋斷了（WebView 重建／render process gone）時不要永遠停在「寫入中」。
+    LaunchedEffect(appendPendingId) {
+        val id = appendPendingId ?: return@LaunchedEffect
+        delay(10_000)
+        if (appendPendingId == id) {
+            appendPendingId = null
+            appendNotice = AppendNotice(false, "存檔沒有回應，請確認文件內容", canUndo = false)
+        }
+    }
+
+    BackHandler { exitToLibrary() }
+
+    // App 進背景（Home／切 App）也 flush 一次：debounce 還沒到的字不能只靠 beforeunload。
+    val activity = context as? androidx.activity.ComponentActivity
+    DisposableEffect(activity) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) flushSave()
+        }
+        activity?.lifecycle?.addObserver(observer)
+        onDispose { activity?.lifecycle?.removeObserver(observer) }
+    }
+
+    // 只在 Flow 編輯器這頁調整鍵盤行為，不要改 Manifest 影響 PDF 畫布（曾被調整視窗
+    // 大小後整个 compose canvas 位移）。離開時一定要還原原本的 softInputMode。
+    val window = activity?.window
+    DisposableEffect(window) {
+        val previous = window?.attributes?.softInputMode
+        window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        onDispose {
+            if (previous != null) window.setSoftInputMode(previous)
+        }
+    }
+
+    // 校正值是 dp，webui 的 fingerOffsetX/Y 是 CSS px（WebView 裡 1dp = density px）。
+    val density = context.resources.displayMetrics.density
+    val webSettings = remember(docId, isDarkTheme, accentArgb, density, inputModeVersion) {
+        val touchCal = prefs.getBoolean("default_touch_cal_enabled", false)
+        val inputMode = prefs.getString("default_input_mode", InputMode.FREE.name) ?: InputMode.FREE.name
+        FlowEditorWebSettings(
+            penWidthCssPx = FlowEditorParams.penWidthCssPx(prefs.getFloat("default_pen_width", 4f)),
+            paletteHex = FlowEditorParams.paletteHex(prefs.getString("default_recent_colors", null)),
+            accentHex = FlowEditorParams.argbToHex(accentArgb),
+            fastEraser = prefs.getBoolean("default_quick_swipe_eraser_enabled", false),
+            autoSwitchBack = prefs.getBoolean("default_auto_switch_to_pen_after_erase", false),
+            // Android 沒有壓力感應錐度設定；0 = 關（webui 預設也是 0）。
+            pressureTaper = 0,
+            fingerOffsetX = if (touchCal) prefs.getFloat("default_touch_cal_dx_dp", 0f) * density else 0f,
+            fingerOffsetY = if (touchCal) prefs.getFloat("default_touch_cal_dy_dp", 0f) * density else 0f,
+            velocityWidth = FlowEditorParams.velocityWidth(
+                prefs.getFloat("default_stroke_speed_sensitivity", 1f)
+            ),
+            stylusOnly = inputMode == InputMode.STYLUS_ONLY.name
+        )
+    }
+    val url = remember(docId, isDarkTheme, webSettings) {
+        FlowEditorParams.buildUrl(
+            baseUrl = "file:///android_asset/webui/index.html",
+            docId = docId,
+            isDark = isDarkTheme,
+            settings = webSettings
+        )
+    }
+
+    fun printPage() {
+        val wv = webViewHolder[0] ?: return
+        val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return
+        val adapter = wv.createPrintDocumentAdapter("InkFlow-${title.ifBlank { "Flow" }}")
+        printManager.print("InkFlow Flow", adapter, PrintAttributes.Builder().build())
+    }
+
+    fun exportMarkdown() {
+        webViewHolder[0]?.evaluateJavascript("window.inkExportMarkdown&&window.inkExportMarkdown()", null)
+    }
+
+    // ── AI 面板（與 PDF 編輯器同一份 AiWebPanel）─────────────────────────────
+    // Windows 版可以「AI 回覆寫入 Flow 文件」（FlowRpc.aiListDocs / aiAppendToDoc）；
+    // Android 之前只有 PDF 能圈選匯入。這裡把回覆直接接進目前這份文件：
+    // 圈選 → flowPicksToMarkdown → webui 的 inkAppendMarkdown（走既有存檔管線）。
+    val enabledAi = remember(prefs) {
+        parseEnabledProviders(prefs.getString(KEY_AI_ENABLED_PROVIDERS, null))
+    }
+    var aiProvider by remember {
+        mutableStateOf(
+            coerceEnabledProvider(
+                runCatching {
+                    AiProvider.valueOf(
+                        prefs.getString(KEY_AI_PROVIDER, AiProvider.GEMINI.name)
+                            ?: AiProvider.GEMINI.name
+                    )
+                }.getOrDefault(AiProvider.GEMINI),
+                enabledAi
+            )
+        )
+    }
+    var showAi by remember { mutableStateOf(false) }
+    // 網頁 AI 的編輯指令：由抽屜按「送出」時組好，交給 AiWebPanel 自動注入並送出。
+    var webEditRequest by remember { mutableStateOf<AiRequest?>(null) }
+    // 本地模型（OpenAI 相容 API）與網頁 AI 並存；有設定就預設用本地。
+    // 對話留在 FlowEditorScreen 這一層：AI 面板關掉再開還在（並持久化在 Room）。
+    val localAiMessages = remember { mutableStateListOf<LocalChatMessage>() }
+    val aiCustomUrl = prefs.getString(aiCustomUrlKey(aiProvider), null)
+    val aiHost = aiProvider.effectiveHost(aiCustomUrl)
+    val aiInitialUrl = remember(docId, aiProvider, aiCustomUrl, showAi) {
+        aiProvider.resolveRestoreUrl(
+            prefs.getString(aiDocUrlKey(docId, aiProvider), null),
+            aiCustomUrl
+        )
+    }
+
+    // 圈選完成 → 先放進預覽，使用者確認後才寫入（取消完全不動文件）。
+    fun appendPickedJson(json: String) {
+        val markdown = flowPicksToMarkdown(json)
+        if (markdown.isBlank()) {
+            appendNotice = AppendNotice(false, "沒抓到內容，請重新圈選回覆", canUndo = false)
+            return
+        }
+        pendingAppend = markdown
+        appendPreview = markdown
+    }
+
+    fun confirmAppend(text: String) {
+        pendingAppend = null
+        val wv = webViewHolder[0]
+        if (wv == null) {
+            appendNotice = AppendNotice(false, "編輯器還沒準備好，請稍後再試", canUndo = false)
+            return
+        }
+        val requestId = "append-${System.currentTimeMillis()}"
+        appendPendingId = requestId
+        // 回傳值只代表「有沒有排入存檔」；0 = 文件未載入或沒有實際變更。
+        // 真正的成敗由 webui 的 appendResult 通知（appendPendingId 對應 requestId）。
+        wv.evaluateJavascript(
+            "window.inkAppendMarkdown&&window.inkAppendMarkdown(" +
+                "${JSONObject.quote(text)}, ${JSONObject.quote(requestId)})"
+        ) { result ->
+            val accepted = result?.trim()?.toIntOrNull() ?: -1
+            if (appendPendingId != requestId) return@evaluateJavascript
+            when {
+                accepted > 0 -> Unit // 已排入，等 appendResult 通知真正結果
+                accepted == 0 -> {
+                    appendPendingId = null
+                    appendNotice = AppendNotice(false, "沒有可寫入的內容", canUndo = false)
+                }
+                else -> {
+                    appendPendingId = null
+                    appendNotice = AppendNotice(false, "編輯器尚未載入，請稍後再試", canUndo = false)
+                }
+            }
+        }
+    }
+
+    fun cycleAiProvider() {
+        val list = enabledAi.ifEmpty { listOf(AiProvider.GEMINI) }
+        val next = list[(list.indexOf(aiProvider).coerceAtLeast(0) + 1) % list.size]
+        if (next == aiProvider && list.size == 1) return
+        aiProvider = next
+        prefs.edit().putString(KEY_AI_PROVIDER, next.name).apply()
+        android.widget.Toast.makeText(
+            context, "AI 來源：${next.label}", android.widget.Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    // ── AI 抽屜與 webui 之間的通道 ────────────────────────────────────────
+    // evaluateJavascript 回傳的是 JSON 字面值（"..." 或 null），不是純文字；
+    // 這裡集中解碼，避免到處出現引號包住的文件。
+    fun decodeJsString(raw: String?): String {
+        if (raw.isNullOrBlank() || raw == "null") return ""
+        return runCatching {
+            org.json.JSONTokener(raw).nextValue() as? String ?: ""
+        }.getOrDefault("")
+    }
+
+    fun readJsString(script: String, done: (String) -> Unit) {
+        val wv = webViewHolder[0]
+        if (wv == null) {
+            done("")
+            return
+        }
+        runCatching { wv.evaluateJavascript(script) { raw -> done(decodeJsString(raw)) } }
+            .onFailure { done("") }
+    }
+
+    suspend fun readDocText(): String = kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+        val finished = booleanArrayOf(false)
+        fun finish(text: String) {
+            if (!finished[0] && cont.isActive) {
+                finished[0] = true
+                cont.resume(text)
+            }
+        }
+        Handler(Looper.getMainLooper()).post {
+            readJsString("window.inkGetMarkdown&&window.inkGetMarkdown()") { text ->
+                finish(text)
+            }
+        }
+        // WebView 還沒掛好時 evaluateJavascript 的回呼不會來；不要讓 AI 送出卡死。
+        Handler(Looper.getMainLooper()).postDelayed({ finish("") }, 3_000)
+    }
+
+    suspend fun readSelectionText(): String = kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+        val finished = booleanArrayOf(false)
+        fun finish(text: String) {
+            if (!finished[0] && cont.isActive) {
+                finished[0] = true
+                cont.resume(text)
+            }
+        }
+        Handler(Looper.getMainLooper()).post {
+            readJsString("window.inkSelectedText&&window.inkSelectedText()") { text ->
+                finish(text)
+            }
+        }
+        Handler(Looper.getMainLooper()).postDelayed({ finish("") }, 1_500)
+    }
+
+    // 送網頁 AI：把格式說明＋整份文件＋指令包成一個 prompt，由 AiWebPanel 注入並送出。
+    fun sendWebEdit(instruction: String) {
+        scope.launch {
+            val doc = readDocText()
+            webEditRequest = AiRequest(
+                id = System.nanoTime(),
+                action = AiAction.SEND_PROMPT,
+                prompt = buildWebEditPrompt(doc, instruction),
+                autoSend = true
+            )
+        }
+    }
+
+    fun applyAiEdits(editsJson: String) {
+        val requestId = "edit-${System.currentTimeMillis()}"
+        val script = "window.inkApplyEdits&&window.inkApplyEdits(" +
+            "${JSONObject.quote(editsJson)}, ${JSONObject.quote(requestId)})"
+        webViewHolder[0]?.evaluateJavascript(script) { raw ->
+            val result = decodeJsString(raw)
+            if (result.isNotEmpty()) {
+                appendNotice = AppendNotice(false, "套用編輯失敗：$result", canUndo = false)
+            }
+        }
+    }
+
+    // AI 對話持久化：面板只管對話狀態，Room 只在這裡碰。
+    fun persistAiMessage(message: LocalChatMessage) {
+        scope.launch {
+            runCatching { repos.flowAiMessages.add(message.toEntity(docId)) }
+                .onSuccess { id ->
+                    val index = localAiMessages.indexOfFirst { it.id == message.id }
+                    if (index >= 0 && localAiMessages[index].dbId == 0L) {
+                        localAiMessages[index] = localAiMessages[index].copy(dbId = id)
+                    }
+                }
+        }
+    }
+
+    fun markAiApplied(message: LocalChatMessage, applied: Boolean = true) {
+        val index = localAiMessages.indexOfFirst { it.id == message.id }
+        if (index < 0) return
+        val current = localAiMessages[index]
+        if (current.applied == applied) return
+        localAiMessages[index] = current.copy(applied = applied)
+        if (current.dbId > 0) {
+            scope.launch {
+                runCatching { repos.flowAiMessages.setApplied(current.dbId, applied) }
+            }
+        }
+    }
+
+    /**
+     * 長按選單的「撤回這次套用」。
+     *
+     * webui 只有在「AI 套用仍是最後一次文件變更」時才會真的 undo；
+     * 使用者後來又打過字就回傳 false，這裡據實提示，不假裝已撤回。
+     */
+    fun undoAiEdit(message: LocalChatMessage) {
+        val wv = webViewHolder[0]
+        if (wv == null) {
+            appendNotice = AppendNotice(false, "編輯器尚未載入，無法撤回", canUndo = false)
+            return
+        }
+        wv.evaluateJavascript("window.inkUndoAiEdit&&window.inkUndoAiEdit()") { raw ->
+            if (raw?.trim()?.equals("true", ignoreCase = true) == true) {
+                markAiApplied(message, false)
+                appendNotice = AppendNotice(true, "已撤回這次套用", canUndo = false)
+            } else {
+                appendNotice = AppendNotice(
+                    false,
+                    "無法撤回：套用後文件已有其他變更",
+                    canUndo = false
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(docId) {
+        val stored = runCatching { repos.flowAiMessages.list(docId) }.getOrDefault(emptyList())
+        if (localAiMessages.isEmpty()) {
+            stored.forEach { localAiMessages.add(it.toChatMessage()) }
+        }
+    }
+
+    val palette = remember(webSettings.paletteHex, isDarkTheme) {
+        webSettings.paletteHex.ifEmpty {
+            if (isDarkTheme) {
+                listOf("#f0f6fc", "#ff7b72", "#79c0ff", "#e3b341")
+            } else {
+                listOf("#1f2328", "#cf222e", "#0969da", "#9a6700")
+            }
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            FlowEditorTopBar(
+                title = title,
+                state = FlowEditorUiState(
+                    write = writeMode,
+                    tool = inkTool,
+                    hand = inkHand,
+                    color = inkColor,
+                    canUndo = canUndoInk,
+                    canRedo = canRedoInk,
+                    penWidth = penWidth,
+                    ready = flowReady,
+                    chars = charCount,
+                    warnings = mathWarnings,
+                    saveState = saveState,
+                    saveError = saveError
+                ),
+                isDarkTheme = isDarkTheme,
+                palette = palette,
+                aiOpen = showAi,
+                onBack = { exitToLibrary() },
+                onRename = { renameTo(it) },
+                onModeChange = { applyMode(it) },
+                onTool = { applyTool(it) },
+                onHand = { applyHand(it) },
+                onColor = { applyColor(it) },
+                onWidth = { applyWidth(it) },
+                onInkUndo = { evalJs("window.inkUndo&&window.inkUndo()") },
+                onInkRedo = { evalJs("window.inkRedo&&window.inkRedo()") },
+                onInsertBlank = {
+                    evalJs("window.inkInsertBlank&&window.inkInsertBlank(160, $writeMode)")
+                },
+                onDocUndo = { evalJs("window.inkDocUndo&&window.inkDocUndo()") },
+                onDocRedo = { evalJs("window.inkDocRedo&&window.inkDocRedo()") },
+                onExport = { exportMarkdown() },
+                onPrint = { printPage() },
+                onAi = { showAi = !showAi },
+                onMenuRename = {
+                    renameInput = title
+                    showRename = true
+                },
+                onInputMode = { cycleInputMode() },
+                onDelete = { showDelete = true }
+            )
+
+            // 內容區：WebView 吃掉頂欄以外的高度；AI 抽屜只覆蓋內容，不蓋頂欄
+            // （否則「再按一次 AI 鈕關閉」會按不到）。
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        settings.apply {
+                            javaScriptEnabled = true
+                            domStorageEnabled = true
+                            allowFileAccess = true
+                            // 沒有 useWideViewPort，WebView 會用 980px 虛擬視口把整個編輯器縮小。
+                            useWideViewPort = true
+                            loadWithOverviewMode = false
+                            setSupportZoom(false)
+                            builtInZoomControls = false
+                            displayZoomControls = false
+                            textZoom = 100
+                            // 殼層已接管主題，關掉 WebView 自己的強制深色，避免雙重反色
+                            @Suppress("DEPRECATION")
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                forceDark = WebSettings.FORCE_DARK_OFF
+                            }
+                        }
+                        overScrollMode = View.OVER_SCROLL_NEVER
+                        webViewClient = object : WebViewClient() {
+                            override fun onPageFinished(view: WebView?, loadedUrl: String?) {
+                                Log.i(TAG, "page finished $loadedUrl")
+                            }
+
+                            override fun onReceivedError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                error: WebResourceError?
+                            ) {
+                                if (request?.isForMainFrame == true) {
+                                    Log.e(TAG, "main frame error ${request.url} ${error?.errorCode} ${error?.description}")
+                                }
+                            }
+
+                            override fun onRenderProcessGone(
+                                view: WebView?,
+                                detail: RenderProcessGoneDetail?
+                            ): Boolean {
+                                Log.e(TAG, "render process gone didCrash=${detail?.didCrash()}")
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "編輯器程序異常，已回到書庫，請重新開啟",
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
+                                // WebView 已死，evaluateJavascript 的回呼永遠不會來；直接離開，
+                                // 不要留一個按什麼都沒反應的空畫面。
+                                Handler(Looper.getMainLooper()).post { popOnce() }
+                                return true
+                            }
+                        }
+                        addJavascriptInterface(bridge, "flowBridge")
+                        setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                        tag = url
+                        webViewHolder[0] = this
+                        loadUrl(url)
+                    }
+                },
+                update = { view ->
+                    if (view.tag != url) {
+                        view.tag = url
+                        view.loadUrl(url)
+                    }
+                }
+            )
+            DisposableEffect(Unit) {
+                onDispose {
+                    webViewHolder[0]?.destroy()
+                    webViewHolder[0] = null
+                }
+            }
+
+            FlowAiDrawer(
+                visible = showAi,
+                onClose = { showAi = false },
+                prefs = prefs,
+                isDarkTheme = isDarkTheme,
+                initialSource = if (LocalAiConfig.read(prefs).ready) 0 else 1,
+                localMessages = localAiMessages,
+                readDoc = { readDocText() },
+                readSelection = { readSelectionText() },
+                onAppendMarkdown = { markdown ->
+                    val text = markdown.trim()
+                    if (text.isBlank()) {
+                        appendNotice = AppendNotice(false, "沒有可寫入的內容", canUndo = false)
+                    } else {
+                        pendingAppend = text
+                        appendPreview = text
+                    }
+                },
+                onApplyEdits = { editsJson, _ -> applyAiEdits(editsJson) },
+                onPersistMessage = { persistAiMessage(it) },
+                onMarkApplied = { markAiApplied(it) },
+                onDeleteAssistantAfter = { id ->
+                    scope.launch {
+                        runCatching { repos.flowAiMessages.deleteAssistantAfter(docId, id) }
+                    }
+                },
+                onDeleteMessages = { removed ->
+                    val ids = removed.map { it.id }.toSet()
+                    localAiMessages.removeAll { it.id in ids }
+                    val dbIds = removed.map { it.dbId }.filter { it > 0 }
+                    if (dbIds.isNotEmpty()) {
+                        scope.launch { runCatching { repos.flowAiMessages.deleteByIds(dbIds) } }
+                    }
+                },
+                onUndoApplied = { message -> undoAiEdit(message) },
+                onClearHistory = {
+                    scope.launch { runCatching { repos.flowAiMessages.deleteForDoc(docId) } }
+                },
+                aiProvider = aiProvider,
+                onCycleProvider = { cycleAiProvider() },
+                aiHost = aiHost,
+                aiInitialUrl = aiInitialUrl,
+                // 地址落定就記在這份文件＋這個來源下（與 PDF 編輯器同一條規則）。
+                onUrlChanged = { url ->
+                    val owner = aiProviderForUrl(url)
+                        ?: aiProvider.takeIf { it.matchesHost(url, aiHost) }
+                    owner?.let { p ->
+                        prefs.edit().putString(aiDocUrlKey(docId, p), url).apply()
+                    }
+                },
+                webEditRequest = webEditRequest,
+                onWebEditRequestConsumed = { webEditRequest = null },
+                onWebEditSend = { sendWebEdit(it) },
+                onPickedJson = { json -> appendPickedJson(json) },
+                aiScope = scope,
+                modifier = Modifier.fillMaxSize()
+            )
+            }
+        }
+
+    // 返回鍵先關抽屜，不要直接離開文件。
+    if (showAi) {
+        BackHandler { showAi = false }
+    }
+
+    // 寫入結果提示（含可見的復原）：浮在編輯區底部，6 秒後自動消失。
+    appendNotice?.let { notice ->
+        LaunchedEffect(notice) {
+            delay(6_000)
+            if (appendNotice === notice) appendNotice = null
+        }
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(16.dp)
+                .fauxGlassPanel(isDarkTheme, ShapeLg)
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = notice.message,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (notice.ok) MaterialTheme.colorScheme.onSurface
+                else MaterialTheme.colorScheme.error
+            )
+            if (notice.canUndo) {
+                Spacer(Modifier.width(6.dp))
+                GlassTextButton(
+                    text = "復原",
+                    onClick = {
+                        webViewHolder[0]?.evaluateJavascript(
+                            "window.inkDocUndo&&window.inkDocUndo()", null
+                        )
+                        appendNotice = AppendNotice(true, "已復原這次寫入", canUndo = false)
+                    },
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            GlassIconButton(
+                icon = Icons.Outlined.Close,
+                description = "關閉提示",
+                isDarkTheme = isDarkTheme,
+                onClick = { appendNotice = null }
+            )
+        }
+    }
+
+    }
+
+    // AI 回覆預覽／確認：先看清楚要寫入什麼，再落庫；取消就完全不動文件。
+    AnimatedDialog(visible = pendingAppend != null) {
+        GlassDialogCustom(
+            onDismissRequest = { pendingAppend = null },
+            isDark = isDarkTheme,
+            title = { Text("寫入 Flow 文件") },
+            text = {
+                Column {
+                    Text(
+                        "AI 回覆會接在文件最後（空行分隔）。寫入後可用「復原」退回。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Text(
+                            text = appendPreview,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            },
+            buttons = {
+                GlassTextButton(
+                    text = "取消",
+                    onClick = { pendingAppend = null },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.width(8.dp))
+                GlassTextButton(
+                    text = "寫入",
+                    onClick = { confirmAppend(appendPreview) },
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        )
+    }
+
+    // 重新命名
+    AnimatedDialog(visible = showRename) {
+        GlassDialogCustom(
+            onDismissRequest = { showRename = false },
+            isDark = isDarkTheme,
+            title = { Text("重新命名") },
+            text = {
+                OutlinedTextField(
+                    value = renameInput,
+                    onValueChange = { renameInput = it },
+                    singleLine = true,
+                    label = { Text("文件名稱") },
+                    colors = glassFieldColors(isDarkTheme),
+                    shape = ShapeLg,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            buttons = {
+                GlassTextButton(
+                    text = "取消",
+                    onClick = { showRename = false },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.width(8.dp))
+                GlassTextButton(
+                    text = "確認",
+                    onClick = {
+                        val next = renameInput
+                        showRename = false
+                        renameTo(next)
+                    },
+                    enabled = renameInput.isNotBlank()
+                )
+            }
+        )
+    }
+
+
+    // 刪除（墓碑軟刪除，筆跡一併清）
+    AnimatedDialog(visible = showDelete) {
+        GlassDialog(
+            onDismissRequest = { showDelete = false },
+            isDark = isDarkTheme,
+            title = { Text("刪除 Flow 文件") },
+            text = { Text("「${title.ifBlank { "未命名" }}」會從書庫移除，筆跡一併清除。") },
+            confirmText = "刪除",
+            onConfirm = {
+                showDelete = false
+                scope.launch {
+                    runCatching {
+                        repos.flowDocuments.remove(docId)
+                        repos.flowStrokes.deleteForDoc(docId)
+                        repos.flowAiMessages.deleteForDoc(docId)
+                    }.onSuccess { exitToLibrary() }
+                        .onFailure {
+                            android.widget.Toast.makeText(
+                                context, "刪除失敗：${it.message}", android.widget.Toast.LENGTH_LONG
+                            ).show()
+                        }
+                }
+            },
+            confirmColor = MaterialTheme.colorScheme.error
+        )
+    }
+}
+
+/** AI 寫入結果（由 webui 的 `appendResult` 通知帶回）。 */
+private data class AppendResult(val requestId: String, val ok: Boolean, val message: String)
+
+/** applyResult 的失敗清單摘要；只給人看，不解析細節。 */
+private fun failedHint(json: String): String = runCatching {
+    val arr = JSONArray(json)
+    if (arr.length() == 0) "" else "（${arr.length()} 段找不到原文或命中多處）"
+}.getOrDefault("")
+
+/** 底部提示：成功可復原；失敗顯示原因。用 class 而非 data class，重複訊息也會重計 6 秒。 */
+private class AppendNotice(val ok: Boolean, val message: String, val canUndo: Boolean)
+
+@Composable
+private fun GlassIconButton(
+    icon: ImageVector,
+    description: String,
+    isDarkTheme: Boolean,
+    onClick: () -> Unit
+) {    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .fauxGlassPanel(isDarkTheme, CircleShape)
+            .glassClickable(onClick = onClick, shape = CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = description,
+            tint = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}
+
+private const val TAG = "FlowWeb"
+
+/** Flow 編輯器的 AI 來源：原生本地模型（HTTP API）／原本的網頁 WebView。 */
+private enum class AiMode { LOCAL, WEB }

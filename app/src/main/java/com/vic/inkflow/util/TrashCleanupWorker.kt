@@ -39,7 +39,22 @@ class TrashCleanupWorker(
                 .onSuccess { purged++ }
                 .onFailure { Log.e(TAG, "purge failed: ${document.uri}", it) }
         }
-        Log.i(TAG, "trash cleanup: purged $purged/${expired.size}")
+
+        // Flow 文件與 PDF 共用同一個保留期；永久刪除時連筆跡一起清。
+        val expiredFlows = runCatching { repos.flowDocuments.getExpired(cutoff) }
+            .onFailure { Log.e(TAG, "could not list expired flow trash", it) }
+            .getOrDefault(emptyList())
+        var purgedFlows = 0
+        for (flow in expiredFlows) {
+            runCatching { repos.flowDocuments.purge(flow.id) }
+                .onSuccess { purgedFlows++ }
+                .onFailure { Log.e(TAG, "flow purge failed: ${flow.id}", it) }
+        }
+        Log.i(
+            TAG,
+            "trash cleanup: purged $purged/${expired.size} PDFs, " +
+                "$purgedFlows/${expiredFlows.size} Flow docs"
+        )
         return Result.success()
     }
 

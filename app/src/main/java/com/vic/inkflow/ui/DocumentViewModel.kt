@@ -229,6 +229,7 @@ class DocumentViewModel(
                 if (folderIds.isEmpty()) return@launch
 
                 repos.documents.clearFolderAssignmentsInFolders(folderIds)
+                repos.flowDocuments.clearFolderAssignmentsInFolders(folderIds)
                 repos.folders.deleteByIds(folderIds)
             } catch (_: Throwable) {
                 _folderOperationMessage.value = "刪除資料夾失敗，請稍後再試"

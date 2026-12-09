@@ -203,10 +203,12 @@ import androidx.navigation.navArgument
 import com.vic.inkflow.R
 import com.vic.inkflow.data.AppDatabase
 import com.vic.inkflow.data.Document
+import com.vic.inkflow.data.FlowDocumentEntity
 import com.vic.inkflow.data.Folder
 import com.vic.inkflow.data.ImageAnnotation
 import com.vic.inkflow.data.StrokeWithSamples
 import com.vic.inkflow.data.TextAnnotation
+import com.vic.inkflow.data.repository.RoomFlowDocumentRepository
 import com.vic.inkflow.ui.theme.InkFlowTheme
 
 
@@ -249,7 +251,11 @@ internal fun FolderGroupedDocumentsView(
     onMoveFolder: (String, Boolean) -> Unit,
     onMoveFolderToParent: (String, String?) -> Unit,
     hazeState: dev.chrisbanes.haze.HazeState? = null,
-    isDarkTheme: Boolean = false
+    isDarkTheme: Boolean = false,
+    flowRepository: RoomFlowDocumentRepository? = null,
+    flowDocsByFolder: Map<String, List<FlowDocumentEntity>> = emptyMap(),
+    uncategorizedFlowDocs: List<FlowDocumentEntity> = emptyList(),
+    onOpenFlow: (String) -> Unit = {}
 ) {
 val collapsedSections = remember { mutableStateMapOf<String, Boolean>() }
     fun isCollapsed(sectionId: String): Boolean = collapsedSections[sectionId] == true
@@ -264,7 +270,7 @@ val collapsedSections = remember { mutableStateMapOf<String, Boolean>() }
         contentPadding = PaddingValues(top = 6.dp, bottom = 120.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        if (uncategorizedDocs.isNotEmpty()) {
+        if (uncategorizedDocs.isNotEmpty() || uncategorizedFlowDocs.isNotEmpty()) {
             item(key = "uncategorized") {
                 var isDropTargetActive by remember { mutableStateOf(false) }
                 Surface(
@@ -323,30 +329,51 @@ val collapsedSections = remember { mutableStateMapOf<String, Boolean>() }
                                 Text("未分類", style = MaterialTheme.typography.titleMedium)
                             }
                             Text(
-                                text = "${uncategorizedDocs.size} 份",
+                                text = "${uncategorizedDocs.size + uncategorizedFlowDocs.size} 份",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
 
                         AnimatedVisibility(visible = !isCollapsed("uncategorized")) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                uncategorizedDocs.forEach { doc ->
-                                    val coverBitmap by docViewModel.getDocumentThumbnail(context, doc.uri).collectAsState()
-                                    DocumentListRow(
-                                        document = doc,
-                                        coverBitmap = coverBitmap,
-                                        availableFolders = availableFolders,
-                                        onClick = { onOpenDocument(doc.uri) },
-                                        onDelete = { onDelete(doc.uri) },
-                                        onFavoriteToggle = { isFav -> onFavoriteToggle(doc.uri, isFav) },
-                                        onRename = { newName -> onRename(doc.uri, newName) },
-                                        onMoveToFolder = { folderId -> onMoveToFolder(doc.uri, folderId) },
-                                        onCreateFolder = { folderName -> onCreateFolder(folderName, null) },
-                                        // 實底：省即時模糊（對話框照吃第二路真模糊）
-                                        hazeState = null,
-                                        isDarkTheme = isDarkTheme
-                                    )
+                            if (uncategorizedDocs.isEmpty() && uncategorizedFlowDocs.isEmpty()) {
+                                Text(
+                                    text = "目前沒有未分類文件。",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                    modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp)
+                                )
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    uncategorizedDocs.forEach { doc ->
+                                        val coverBitmap by docViewModel.getDocumentThumbnail(context, doc.uri).collectAsState()
+                                        DocumentListRow(
+                                            document = doc,
+                                            coverBitmap = coverBitmap,
+                                            availableFolders = availableFolders,
+                                            onClick = { onOpenDocument(doc.uri) },
+                                            onDelete = { onDelete(doc.uri) },
+                                            onFavoriteToggle = { isFav -> onFavoriteToggle(doc.uri, isFav) },
+                                            onRename = { newName -> onRename(doc.uri, newName) },
+                                            onMoveToFolder = { folderId -> onMoveToFolder(doc.uri, folderId) },
+                                            onCreateFolder = { folderName -> onCreateFolder(folderName, null) },
+                                            // 實底：省即時模糊（對話框照吃第二路真模糊）
+                                            hazeState = null,
+                                            isDarkTheme = isDarkTheme
+                                        )
+                                    }
+                                    val repo = flowRepository
+                                    if (repo != null) {
+                                        uncategorizedFlowDocs.forEach { flow ->
+                                            FlowDocListRow(
+                                                doc = flow,
+                                                repository = repo,
+                                                availableFolders = availableFolders,
+                                                isDarkTheme = isDarkTheme,
+                                                onOpen = { onOpenFlow(flow.id) }
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -359,6 +386,7 @@ val collapsedSections = remember { mutableStateMapOf<String, Boolean>() }
             val (node, level) = flatFolders[sectionIndex]
             val folder = node.folder
             val docs = node.documents
+            val flowDocs = flowDocsByFolder[folder.id].orEmpty()
             var showFolderMenu by remember(folder.id) { mutableStateOf(false) }
             var showRenameFolderDialog by remember(folder.id) { mutableStateOf(false) }
             var showDeleteFolderDialog by remember(folder.id) { mutableStateOf(false) }
@@ -593,7 +621,7 @@ val collapsedSections = remember { mutableStateMapOf<String, Boolean>() }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                text = "${docs.size} 份",
+                                text = "${docs.size + flowDocs.size} 份",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -621,7 +649,7 @@ val collapsedSections = remember { mutableStateMapOf<String, Boolean>() }
                     }
 
                     AnimatedVisibility(visible = !isCollapsed(folder.id)) {
-                        if (docs.isEmpty()) {
+                        if (docs.isEmpty() && flowDocs.isEmpty()) {
                             Text(
                                 text = "這個資料夾目前是空的，尚未加入文件。",
                                 style = MaterialTheme.typography.bodyMedium,
@@ -646,6 +674,18 @@ val collapsedSections = remember { mutableStateMapOf<String, Boolean>() }
                                         hazeState = null,
                                         isDarkTheme = isDarkTheme
                                     )
+                                }
+                                val repo = flowRepository
+                                if (repo != null) {
+                                    flowDocs.forEach { flow ->
+                                        FlowDocListRow(
+                                            doc = flow,
+                                            repository = repo,
+                                            availableFolders = availableFolders,
+                                            isDarkTheme = isDarkTheme,
+                                            onOpen = { onOpenFlow(flow.id) }
+                                        )
+                                    }
                                 }
                             }
                         }

@@ -78,7 +78,28 @@ android {
             isReturnDefaultValues = true
         }
     }
+
+    // Flow 編輯器（webui/）打包成 APK assets：`file:///android_asset/webui/index.html`。
+    // dist/ 不入版控；release 鏈在此先出 npm run build（up-to-date 失效由 inputs/outputs 決定）。
+    // 注意：Android SourceSet API 不收 Provider，故傳具体 File；順序由 preBuild.dependsOn(syncWebUIAssets) 保證。
+    sourceSets.getByName("main") {
+        assets.srcDir(File(layout.buildDirectory.get().asFile, "generated/webui-assets"))
+    }
 }
+
+// webui/dist 由 root build.gradle.kts 的 npmBuildWebUI 產出（兩個 module 共用）。
+// dist 內容放進 build/generated/webui-assets/webui/ → APK assets 路徑 = webui/index.html
+val syncWebUIAssets = tasks.register<Copy>("syncWebUIAssets") {
+    dependsOn(rootProject.tasks.named("npmBuildWebUI"))
+    // Android 只拿 Flow-only 的 index.html ＋ AI 逐字稿 ai.html；
+    // pdf.html / library.html / PDF.js（約 37MB）只在桌面包。
+    from(rootProject.layout.projectDirectory.file("webui/dist/index.html")) { into("webui") }
+    // AI 對話逐字稿（markdown-it + KaTeX），原生 AI 面板用 WebView 載入。
+    from(rootProject.layout.projectDirectory.file("webui/dist/ai.html")) { into("webui") }
+    into(layout.buildDirectory.dir("generated/webui-assets"))
+}
+
+tasks.named("preBuild") { dependsOn(syncWebUIAssets) }
 
 dependencies {
     // Code both platforms must agree on byte for byte. See :shared's build file

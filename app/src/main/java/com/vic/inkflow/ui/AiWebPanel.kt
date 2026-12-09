@@ -274,6 +274,9 @@ fun AiWebPanel(
     pickEnterId: Int = 0,
     pickCollectId: Int = 0,
     onPickedJson: (String) -> Unit = {},
+    // 編輯模式「讀取回覆」：不經使用者圈選，直接把最新一段回覆收集成純文字。
+    collectAllId: Int = 0,
+    onCollectedText: (String) -> Unit = {},
     onWebView: (android.webkit.WebView?) -> Unit = {},
     webLight: Boolean = true,
     onClose: () -> Unit,
@@ -304,6 +307,8 @@ fun AiWebPanel(
     val currentRequest = androidx.compose.runtime.rememberUpdatedState(request)
     val promptConsumedCallback = androidx.compose.runtime.rememberUpdatedState(onPromptConsumed)
     val pickedCallback = androidx.compose.runtime.rememberUpdatedState(onPickedJson)
+    val collectedCallback = androidx.compose.runtime.rememberUpdatedState(onCollectedText)
+    val collectAllMode = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     val webViewCallback = androidx.compose.runtime.rememberUpdatedState(onWebView)
     val currentWebLight = androidx.compose.runtime.rememberUpdatedState(webLight)
     val currentProvider = androidx.compose.runtime.rememberUpdatedState(provider)
@@ -748,6 +753,43 @@ val isDarkPanel = MaterialTheme.colorScheme.background.luminance() < 0.5f
         }
     }
 
+    androidx.compose.runtime.LaunchedEffect(collectAllId) {
+        if (collectAllId <= 0) return@LaunchedEffect
+        val provider = currentProvider.value
+        collectAllMode.value = true
+        try {
+            // 回覆還在串流時收集會拿到半截；先等它收尾（與圈選匯入同一道閘門）。
+            val idleSelector = provider.replyIdleSelector
+            if (idleSelector != null && !awaitReplyIdle(webView, idleSelector)) {
+                collectAllMode.value = false
+                AiDiag.log(context, provider, "COLLECT_ALL_ABORT", "reason=still_streaming")
+                android.widget.Toast.makeText(
+                    context,
+                    "AI 還在回覆中，請等它回完再讀取",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+                return@LaunchedEffect
+            }
+            // 三步：標記回覆區塊 → 全部打勾 → 收集。用 evaluateJavascript 的回呼串起來，
+            // 不用固定秒數盲等。
+            webView?.evaluateJavascript(provider.pickJs(palette = pickPalette), null)
+            webView?.evaluateJavascript(
+                "document.querySelectorAll('[data-inkpick]').forEach(function(el){" +
+                    "el.setAttribute('data-inkpick','1');});"
+            ) {
+                webView?.evaluateJavascript(provider.collectJs(), null)
+            }
+            AiDiag.log(context, provider, "COLLECT_ALL", "idle=${idleSelector != null}")
+            // collectJs 沒回報（頁面改版／沒有回覆）時不要把模式卡在「收集中」，
+            // 否則下一次一般圈選會被誤送到編輯流程。
+            kotlinx.coroutines.delay(20_000)
+            collectAllMode.value = false
+        } catch (e: Exception) {
+            collectAllMode.value = false
+            e.printStackTrace()
+        }
+    }
+
     // Fix2d: WebView 原生底預設透明→首幀前是黑洞；鋪一層極淡的底頂著，
     // 但不能是不透明 surface 色：容器本身是玻璃，不透明底會把玻璃整片蓋死。
     // 半透明黑只在「還沒載入」時當底，載入後由網頁自己的內容接手。
@@ -846,7 +888,12 @@ val isDarkPanel = MaterialTheme.colorScheme.background.luminance() < 0.5f
                             try {
                                 android.util.Log.d("AiWebPanel", "onPickedJson len=${json.length}")
                                 AiDiag.log(context, currentProvider.value, "PICK", "len=${json.length}")
-                                pickedCallback.value(json)
+                                if (collectAllMode.value) {
+                                    collectAllMode.value = false
+                                    collectedCallback.value(json)
+                                } else {
+                                    pickedCallback.value(json)
+                                }
                             } catch (t: Throwable) { }
                         }
                         /** 圈選浮動列的「完成」：網頁端按下 → 觸發收集，不必再回工具列。 */

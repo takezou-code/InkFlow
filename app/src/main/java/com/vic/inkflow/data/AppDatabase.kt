@@ -36,6 +36,13 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 // v31: 舊文字的 boxWidth 回填成「貼合內容」寬（折行收斂成一個權威，見 MIGRATION_30_31）。
 // v32: text_annotations 加 flowId（文字流＝Word 式自動重排的群組，見 MIGRATION_31_32）。
 // v33: documents 加 deletedAt（垃圾桶：軟刪除，隱藏於圖書館／同步／備份，見 MIGRATION_32_33）。
+// v34: stroke_samples（一筆一 BLOB，見 MIGRATION_33_34）。
+// v35: 新增 flow_documents 表（Flow 文件：Markdown+LaTeX 單一真相，見 MIGRATION_34_35；
+//      對既有版平板完全不可見——不進 documents、不同步、無 op 洩出）。
+// v36: 新增 flow_strokes 表（Flow 手寫筆跡，見 MIGRATION_35_36）。
+// v37: 修正 v35/v36 的 Flow 索引，讓 Room 的 schema identity check 過關（見 MIGRATION_36_37）。
+// v38: flow_documents 加 folder_id / is_favorite（Flow 文件進書庫資料夾／收藏／垃圾桶）。
+// v39: 新增 flow_ai_messages 表（每份 Flow 文件自己的 AI 對話與編輯提案）。
 //
 // ⚠️ v28～v32 這幾條 migration **不可以拿掉**。beta 曾在 2026-10-16 reset 回 1.6.1
 // （拿掉蠟筆；文字框後來又加回來，但 boxWidth 欄位從 v30 就在），而平板上既有的
@@ -48,8 +55,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
                 DocumentEntity::class, FolderEntity::class,
                 TextAnnotationEntity::class, ImageAnnotationEntity::class,
                 DocumentPreferenceEntity::class, BookmarkEntity::class,
-                MathSourceEntity::class],
-    version = 34
+                MathSourceEntity::class, FlowDocumentEntity::class,
+                FlowStrokeEntity::class, FlowAiMessageEntity::class],
+    version = 39
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun strokeDao(): StrokeDao
@@ -60,6 +68,10 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun documentPreferenceDao(): DocumentPreferenceDao
     abstract fun bookmarkDao(): BookmarkDao
     abstract fun mathSourceDao(): MathSourceDao
+    abstract fun flowDocumentDao(): FlowDocumentDao
+    abstract fun flowStrokeDao(): FlowStrokeDao
+
+    abstract fun flowAiMessageDao(): FlowAiMessageDao
 
     companion object {
         @Volatile
@@ -797,6 +809,145 @@ abstract class AppDatabase : RoomDatabase() {
          * **`points` 表刻意不刪**：搬完後舊列留作安全網（同步／備份／降版都還看得到
          * 原始資料），新寫入只走 BLOB。之後若要回收空間再開一個版本刪它。
          */
+        /**
+         * v35 — Flow 文件（Markdown+LaTeX 單一真相）新表 `flow_documents`。
+         *
+         * 只加表、不動現有任何表；對既有版平板完全不可見（不同步、無 op 洩出，spec §7）。
+         * 與桌面端 ~/.inkflow/inkflow.db 的 DDL 逐欄一致（schema 重複定義為既有慣例）。
+         *
+         * 冪等：先讀 PRAGMA table_info，缺表即建、重跑安全。CHECK 只寫在 DDL
+         * （Room 無法表達 length CHECK；Room 不驗 CHECK，兩者相容）。
+         * partial index（`WHERE deleted_at IS NULL`）Room 無法表達，同樣走原生 SQL。
+         */
+        /**
+         * v36：Flow 手寫筆跡（D11）。只加不改、冪等（CREATE IF NOT EXISTS）。
+         * 點位 BLOB 格式見 [StrokeSamplesCodec]；不碰既有 strokes/stroke_samples。
+         */
+        private val MIGRATION_35_36 = object : Migration(35, 36) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `flow_strokes` (" +
+                        "`id` TEXT NOT NULL PRIMARY KEY, " +
+                        "`doc_id` TEXT NOT NULL, " +
+                        "`anchor_key` TEXT NOT NULL, " +
+                        "`anchor_hint` TEXT NOT NULL DEFAULT '', " +
+                        "`anchor_left` REAL NOT NULL DEFAULT 0, " +
+                        "`anchor_top` REAL NOT NULL DEFAULT 0, " +
+                        "`color` TEXT NOT NULL, " +
+                        "`stroke_width` REAL NOT NULL, " +
+                        "`count` INTEGER NOT NULL, " +
+                        "`data` BLOB NOT NULL, " +
+                        "`created_at` INTEGER NOT NULL )"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS idx_flow_strokes_doc " +
+                        "ON flow_strokes(`doc_id`, `anchor_key`)"
+                )
+            }
+        }
+
+        /**
+         * v37 — 修正 v35/v36 的 Flow 索引，讓 Room 的 schema identity check 過關。
+         *
+         * Room 2.8 的 TableInfo 會逐字比對索引（名稱／欄位／唯一性）：
+         *  - v35 建了 partial index `idx_flow_documents_alive`（`WHERE deleted_at IS NULL`），
+         *    但 @Entity 無法宣告 partial index → 預期索引集合是空的；對不上就讓整個
+         *    升級交易 rollback，App 每次啟動都炸「Migration didn't properly handle:
+         *    flow_documents」。
+         *  - v36 建的 `idx_flow_strokes_doc` 也不是 Room 由 @Index 自動產生的名字
+         *    （`index_flow_strokes_doc_id_anchor_key`）。
+         *
+         * 只加不改舊：v34～v36 的 migration 原封不動，這裡把兩個索引收斂成 Room
+         * 預期的形狀；partial index 直接移除（只有書庫列表查詢，資料量小，
+         * 少了它不影響正確性）。冪等：DROP/CREATE IF (NOT) EXISTS 可重跑。
+         */
+        private val MIGRATION_36_37 = object : Migration(36, 37) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP INDEX IF EXISTS idx_flow_documents_alive")
+                db.execSQL("DROP INDEX IF EXISTS idx_flow_strokes_doc")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_flow_strokes_doc_id_anchor_key " +
+                        "ON flow_strokes(doc_id, anchor_key)"
+                )
+            }
+        }
+
+        /**
+         * v38 — Flow 文件進書庫（資料夾／收藏／垃圾桶）。
+         *
+         * 只加欄、不回填：舊 Flow 文件 `folder_id` 為 NULL（未分類）、`is_favorite = 0`，
+         * 行為與 v37 完全相同。欄名刻意用 snake_case，與桌面端 `flow_documents`
+         * （`FlowDb.kt` 的 `folder_id` / `is_favorite`）逐欄一致；[FlowDocumentEntity]
+         * 以 `@ColumnInfo(name=...)` 對應。
+         *
+         * 冪等：先讀 PRAGMA table_info，重跑不會炸。預設值字串必須與
+         * `@ColumnInfo(defaultValue=...)` 逐字相同，否則 Room identity check 會失敗。
+         * 沒有索引：Flow 文件數量小，全表掃描足夠（v37 的 partial index 教訓：
+         * Room 無法表達 partial index，加了反而讓升級 rollback）。
+         */
+        private val MIGRATION_37_38 = object : Migration(37, 38) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val existing = mutableSetOf<String>()
+                db.query("PRAGMA table_info(flow_documents)").use { c ->
+                    val nameIdx = c.getColumnIndexOrThrow("name")
+                    while (c.moveToNext()) existing.add(c.getString(nameIdx))
+                }
+                if ("folder_id" !in existing) {
+                    db.execSQL("ALTER TABLE flow_documents ADD COLUMN folder_id TEXT DEFAULT NULL")
+                }
+                if ("is_favorite" !in existing) {
+                    db.execSQL(
+                        "ALTER TABLE flow_documents ADD COLUMN is_favorite INTEGER NOT NULL DEFAULT 0"
+                    )
+                }
+            }
+        }
+
+        private val MIGRATION_38_39 = object : Migration(38, 39) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `flow_ai_messages` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`doc_id` TEXT NOT NULL, " +
+                        "`role` TEXT NOT NULL, " +
+                        "`content` TEXT NOT NULL, " +
+                        "`reasoning` TEXT NOT NULL, " +
+                        "`error` TEXT, " +
+                        "`kind` TEXT NOT NULL, " +
+                        "`edits_json` TEXT, " +
+                        "`applied` INTEGER NOT NULL, " +
+                        "`doc_snapshot_hash` TEXT, " +
+                        "`created_at` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_flow_ai_messages_doc_id_created_at` " +
+                        "ON `flow_ai_messages` (`doc_id`, `created_at`)"
+                )
+            }
+        }
+
+        private val MIGRATION_34_35 = object : Migration(34, 35) {            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `flow_documents` (" +
+                        "`id` TEXT NOT NULL PRIMARY KEY, " +
+                        "`title` TEXT NOT NULL, " +
+                        "`markdown` TEXT NOT NULL, " +
+                        "`created_at` INTEGER NOT NULL, " +
+                        "`updated_at` INTEGER NOT NULL, " +
+                        "`version` INTEGER NOT NULL DEFAULT 1, " +
+                        "`versionNonce` INTEGER NOT NULL DEFAULT 0, " +
+                        "`pinned` INTEGER NOT NULL DEFAULT 0, " +
+                        "`deleted_at` INTEGER, " +
+                        "`docY` REAL, " +
+                        "CHECK(length(`markdown`) <= 8388608) )"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS idx_flow_documents_alive " +
+                        "ON flow_documents(`updated_at`) WHERE `deleted_at` IS NULL"
+                )
+            }
+        }
+
         private val MIGRATION_33_34 = object : Migration(33, 34) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
@@ -854,7 +1005,12 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRATION_30_31,
                     MIGRATION_31_32,
                     MIGRATION_32_33,
-                    MIGRATION_33_34
+                    MIGRATION_33_34,
+                    MIGRATION_34_35,
+                    MIGRATION_35_36,
+                    MIGRATION_36_37,
+                    MIGRATION_37_38,
+                    MIGRATION_38_39
                 )
                 // Only allow destructive migration on downgrade (e.g. user reverts to an
                 // older APK). Unknown *upgrade* paths surface as a hard crash rather than

@@ -123,6 +123,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Gesture
@@ -239,7 +240,8 @@ internal fun DocumentLibraryFab(
     hazeState: dev.chrisbanes.haze.HazeState,
     onOpenPdf: () -> Unit,
     onCreateBlank: () -> Unit,
-    onCreateFolder: () -> Unit
+    onCreateFolder: () -> Unit,
+    onCreateFlow: () -> Unit
 ) {
     val fabContentColor = if (isDarkTheme) Color.White else MaterialTheme.colorScheme.primary
     Box {
@@ -278,6 +280,7 @@ internal fun DocumentLibraryFab(
         ) {
             GlassMenuItem("開啟 PDF", Icons.Outlined.Description, isDarkTheme, onOpenPdf)
             GlassMenuItem("空白筆記", Icons.Outlined.Add, isDarkTheme, onCreateBlank)
+            GlassMenuItem("Flow 文件", Icons.Outlined.AutoStories, isDarkTheme, onCreateFlow)
             GlassMenuItem("新增資料夾", Icons.Outlined.Folder, isDarkTheme, onCreateFolder)
         }
     }

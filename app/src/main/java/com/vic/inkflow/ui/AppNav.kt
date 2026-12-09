@@ -384,7 +384,11 @@ fun InkLayerApp(db: AppDatabase) {
     // 編輯器沒有「流光」這個選項：寫字畫面一律走輕量渲染，否則 PDF 上寫字會被
     // 真折射玻璃＋動態背景拖慢（2026-11 使用者回報）。首頁/設定才跟使用者開關。
     val navBackStackEntry by navController.currentBackStackEntryAsState()
-    val onEditorScreen = navBackStackEntry?.destination?.route?.startsWith("editor") == true
+    // Flow 編輯器也是「寫字畫面」：WebView 上頭蓋著動態極光只會掉幀，
+    // 和 PDF editor 一樣一律輕量渲染（不能只看 editor 前綴，flow/{id} 會漏）。
+    val onEditorScreen = navBackStackEntry?.destination?.route?.let { route ->
+        route.startsWith("editor") || route.startsWith("flow/")
+    } == true
     val renderQuiet = powerSaver || onEditorScreen
     // 幀率：流光鎖 144（面板上限，要絲滑就認了）；輕量模式降到 60。
     // 注意：MainActivity 另有視窗級 144 偏好，這裡的 modifier 只是第二票；
@@ -438,6 +442,20 @@ fun InkLayerApp(db: AppDatabase) {
                     themeModeStr = newMode.name
                     prefs.edit().putString("theme_mode", newMode.name).apply()
                 }
+            )
+        }
+        composable(
+            route = "flow/{flowDocId}",
+            arguments = listOf(navArgument("flowDocId") { type = NavType.StringType })
+        ) { backStackEntry ->
+            val flowDocId = backStackEntry.arguments?.getString("flowDocId") ?: return@composable
+            FlowEditorScreen(
+                navController = navController,
+                db = db,
+                docId = flowDocId,
+                isDarkTheme = isDarkTheme,
+                prefs = prefs,
+                accentArgb = accentArgb
             )
         }
         composable("settings") {

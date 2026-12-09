@@ -1,0 +1,438 @@
+package com.vic.inkflow.ui
+
+import android.content.SharedPreferences
+import com.google.gson.Gson
+import com.google.gson.JsonArray
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.FlowCollector
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.charset.StandardCharsets
+
+/**
+ * 本地模型（OpenAI 相容 API）的設定與客戶端。
+ *
+ * 為什麼不接進 [AiProvider]：那一組是「用 WebView 開網站、靠 DOM 圈選」的驅動；
+ * 本地模型是 HTTP API，沒有網頁、沒有 DOM。硬塞進 enum 會讓 PDF 編輯器也出現
+ * 一格開不起來的 AI。Flow 編輯器另外給它一個原生面板（[LocalAiPanel]），
+ * 回覆仍是純 Markdown，照樣走既有的預覽＋`inkAppendMarkdown` 管線。
+ *
+ * 預設端點是使用者的 Tailscale HTTPS 入口（`tailscale serve --https=8443`），
+ * 平板與筆電在同一個 tailnet 就能用；也可改成 `http://區網IP:1234/v1`。
+ */
+
+const val KEY_LOCAL_AI_BASE_URL = "local_ai_base_url"
+const val KEY_LOCAL_AI_MODEL = "local_ai_model"
+const val KEY_LOCAL_AI_API_KEY = "local_ai_api_key"
+const val KEY_LOCAL_AI_EFFORT = "local_ai_effort"
+
+/** Basalt（本機 AI 引擎）的 Tailscale 入口；8443 是舊的 LM Studio，已退役。 */
+const val DEFAULT_LOCAL_AI_BASE_URL = "https://gigabyte-vic.tail766876.ts.net:8080/v1"
+
+/**
+ * 預設模型：Basalt 引擎的 Qwen4-35B-A3B（MoE，NVFP4）。
+ * 實測（同一份文件、同樣任務，prompt-lab 紀錄）：縮短／新增／刪除／對話改寫／
+ * 對話問答 6/6 PASS，SEARCH 幾乎逐字，單趟 2.7～5.9 秒；比 LM Studio 的
+ * qwen3.5-9b 與 lfm2.5-8b 都穩。舊預設值在 [LocalAiConfig.read] 會被視為
+ * 「從沒選過模型」，自動升級成這裡的預設。
+ */
+const val DEFAULT_LOCAL_AI_MODEL = "Qwen4-35B-A3B"
+
+/**
+ * 預設思考強度＝關。
+ * 實測 qwen3.5-9b（LM Studio）在 effort=low 下，一個「這份文件在講什麼」就思考
+ * 33 秒並把 1600 tokens 吃滿、正文零字。Basalt 引擎自己管 thinking budget，
+ * 這個參數它會忽略；留著對其他引擎（LM Studio）仍有意義。要思考可到設定打開。
+ */
+const val DEFAULT_LOCAL_AI_EFFORT = "none"
+
+/** 舊版預設模型：讀到這些值代表使用者沒有自己選過，跟著新預設升級。 */
+val LEGACY_DEFAULT_LOCAL_AI_MODELS: Set<String> = setOf(
+    "lfm2.5-8b-a1b",
+    "qwen/qwen3.5-9b"
+)
+
+/** 舊版預設端點（LM Studio 8443，已退役）：同樣視為「沒設過」，跟著新預設升級。 */
+const val LEGACY_DEFAULT_LOCAL_AI_BASE_URL =
+    "https://gigabyte-vic.tail766876.ts.net:8443/v1"
+
+/** 思考強度：速度與品質的取捨（LM Studio 會轉給模型的 reasoning_effort）。 */
+val LOCAL_AI_EFFORT_OPTIONS: List<Pair<String, String>> = listOf(
+    "none" to "關閉思考",
+    "low" to "快速",
+    "medium" to "標準"
+)
+
+/**
+ * Flow 文件寫作助理的系統提示。
+ *
+ * 刻意短：實測 8B 本地模型（lfm2.5-8b）規則一多就開始互相打架——
+ * 長清單換來的是空輸出、忘記格式、或把 SEARCH 改寫成自己的話。
+ * 對笨模型，少而具體（只留「繁中＋Markdown＋SEARCH/REPLACE 要逐字」）比多而嚴謹有效。
+ * 提示詞變更請用 `webui` 外的 prompt-lab 對真模型重跑再上。
+ */
+const val LOCAL_AI_SYSTEM_PROMPT = """你是 InkFlow 文件助理，用繁體中文回答；內容要能直接貼進 Markdown，數學用 LaTeX。
+要修改文件時，輸出取代區塊（可多個）：
+<<<<<<< SEARCH
+逐字複製文件裡的一段（一個字都不能改、只出現一次）
+=======
+新的繁體中文內容
+>>>>>>> REPLACE
+不要解釋格式、不要重貼整份文件；其他情況直接回答，不要客套話。"""
+
+/**
+ * 對話模式自動附上文件的長度上限。
+ * 全文超過就只附前後段並標示省略——不假裝讀過全文，也不要為了塞全文把模型 context 撐爆。
+ */
+internal const val AUTO_DOC_MAX_CHARS = 48_000
+internal const val AUTO_DOC_HEAD = 24_000
+internal const val AUTO_DOC_TAIL = 8_000
+
+/** 送給模型的歷史則數上限（配合對話摘要，只看最近幾輪）。 */
+internal const val CHAT_HISTORY_KEEP = 12
+
+/** 自動讀文件：上限內全文；超過附前後段並標示省略。回 null 代表沒有可附的內容。 */
+internal fun buildAutoDocContext(doc: String): String? {
+    if (doc.isBlank()) return null
+    if (doc.length <= AUTO_DOC_MAX_CHARS) return "目前文件內容：\n$doc"
+    val omitted = doc.length - AUTO_DOC_HEAD - AUTO_DOC_TAIL
+    return "目前文件內容（文件很長，中間省略 $omitted 字）：\n" +
+        doc.take(AUTO_DOC_HEAD) + "\n\n…（中間省略）…\n\n" + doc.takeLast(AUTO_DOC_TAIL)
+}
+
+/**
+ * 只送最近 [keep] 則歷史，且第一則必須是 user——
+ * 從中間切會把「問題」和它的回答拆開，模型會看到沒有前因的答案。
+ */
+internal fun recentChatHistory(
+    items: List<LocalChatMessage>,
+    keep: Int = CHAT_HISTORY_KEEP
+): List<LocalChatMessage> {
+    if (items.size <= keep) return items
+    var start = items.size - keep
+    while (start > 0 && items[start].role != "user") start--
+    return items.drop(start)
+}
+
+/** 「編輯文件」模式的系統提示：只回搜尋／取代區塊，讓原生端逐段 diff。 */
+const val LOCAL_AI_EDIT_SYSTEM_PROMPT = """你是文件編輯器。用繁體中文，只輸出取代區塊，不要解釋：
+<<<<<<< SEARCH
+逐字複製文件裡的一段（一個字都不能改；帶上下文讓它只出現一次）
+=======
+新的內容（數學用 LaTeX；留空代表刪除）
+>>>>>>> REPLACE
+要新增內容時，SEARCH 放相鄰原文，REPLACE 保留原文再接新內容。可輸出多個區塊。"""
+
+/** 一位使用者的本地模型設定。 */
+data class LocalAiConfig(
+    val baseUrl: String,
+    val model: String,
+    val apiKey: String = "",
+    val reasoningEffort: String = DEFAULT_LOCAL_AI_EFFORT
+) {
+    val ready: Boolean get() = baseUrl.isNotBlank() && model.isNotBlank()
+
+    companion object {
+        fun read(prefs: SharedPreferences): LocalAiConfig {
+            val base = prefs.getString(KEY_LOCAL_AI_BASE_URL, DEFAULT_LOCAL_AI_BASE_URL)
+                ?.takeUnless { it == LEGACY_DEFAULT_LOCAL_AI_BASE_URL } ?: DEFAULT_LOCAL_AI_BASE_URL
+            val model = prefs.getString(KEY_LOCAL_AI_MODEL, DEFAULT_LOCAL_AI_MODEL)
+                ?.takeUnless { it in LEGACY_DEFAULT_LOCAL_AI_MODELS } ?: DEFAULT_LOCAL_AI_MODEL
+            val key = prefs.getString(KEY_LOCAL_AI_API_KEY, "").orEmpty()
+            val effort = prefs.getString(KEY_LOCAL_AI_EFFORT, DEFAULT_LOCAL_AI_EFFORT)
+                ?: DEFAULT_LOCAL_AI_EFFORT
+            return LocalAiConfig(
+                baseUrl = normalizeLocalAiBaseUrl(base).orEmpty(),
+                model = model.trim(),
+                apiKey = key.trim(),
+                reasoningEffort = effort
+            )
+        }
+    }
+}
+
+/**
+ * 網頁 AI 沒有「系統訊息」這一層，格式說明必須直接塞進 prompt。
+ * 文件不截斷（與本地一致）；過長時模型可能失敗，UI 另行提示。
+ */
+fun buildWebEditPrompt(doc: String, instruction: String): String =
+    LOCAL_AI_EDIT_SYSTEM_PROMPT + "\n\n" + buildEditPrompt(doc, instruction)
+
+/** 對話中的一則訊息；串流時 content 會逐步長大。 */
+data class LocalChatMessage(
+    val role: String,
+    val content: String = "",
+    val reasoning: String = "",
+    val streaming: Boolean = false,
+    val error: String? = null,
+    val id: Long = System.nanoTime(),
+    /** Room 主鍵（0＝尚未落庫；串流中的助理訊息在完成後才寫入）。 */
+    val dbId: Long = 0,
+    /** `chat` 或 `edit`。 */
+    val kind: String = "chat",
+    /** 編輯提案的原始搜尋／取代 JSON（kind=edit 時才有）。 */
+    val editsJson: String? = null,
+    val applied: Boolean = false
+)
+
+data class LocalAiMessage(val role: String, val content: String)
+
+sealed interface LocalAiEvent {
+    /** 模型「思考」片段；只拿來顯示進度，不會寫進文件。 */
+    data class Reasoning(val text: String) : LocalAiEvent
+
+    /** 正式回覆片段。 */
+    data class Delta(val text: String) : LocalAiEvent
+
+    /** 串流結束，附上完整（已正規化 LaTeX 分隔符）的 Markdown。 */
+    data class Done(val full: String) : LocalAiEvent
+
+    data class Failed(val message: String) : LocalAiEvent
+}
+
+/**
+ * 把使用者輸入的位址整理成「OpenAI 相容 API 的根」：
+ * - 沒寫 scheme 就補 https
+ * - 去掉尾端斜線
+ * - 若貼了完整 endpoint（/chat/completions、/models）就退回根
+ * - 沒有 /v1 就補上（LM Studio、Ollama 的預設路徑）
+ */
+fun normalizeLocalAiBaseUrl(raw: String?): String? {
+    var s = raw?.trim().orEmpty()
+    if (s.isEmpty()) return null
+    if (!s.startsWith("http://", ignoreCase = true) &&
+        !s.startsWith("https://", ignoreCase = true)
+    ) {
+        s = "https://$s"
+    }
+    s = s.trimEnd('/')
+    s = s.removeSuffix("/chat/completions").removeSuffix("/models").trimEnd('/')
+    if (!s.contains("/v1")) s = "$s/v1"
+    return s.takeIf { it.length > "https://".length }
+}
+
+/**
+ * Qwen 系模型常把行內數學寫成 `\(…\)`、區塊寫成 `\[…\]`；
+ * webui 的 KaTeX 只認 `$…$`／`$$…$$`。在寫入前統一，避免顯示成一堆反斜線。
+ */
+fun normalizeLatexDelimiters(text: String): String {
+    if (text.isEmpty()) return text
+    val dollar = "\$"
+    var out = text.replace(
+        Regex("""\\\[(.+?)\\\]""", RegexOption.DOT_MATCHES_ALL)
+    ) { dollar + dollar + it.groupValues[1] + dollar + dollar }
+    out = out.replace(
+        Regex("""\\\((.+?)\\\)""", RegexOption.DOT_MATCHES_ALL)
+    ) { dollar + it.groupValues[1] + dollar }
+    return out
+}
+
+/**
+ * OpenAI 相容 API 的最小客戶端。
+ *
+ * 只用 `HttpURLConnection`（Android 內建）＋Gson（專案已有），不新增依賴。
+ * 串流走 SSE；伺服器若無視 `stream` 直接回一整包 JSON，也能解析。
+ * 所有 suspend 函式自帶 `withContext(IO)`（資料層紀律）。
+ */
+object LocalAiClient {
+    private const val TAG = "LocalAi"
+    private const val CONNECT_TIMEOUT_MS = 8_000
+    private const val READ_TIMEOUT_MS = 300_000
+    private val gson = Gson()
+
+    /** 列出伺服器上的模型；連線測試也走這支。 */
+    suspend fun listModels(config: LocalAiConfig): Result<List<String>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                if (config.baseUrl.isBlank()) error("尚未設定伺服器位址")
+                val conn = open(config, "/models", "GET")
+                try {
+                    val code = conn.responseCode
+                    val text = readAll(if (code in 200..299) conn.inputStream else conn.errorStream)
+                    if (code !in 200..299) error("伺服器回應 HTTP $code${errorSuffix(text)}")
+                    val data = runCatching {
+                        JsonParser.parseString(text).asJsonObject.getAsJsonArray("data")
+                    }.getOrNull() ?: error("回應缺少 data（不是 OpenAI 相容端點？）")
+                    data.mapNotNull { el ->
+                        runCatching { el.asJsonObject.get("id")?.asString }.getOrNull()
+                    }.filter { it.isNotBlank() && !it.contains("embed", ignoreCase = true) }
+                        .also { android.util.Log.i(TAG, "models=${it.size} base=${config.baseUrl}") }
+                } finally {
+                    runCatching { conn.disconnect() }
+                }
+            }
+        }
+
+    /** 串流對話。呼叫端負責在協程裡 collect；取消時會中斷 HTTP。 */
+    fun chat(
+        config: LocalAiConfig,
+        messages: List<LocalAiMessage>,
+        temperature: Double = 0.2,
+        maxTokens: Int = 1600
+    ): Flow<LocalAiEvent> = flow {
+        if (!config.ready) {
+            emit(LocalAiEvent.Failed("尚未設定本地模型（位址或模型為空）"))
+            return@flow
+        }
+        android.util.Log.i(
+            TAG,
+            "chat model=${config.model} effort=${config.reasoningEffort} msgs=${messages.size} base=${config.baseUrl}"
+        )
+        var opened: HttpURLConnection? = null
+        try {
+            val conn = open(config, "/chat/completions", "POST")
+            opened = conn
+            val job = currentCoroutineContext()[Job]
+            job?.invokeOnCompletion { runCatching { conn.disconnect() } }
+
+            conn.doOutput = true
+            conn.setRequestProperty("Accept", "text/event-stream")
+            val body = buildBody(config, messages, temperature, maxTokens)
+            conn.outputStream.use { it.write(body.toByteArray(StandardCharsets.UTF_8)) }
+
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val detail = errorSuffix(readAll(conn.errorStream))
+                android.util.Log.w(TAG, "http $code$detail")
+                emit(LocalAiEvent.Failed("伺服器回應 HTTP $code$detail"))
+                return@flow
+            }
+
+            if (conn.contentType.orEmpty().contains("text/event-stream", ignoreCase = true)) {
+                readSse(conn)
+            } else {
+                readWhole(conn)
+            }
+        } catch (t: Throwable) {
+            if (currentCoroutineContext().isActive) {
+                val message = friendlyError(t)
+                android.util.Log.w(TAG, "chat failed: $message", t)
+                emit(LocalAiEvent.Failed(message))
+            }
+        } finally {
+            runCatching { opened?.disconnect() }
+        }
+    }.flowOn(Dispatchers.IO)
+
+    private suspend fun FlowCollector<LocalAiEvent>.readSse(conn: HttpURLConnection) {
+        val full = StringBuilder()
+        conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { reader ->
+            while (currentCoroutineContext().isActive) {
+                val line = reader.readLine() ?: break
+                if (!line.startsWith("data:")) continue
+                val payload = line.substring(5).trim()
+                if (payload.isEmpty() || payload == "[DONE]") continue
+                val obj = runCatching { JsonParser.parseString(payload).asJsonObject }.getOrNull()
+                    ?: continue
+                val delta = runCatching {
+                    obj.getAsJsonArray("choices")?.firstOrNull()?.asJsonObject
+                        ?.getAsJsonObject("delta")
+                }.getOrNull() ?: continue
+
+                delta.get("reasoning_content").asStringOrNull()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { emit(LocalAiEvent.Reasoning(it)) }
+                delta.get("content").asStringOrNull()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let {
+                        full.append(it)
+                        emit(LocalAiEvent.Delta(it))
+                    }
+            }
+        }
+        val text = normalizeLatexDelimiters(full.toString()).trim()
+        android.util.Log.i(TAG, "done chars=${text.length}")
+        emit(LocalAiEvent.Done(text))
+    }
+    private suspend fun FlowCollector<LocalAiEvent>.readWhole(conn: HttpURLConnection) {
+        val text = readAll(conn.inputStream)
+        val obj = runCatching { JsonParser.parseString(text).asJsonObject }.getOrNull()
+        val message = runCatching {
+            obj?.getAsJsonArray("choices")?.firstOrNull()?.asJsonObject
+                ?.getAsJsonObject("message")
+        }.getOrNull()
+        if (message == null) {
+            emit(LocalAiEvent.Failed("無法解析伺服器回應"))
+            return
+        }
+        message.get("reasoning_content").asStringOrNull()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { emit(LocalAiEvent.Reasoning(it)) }
+        val content = message.get("content").asStringOrNull().orEmpty()
+        if (content.isNotEmpty()) emit(LocalAiEvent.Delta(content))
+        val normalized = normalizeLatexDelimiters(content).trim()
+        android.util.Log.i(TAG, "done(non-stream) chars=${normalized.length}")
+        emit(LocalAiEvent.Done(normalized))
+    }
+
+    private fun open(config: LocalAiConfig, path: String, method: String): HttpURLConnection {
+        val conn = URL(config.baseUrl.trimEnd('/') + path).openConnection() as HttpURLConnection
+        conn.requestMethod = method
+        conn.connectTimeout = CONNECT_TIMEOUT_MS
+        conn.readTimeout = READ_TIMEOUT_MS
+        conn.doInput = true
+        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        if (config.apiKey.isNotBlank()) {
+            conn.setRequestProperty("Authorization", "Bearer ${config.apiKey}")
+        }
+        return conn
+    }
+
+    private fun buildBody(
+        config: LocalAiConfig,
+        messages: List<LocalAiMessage>,
+        temperature: Double,
+        maxTokens: Int
+    ): String {
+        val root = JsonObject()
+        root.addProperty("model", config.model)
+        root.addProperty("stream", true)
+        root.addProperty("temperature", temperature)
+        root.addProperty("max_tokens", maxTokens)
+        if (config.reasoningEffort.isNotBlank()) {
+            root.addProperty("reasoning_effort", config.reasoningEffort)
+        }
+        val arr = JsonArray()
+        messages.forEach { m ->
+            val o = JsonObject()
+            o.addProperty("role", m.role)
+            o.addProperty("content", m.content)
+            arr.add(o)
+        }
+        root.add("messages", arr)
+        return gson.toJson(root)
+    }
+
+    private fun readAll(stream: InputStream?): String =
+        stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
+
+    private fun errorSuffix(text: String): String {
+        if (text.isBlank()) return ""
+        val msg = runCatching {
+            JsonParser.parseString(text).asJsonObject
+                .getAsJsonObject("error")?.get("message")?.asString
+        }.getOrNull() ?: text.take(300)
+        return "：${msg.take(300)}"
+    }
+
+    private fun friendlyError(t: Throwable): String = when (t) {
+        is java.net.UnknownHostException -> "找不到伺服器：${t.message.orEmpty()}"
+        is java.net.ConnectException -> "連線被拒絕：平板連得到這個位址嗎？"
+        is java.net.SocketTimeoutException -> "連線逾時：模型可能正在載入，稍後再試"
+        else -> t.message ?: t.javaClass.simpleName
+    }
+}
+
+private fun JsonElement?.asStringOrNull(): String? =
+    this?.takeIf { it.isJsonPrimitive }?.asString

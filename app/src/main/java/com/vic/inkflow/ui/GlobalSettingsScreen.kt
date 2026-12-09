@@ -182,6 +182,37 @@ fun GlobalSettingsScreen(
     var aiDiagVisible by remember { mutableStateOf(false) }
     var aiDiagText by remember { mutableStateOf("") }
 
+    // --- 本地模型（OpenAI 相容 API）-----------------------------------------
+    // 與「AI 來源」無關：那組是 WebView 網站，這裡是 Flow 編輯器的原生 HTTP 面板。
+    var localAiSavedBase by remember {
+        mutableStateOf(
+            normalizeLocalAiBaseUrl(
+                prefs.getString(KEY_LOCAL_AI_BASE_URL, DEFAULT_LOCAL_AI_BASE_URL)
+                    ?: DEFAULT_LOCAL_AI_BASE_URL
+            ).orEmpty()
+        )
+    }
+    var localAiSavedModel by remember {
+        mutableStateOf(
+            prefs.getString(KEY_LOCAL_AI_MODEL, DEFAULT_LOCAL_AI_MODEL)
+                ?: DEFAULT_LOCAL_AI_MODEL
+        )
+    }
+    var localAiBaseInput by remember { mutableStateOf(localAiSavedBase) }
+    var localAiModelInput by remember { mutableStateOf(localAiSavedModel) }
+    var localAiKeyInput by remember {
+        mutableStateOf(prefs.getString(KEY_LOCAL_AI_API_KEY, "").orEmpty())
+    }
+    var localAiEffort by remember {
+        mutableStateOf(
+            prefs.getString(KEY_LOCAL_AI_EFFORT, DEFAULT_LOCAL_AI_EFFORT)
+                ?: DEFAULT_LOCAL_AI_EFFORT
+        )
+    }
+    var localAiEditing by remember { mutableStateOf(false) }
+    var localAiTesting by remember { mutableStateOf(false) }
+    var localAiTest by remember { mutableStateOf<String?>(null) }
+
     /**
      * 勾選／取消一家 AI。
      *
@@ -679,6 +710,23 @@ fun GlobalSettingsScreen(
                         // 已知的網站限制先講清楚，比讓使用者自己撞牆好。
                         aiProviderNote(provider)?.let { SettingsCaption(it) }
                     }
+                }
+
+                // ===== 本地模型（OpenAI 相容 API）===========================
+                SettingsSection("本地模型（OpenAI 相容）", isDarkSettings) {
+                    SettingsHint("OpenAI 相容的 /v1 端點（Basalt／LM Studio／Ollama）。Flow 編輯器的「本地」面板會用它；平板要連得到這個位址（Tailscale 或區網）。")
+                    SettingsValueRow(
+                        title = localAiSavedModel.ifBlank { "尚未設定模型" },
+                        subtitle = localAiSavedBase.ifBlank { "尚未設定伺服器" },
+                        buttonText = "設定",
+                        onClick = {
+                            localAiBaseInput = localAiSavedBase
+                            localAiModelInput = localAiSavedModel
+                            localAiKeyInput = prefs.getString(KEY_LOCAL_AI_API_KEY, "").orEmpty()
+                            localAiTest = null
+                            localAiEditing = true
+                        }
+                    )
                 }
 
                 // ===== 自訂 AI（你的 AI）=====================================
@@ -1179,6 +1227,133 @@ fun GlobalSettingsScreen(
         )
     }
 
+    // 本地模型設定：位址／模型／金鑰／思考強度，附「測試連線」。
+    if (localAiEditing) {
+        GlassDialogCustom(
+            onDismissRequest = { localAiEditing = false },
+            isDark = isDarkSettings,
+            title = { Text("本地模型") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    androidx.compose.material3.OutlinedTextField(
+                        value = localAiBaseInput,
+                        onValueChange = { localAiBaseInput = it },
+                        singleLine = true,
+                        label = { Text("伺服器位址（…/v1）") },
+                        colors = glassFieldColors(isDarkSettings),
+                        shape = ShapeLg,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    androidx.compose.material3.OutlinedTextField(
+                        value = localAiModelInput,
+                        onValueChange = { localAiModelInput = it },
+                        singleLine = true,
+                        label = { Text("模型 ID（例如 Qwen4-35B-A3B）") },
+                        colors = glassFieldColors(isDarkSettings),
+                        shape = ShapeLg,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    androidx.compose.material3.OutlinedTextField(
+                        value = localAiKeyInput,
+                        onValueChange = { localAiKeyInput = it },
+                        singleLine = true,
+                        label = { Text("API Key（可留白）") },
+                        colors = glassFieldColors(isDarkSettings),
+                        shape = ShapeLg,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "思考強度（越低越快；文件寫作建議「快速」）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    GlassSegmentedBar(
+                        options = LOCAL_AI_EFFORT_OPTIONS.map { it.second },
+                        selectedIndex = LOCAL_AI_EFFORT_OPTIONS
+                            .indexOfFirst { it.first == localAiEffort }.coerceAtLeast(0),
+                        onSelect = { idx -> localAiEffort = LOCAL_AI_EFFORT_OPTIONS[idx].first },
+                        isDark = isDarkSettings
+                    )
+                    localAiTest?.let { text ->
+                        Text(
+                            text = text,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (text.startsWith("連線成功")) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            }
+                        )
+                    }
+                }
+            },
+            buttons = {
+                GlassTextButton(
+                    text = if (localAiTesting) "測試中…" else "測試連線",
+                    enabled = !localAiTesting,
+                    onClick = {
+                        val cfg = LocalAiConfig(
+                            baseUrl = normalizeLocalAiBaseUrl(localAiBaseInput).orEmpty(),
+                            model = localAiModelInput.trim(),
+                            apiKey = localAiKeyInput.trim(),
+                            reasoningEffort = localAiEffort
+                        )
+                        if (!cfg.ready) {
+                            localAiTest = "請先填位址與模型"
+                            return@GlassTextButton
+                        }
+                        localAiTesting = true
+                        localAiTest = null
+                        coroutineScope.launch {
+                            val result = LocalAiClient.listModels(cfg)
+                            localAiTesting = false
+                            localAiTest = result.fold(
+                                onSuccess = { list ->
+                                    if (list.isEmpty()) "連線成功，但沒有可用模型"
+                                    else "連線成功：${list.size} 個模型"
+                                },
+                                onFailure = { "連線失敗：${it.message}" }
+                            )
+                        }
+                    },
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.width(8.dp))
+                GlassTextButton(
+                    text = "取消",
+                    onClick = { localAiEditing = false },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.width(8.dp))
+                GlassTextButton(
+                    text = "儲存",
+                    onClick = {
+                        val base = normalizeLocalAiBaseUrl(localAiBaseInput)
+                        val model = localAiModelInput.trim()
+                        if (base == null || model.isEmpty()) {
+                            android.widget.Toast.makeText(
+                                context,
+                                "位址與模型都要填",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                            return@GlassTextButton
+                        }
+                        prefs.edit()
+                            .putString(KEY_LOCAL_AI_BASE_URL, base)
+                            .putString(KEY_LOCAL_AI_MODEL, model)
+                            .putString(KEY_LOCAL_AI_API_KEY, localAiKeyInput.trim())
+                            .putString(KEY_LOCAL_AI_EFFORT, localAiEffort)
+                            .apply()
+                        localAiSavedBase = base
+                        localAiSavedModel = model
+                        localAiEditing = false
+                    },
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        )
+    }
+
     // 診斷流水帳：整段流程（開站→探針→送圖→匯入→錯誤）都在這裡。
     // 用可捲動的 monospace 呈現，因為要對齊欄位才看得出順序。
     if (aiDiagVisible) {
@@ -1496,6 +1671,46 @@ private fun SettingsSwitchRow(
         }
         trailing?.invoke()
         Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+/** 標題＋副標＋右側動作鈕（沒有開關）：本地模型設定用。 */
+@Composable
+private fun SettingsValueRow(
+    title: String,
+    subtitle: String,
+    buttonText: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        SettingsPillButton(
+            text = buttonText,
+            isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f,
+            onClick = onClick
+        )
     }
 }
 
