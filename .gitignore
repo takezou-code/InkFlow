@@ -69,3 +69,8 @@ out/
 # 注意：本檔必須是 UTF-8。用 PowerShell 5.1 的 > / Out-File 重寫會把中文
 # 註解寫成雙重編碼，而且不會報錯。要改這個檔請用編輯器或專用工具。
 # 自我檢查：& C:\Users\Vic\.inkflow-agent\ink.ps1 doctor
+# Agent 驗收截圖會落在 repo 根目錄（ink cap 產物）；根目錄的 png 一律是暫存，
+# App 圖示都在 app/src/main/res/ 下，不受影響。repomix 打包輸出同理。
+/*.png
+/repomix-output.xml
+
