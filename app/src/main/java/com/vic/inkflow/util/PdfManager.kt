@@ -440,6 +440,39 @@ object PdfManager {
             }
         }
 
+    /**
+     * 批次旋轉 file:// URI PDF 的多個頁面。
+     *
+     * [pageIndices] 是原始文件中的絕對索引；[deltaDegrees] 只接受 ±90 的倍數
+     * （與 Windows 的 `pdfRotatePage` 同一條規則：只改頁面的 `/Rotate`，
+     * 不動頁數、不動 docY，因此不需要頁碼位移）。
+     *
+     * 一次載入 → 全數旋轉 → 一次存檔（與 [deletePages] 同策略）；
+     * 先寫暫存檔再原子改名，操作中斷不會毀損原檔。
+     */
+    suspend fun rotatePages(fileUri: Uri, pageIndices: List<Int>, deltaDegrees: Int): Boolean =
+        withContext(Dispatchers.IO) {
+            if (fileUri.scheme != "file" || pageIndices.isEmpty()) return@withContext false
+            if (deltaDegrees == 0 || deltaDegrees % 90 != 0) return@withContext false
+            try {
+                val file = File(fileUri.path!!)
+                val tLoad0 = System.currentTimeMillis()
+                PDDocument.load(file, pdfMemoryUsage()).use { doc ->
+                    Log.d(TAG, "rotatePages: load=${System.currentTimeMillis() - tLoad0}ms")
+                    for (index in pageIndices.distinct()) {
+                        if (index < 0 || index >= doc.numberOfPages) return@withContext false
+                        val page = doc.getPage(index)
+                        page.rotation = normalizeRotation(page.rotation, deltaDegrees)
+                    }
+                    saveAtomically(file, doc)
+                }
+                true
+            } catch (e: Exception) {
+                Log.e(TAG, "rotatePages failed", e)
+                false
+            }
+        }
+
     /** 批次刪除 file:// URI PDF 中的多個頁面。[pageIndices] 必須是在原始文件中的絕對索引。
      *  採用「一次載入 → 全數刪除 → 一次存檔」策略，大幅提升 I/O 效能。*/
     suspend fun deletePages(fileUri: Uri, pageIndices: List<Int>): Boolean =
@@ -533,3 +566,13 @@ object PdfManager {
         }
     }
 }
+
+/**
+ * 把頁面旋轉角正規化到 `0..359`。
+ *
+ * 抽成純函式是因為 `-90`（向左轉）與 `450`（累加超界）都要跟 PDF 的
+ * `/Rotate` 語意一致；`%` 對負數在 Kotlin 會回負值，少一次 `+360` 就會
+ * 寫出不合法的角度。單測見 `PdfRotationTest`。
+ */
+internal fun normalizeRotation(current: Int, delta: Int): Int =
+    (((current + delta) % 360) + 360) % 360

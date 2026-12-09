@@ -2590,4 +2590,30 @@ class EditorViewModel(
         sourcePageIndex: Int,
         pdfPageBitmap: android.graphics.Bitmap?
     ): java.io.File? = exportController.extractRegionToShareFile(context, sourcePageIndex, pdfPageBitmap)
+
+    /**
+     * 套索裁切 → 原地貼成圖片並選取（不建新頁）。
+     *
+     * 泡泡的「複製」在沒有筆跡／文字可複製時（例如只圈 PDF 上的公式）走這條：
+     * 把圈選區域截成圖片註解放在原位置，接著選取它，使用者可直接拖到別頁／別處。
+     * 整段（渲染 → 落庫 → 選取 → 記 undo）算一次可復原寫入，undo 才等得到這格。
+     */
+    suspend fun copyRegionToImageInPlace(
+        context: android.content.Context,
+        sourcePageIndex: Int,
+        pdfPageBitmap: android.graphics.Bitmap?
+    ): Boolean {
+        beginEdit()
+        return try {
+            val image = exportController.copyRegionToImageAnnotation(
+                context = context,
+                sourcePageIndex = sourcePageIndex,
+                pdfPageBitmap = pdfPageBitmap
+            ) ?: return false
+            withContext(Dispatchers.Main) { selection.adoptCopiedImage(image) }
+            true
+        } finally {
+            endEdit()
+        }
+    }
 }

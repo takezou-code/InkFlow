@@ -247,6 +247,30 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
         internal const val REQUEST_FRESH_MS = 500L
 
         /**
+         * 這一頁需不需要（再）渲一張高清？
+         *
+         * **唯一依據是「實際渲過的倍率」**（[bitmapScale]），不是「快取裡有沒有圖」，
+         * 也不是「flow 裡有沒有值」——那兩條以前都拿來當早退條件，結果真正該升級的頁
+         * 永遠被跳過：
+         *
+         *  - 快取裡有一張便宜檔（lo）→ 舊碼 `if (bitmapCache[index] != null) return`
+         *    整個跳過，於是「落定補當前頁±2」其實從沒發生。
+         *  - 倍率未知但 flow 有圖（換 renderer／扣留的圖被丟掉之後）→ 舊碼直接放棄，
+         *    那頁就永久停在舊倍率，只有等它被捲走、flow 被回收重建才會恢復。
+         *
+         * `renderedScale == null` 代表「不知道」，一律當成不夠清——寧可多渲一次，
+         * 也不要讓使用者盯著一張糊的頁。
+         *
+         * @param hasDisplayableBitmap flow 裡已經有圖可顯示（用來分辨「渲好了但沒貼上」
+         *        與「渲好且已貼上」：前者要貼、後者什麼都不用做）。
+         */
+        internal fun needsHiRender(
+            renderedScale: Float?,
+            hiScale: Float,
+            hasDisplayableBitmap: Boolean
+        ): Boolean = renderedScale != hiScale || !hasDisplayableBitmap
+
+        /**
          * 挑出要回收的頁（純函式，所以能單測）。
          *
          * 規則只有兩條，但兩條都是生死線：
@@ -525,6 +549,26 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
      * 使用者停在那一頁上永遠是模糊的。見 [applyRenderPlan]。
      */
     private val bitmapScale = java.util.concurrent.ConcurrentHashMap<Int, Float>()
+
+    /**
+     * 正在排隊／渲染中的頁 → 這一輪要求的倍率（見 [claimBitmapRender]）。
+     *
+     * 為什麼需要：落定那一輪有三條路會同時要同一頁——[ensureHighQualityAround]（±2）、
+     * [applyRenderPlan]（可見範圍）與 [prefetchAhead]。三條都排的話，可見頁會被自己的
+     * 重複請求擠到隊列後面（[renderMutex] 串行，一頁 150–400ms），
+     * 而使用者只要在這段時間再滑一下，排隊中的高清就整批作廢 → 永遠等不到清楚的那一幀。
+     */
+    private val bitmapRendering = java.util.concurrent.ConcurrentHashMap<Int, Float>()
+
+    /** 同一頁「同一個倍率」只排一次；回傳 false 代表已經有人排了。倍率變了要重渲，不能擋。 */
+    private fun claimBitmapRender(pageIndex: Int, scale: Float): Boolean =
+        bitmapRendering.put(pageIndex, scale) != scale
+
+    private fun releaseBitmapRender(pageIndex: Int, scale: Float) {
+        // 只移除自己那一筆：後面可能已經有人用新倍率接手。
+        bitmapRendering.remove(pageIndex, scale)
+    }
+
     private val ageSeq = java.util.concurrent.atomic.AtomicLong(0)
 
     private fun stampAge(ages: MutableMap<Int, Long>, index: Int) {
@@ -907,10 +951,9 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
             if (index !in range) return@forEach
             // 沒人顯示的頁不渲：等它被組成時 getPageBitmap 會自己補。
             if (flow.subscriptionCount.value == 0) return@forEach
-            // 已經是這個倍率渲好的 → 不動（拖曳／旋轉時倍率來回抖動必須零成本）。
-            if (bitmapScale[index] == hi) return@forEach
-            // 有圖但不知道倍率（不該發生）：不確定就別動，寧可糊一張也不要亂重渲。
-            if (bitmapScale[index] == null && flow.value != null) return@forEach
+            // 夠清楚了沒，只看**實際渲過的倍率**。以前還有兩條早退：
+            // 「倍率 == hi」與「倍率未知但有圖就別動」——後者讓換過 renderer 的頁永久停在舊倍率。
+            if (!needsHiRender(bitmapScale[index], hi, flow.value != null)) return@forEach
             bitmapCache.remove(index)
             launchBitmapRender(flow, index)
         }
@@ -1687,6 +1730,108 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * 批次旋轉頁面（±90°）。
+     *
+     * 只改 PDF 的 `/Rotate`：頁數與 docY 都不變，所以不必搬任何 annotation 的頁碼。
+     * 旋轉後重開 renderer，讓 PdfRenderer 依新角度重算頁寬高（`readAndCacheFirstPageSize`
+     * 會清掉整張尺寸表再重掃），並把這幾頁的縮圖與點陣快取丟掉，避免畫面停在舊角度。
+     *
+     * 與 Windows 的 `pdfRotatePage` 同一語意；操作前先備份、失敗回滾。
+     */
+    fun rotatePages(documentUri: String, pageIndices: List<Int>, deltaDegrees: Int) {
+        val fileUri = _currentPdfUri.value ?: return
+        if (fileUri.scheme != "file") {
+            _pageOperationMessage.value = "目前只支援旋轉 app 內部 PDF 頁面"
+            return
+        }
+        if (deltaDegrees == 0 || deltaDegrees % 90 != 0) return
+        val indices = pageIndices.distinct().filter { it in 0 until _pageCount.value }
+        if (indices.isEmpty()) {
+            _pageOperationMessage.value = "請先選擇要旋轉的頁面"
+            return
+        }
+        if (_isPageOperationInProgress.value) {
+            _pageOperationMessage.value = "頁面操作進行中，請稍後再試"
+            return
+        }
+        _isPageOperationInProgress.value = true
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val targetFile = File(fileUri.path!!)
+            val backup = PageOpJournal.backupFile(getApplication(), targetFile)
+            if (backup == null) {
+                _pageOperationMessage.value = "無法建立操作備份，已取消"
+                _isPageOperationInProgress.value = false
+                return@launch
+            }
+            var rotated = false
+            val ok = runCatching {
+                renderMutex.withLock { closeRendererOnly() }
+                rotated = com.vic.inkflow.util.PdfManager.rotatePages(fileUri, indices, deltaDegrees)
+                if (!rotated) {
+                    PageOpJournal.restoreBackup(getApplication(), backup, targetFile)
+                    _pageOperationMessage.value = "旋轉頁面失敗，請再試一次"
+                }
+                rotated
+            }.getOrElse {
+                android.util.Log.e("PdfViewModel", "rotatePages failed", it)
+                PageOpJournal.restoreBackup(getApplication(), backup, targetFile)
+                _pageOperationMessage.value = "旋轉頁面失敗，請再試一次"
+                false
+            }
+            PageOpJournal.deleteBackup(getApplication(), backup)
+            PageOpJournal.clear(getApplication())
+
+            // 重開 renderer：旋轉會換頁寬高，PdfRenderer 必須重新建立才會套用。
+            try {
+                val fd = ParcelFileDescriptor.open(
+                    File(fileUri.path!!),
+                    ParcelFileDescriptor.MODE_READ_ONLY
+                )
+                val renderer = try {
+                    PdfRenderer(fd)
+                } catch (e: Exception) {
+                    fd.close()
+                    _pageOperationMessage.value = "旋轉後重載 PDF 失敗"
+                    _isPageOperationInProgress.value = false
+                    return@launch
+                }
+                var firstSize: Pair<Float, Float>? = null
+                renderMutex.withLock {
+                    parcelFileDescriptor = fd
+                    pdfRenderer = renderer
+                    firstSize = readAndCacheFirstPageSize(renderer)
+                }
+                _pageCount.value = renderer.pageCount
+                _firstPageSize.value = firstSize
+                scheduleRemainingPageSizeScan(renderer.pageCount)
+                if (ok) {
+                    // 只丟被轉的那幾頁：其他頁的縮圖與點陣沒有變。
+                    for (index in indices) {
+                        thumbnailCache.remove(index)
+                        bitmapCache.remove(index)
+                        bitmapFlowCache[index]?.value = null
+                        bitmapScale.remove(index)
+                    }
+                    invalidateRenderedFlowsInRange(indices.min()..indices.max())
+                    _thumbnailVersion.value++
+                } else {
+                    _thumbnailVersion.value++
+                }
+                android.util.Log.d(
+                    "PdfViewModel",
+                    "rotatePages completed, pages=${indices.size} delta=$deltaDegrees ok=$ok"
+                )
+            } catch (e: Exception) {
+                android.util.Log.e("PdfViewModel", "rotatePages reopen failed", e)
+                _pageOperationMessage.value = "旋轉後重載 PDF 失敗"
+            } finally {
+                _isPageOperationInProgress.value = false
+            }
+        }
+    }
+
     private fun closePdf() {
         pageSizeScanJob?.cancel()
         pageSizeScanJob = null
@@ -1801,7 +1946,10 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun launchBitmapRender(flow: MutableStateFlow<Bitmap?>, pageIndex: Int) {
         val ticket = scrollGen
-        renderScope.launch {
+        // 同一頁同一倍率只排一次（落定那一輪三條路會撞同一頁，見 [bitmapRendering]）。
+        val wanted = scaleForPage(pageIndex)
+        if (!claimBitmapRender(pageIndex, wanted)) return
+        val job = renderScope.launch {
             // M2 慢滑跟手清：只在快旗時等待落定；慢滑直接渲（手指推到哪清到哪）。
             // 票被超車（快旗升/落）直接丟棄，不欠渲染債。
             // M1 零白頁：快速翻頁期間「LO 層」照渲不誤——LO 就是這個便宜解析度的存在理由，
@@ -1849,6 +1997,8 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
                 kotlinx.coroutines.delay(600L * (attempt + 1))
             }
         }
+        // 不管是畫完、失敗還是被世代作廢，都要放掉這一筆——否則那頁再也排不進來。
+        job.invokeOnCompletion { releaseBitmapRender(pageIndex, wanted) }
     }
 
     /**
@@ -1925,9 +2075,16 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
         // 這裡再渲一次只會多畫一張、而且快取項馬上會被 applyRenderPlan 移除（白渲）。
         val displayed = bitmapFlowCache[pageIndex]
         if (displayed != null && displayed.subscriptionCount.value > 0) return
+        // 可見範圍的頁歸 applyRenderPlan / ensureHighQualityAround 管，而且那條排得更早。
+        // 預取搶在它前面只是把真正要看的那頁往後推（renderMutex 串行）。
+        if (pageIndex in hiTierRange) return
         if (!prefetchInFlight.add(pageIndex)) return
+        if (!claimBitmapRender(pageIndex, hi)) {
+            prefetchInFlight.remove(pageIndex)
+            return
+        }
         val ticket = scrollGen
-        renderScope.launch {
+        val job = renderScope.launch {
             try {
                 renderPage(
                     pageIndex,
@@ -1940,6 +2097,7 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
                 prefetchInFlight.remove(pageIndex)
             }
         }
+        job.invokeOnCompletion { releaseBitmapRender(pageIndex, hi) }
     }
 
     /** P0 快滑：高速期間鄰頁只預熱縮圖（便宜，240px 寬封頂），高清等落定。 */
@@ -1967,6 +2125,7 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun ensureHighQualityAround(center: Int, radius: Int = 2) {
         if (center < 0 || center >= pageCount.value) return
+        val hi = hiRenderScale
         buildList {
             add(center)
             for (d in 1..radius) {
@@ -1975,12 +2134,21 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
             }
         }.forEach { index ->
             if (index < 0 || index >= pageCount.value) return@forEach
-            if (bitmapCache[index] != null) return@forEach
             val flow = bitmapFlowCache[index] ?: return@forEach
             // 沒人顯示的頁不補：補了也是白渲一份 13MB，等它真的被組成再說
             //（compose 的 getPageBitmap 會自己補）。
             if (flow.subscriptionCount.value == 0) return@forEach
-            if (flow.value == null) launchBitmapRender(flow, index)
+            val cached = bitmapCache[index]
+            // 已經有一張 hi，只是還沒貼到 flow（渲完被扣留、或貼送被丟掉）→ 直接貼，不再燒一次。
+            if (cached != null && bitmapScale[index] == hi && flow.value !== cached) {
+                flow.value = cached
+            }
+            // 以前這裡是 `if (bitmapCache[index] != null) return@forEach`：
+            // 只要快取裡有一張便宜檔就整個跳過，於是「落定補當前頁±2」其實從沒發生，
+            // 相鄰頁一直留在 lo（lo 只有 hi 的一半像素，肉眼就是「糊」）。
+            if (!needsHiRender(bitmapScale[index], hi, flow.value != null)) return@forEach
+            bitmapCache.remove(index)
+            launchBitmapRender(flow, index)
         }
         // 預測：使用者停在這一頁之後，下一步多半是往下讀（或沿著原本的方向）。
         // 這兩行就是「在他滑到之前就先清楚」——預取頁沒有 flow、也沒有訂閱者，

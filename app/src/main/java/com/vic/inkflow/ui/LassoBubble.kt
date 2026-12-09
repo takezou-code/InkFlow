@@ -355,10 +355,40 @@ internal fun LassoBubble(
                         icon = Icons.Filled.ContentCopy,
                         label = "複製",
                         isDark = isDark,
-                        enabled = hasEditableSelection,
+                        // 有筆跡／文字 → 原地複製；只有 PDF 圈選區 → 截圖成圖片並選取。
+                        enabled = !isExtracting && (hasEditableSelection || hasRegionSnapshot),
                         onClick = {
-                            if (!hasEditableSelection) return@SelectionBubbleAction
-                            viewModel.copySelectionInPlace()
+                            if (isExtracting) return@SelectionBubbleAction
+                            when {
+                                hasEditableSelection -> viewModel.copySelectionInPlace()
+                                hasRegionSnapshot -> {
+                                    onExtractingChange(true)
+                                    scope.launch {
+                                        try {
+                                            // 截圖源 = 選取歸屬紙（同提取／AI）。
+                                            val sourcePageIndex = viewModel.selectionRegionPage()
+                                            val sourceBitmap = withTimeoutOrNull(1200) {
+                                                pdfViewModel.getPageBitmap(sourcePageIndex)
+                                                    .filterNotNull()
+                                                    .first()
+                                            } ?: pdfViewModel.getPageBitmap(sourcePageIndex).value
+                                            val ok = viewModel.copyRegionToImageInPlace(
+                                                context = context,
+                                                sourcePageIndex = sourcePageIndex,
+                                                pdfPageBitmap = sourceBitmap
+                                            )
+                                            android.widget.Toast.makeText(
+                                                context,
+                                                if (ok) "已複製為圖片，可直接拖曳"
+                                                else "複製失敗：畫面尚未就緒，請稍後再試",
+                                                android.widget.Toast.LENGTH_SHORT
+                                            ).show()
+                                        } finally {
+                                            onExtractingChange(false)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     )
                     SelectionBubbleAction(

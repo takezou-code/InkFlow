@@ -528,6 +528,26 @@ internal class SelectionController(
         }
     }
 
+    /**
+     * 套索截圖複製完成：把剛落庫的新圖設為選取（沿用原圈選區域，泡泡留在原頁），
+     * 並記一格可復原的「新增複製品」。
+     *
+     * 跟 [copySelected] 的差別只有來源：那邊是複製筆跡／文字／既有圖片，
+     * 這邊是把圈選的 PDF 區域截成一張新圖，使用者接著可以直接拖到別頁／別處。
+     */
+    fun adoptCopiedImage(image: ImageAnnotation) {
+        val st = _state.value
+        val items = SelectionItems(images = listOf(image))
+        reduce(
+            SelectionIntent.Settled(
+                items = items,
+                region = st.region,
+                frame = LassoGeometry.frameOf(items, st.region)
+            )
+        )
+        pushUndo(DrawCommand.AddSelectionCopies(emptyList(), listOf(image)))
+    }
+
     /** 全部清空（含 region，泡泡不再靠 lastLassoPolygon 留殘影）。 */
     fun clear() {
         resolveRevision++

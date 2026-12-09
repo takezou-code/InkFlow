@@ -115,7 +115,9 @@ internal class ExportController(
         context: Context,
         sourcePageIndex: Int,
         pdfPageBitmap: Bitmap?,
-        polygon: List<Offset>
+        polygon: List<Offset>,
+        /** 透明邊裁切量（像素，相對包絡左上角）；原地貼圖要靠它還原落點。 */
+        onTrimOffsets: (Float, Float) -> Unit = { _, _ -> }
     ): Bitmap? = withContext(Dispatchers.IO) {
         // Step 1（整頁合成＋三圖層）已抽成 renderFullPageComposite 共用
         val fp = renderFullPageComposite(context, sourcePageIndex, pdfPageBitmap)
@@ -158,7 +160,7 @@ internal class ExportController(
         croppedBitmap.recycle()
 
         // Trim transparent borders so placement/aspect matches the actually selected region.
-        val trimmedBitmap = PageRaster.trimTransparentEdges(maskedBitmap)
+        val trimmedBitmap = PageRaster.trimTransparentEdges(maskedBitmap, onTrimOffsets)
         if (trimmedBitmap !== maskedBitmap) maskedBitmap.recycle()
         trimmedBitmap
     }
@@ -379,4 +381,116 @@ internal class ExportController(
             extractionMutex.unlock()
         }
     }
+
+    /**
+     * 套索裁切 → 原地貼成一張圖片註解並回傳（不建新頁、不寫 undo、不清選取）。
+     *
+     * 泡泡的「複製」在沒有筆跡／文字可複製時（例如只圈 PDF 上的一段公式）走這條：
+     * 把圈選區域截成 PNG，落點扣掉透明邊裁切量後對齊原圈選處，看起來就是原地多了一張
+     * 可拖曳的圖。undo 與「選取新圖」由呼叫方負責（見 EditorViewModel.copyRegionToImageInPlace）。
+     */
+    suspend fun copyRegionToImageAnnotation(
+        context: Context,
+        sourcePageIndex: Int,
+        pdfPageBitmap: Bitmap?
+    ): ImageAnnotation? {
+        val polygon = lassoPolygon()
+        if (polygon.isEmpty()) return null
+
+        if (!extractionMutex.tryLock()) return null
+        return try {
+            withContext(Dispatchers.IO) {
+                var trimX = 0f
+                var trimY = 0f
+                val trimmedBitmap = renderLassoExtraction(
+                    context, sourcePageIndex, pdfPageBitmap, polygon
+                ) { tx, ty ->
+                    trimX = tx
+                    trimY = ty
+                } ?: return@withContext null
+
+                val modelW = modelWidth()
+                val modelH = modelHeight()
+                val renderScale = minOf(2f, 4096f / maxOf(modelW, modelH))
+                val trimmedPixelW = trimmedBitmap.width.coerceAtLeast(1)
+                val trimmedPixelH = trimmedBitmap.height.coerceAtLeast(1)
+
+                val placement = regionCopyPlacement(
+                    polygon = polygon,
+                    trimXpx = trimX,
+                    trimYpx = trimY,
+                    trimmedPixelW = trimmedPixelW,
+                    trimmedPixelH = trimmedPixelH,
+                    renderScale = renderScale,
+                    modelW = modelW,
+                    modelH = modelH
+                )
+                if (placement == null) {
+                    trimmedBitmap.recycle()
+                    return@withContext null
+                }
+
+                val file = com.vic.inkflow.util.PdfManager.newAnnotationImageFile(context, ".png")
+                FileOutputStream(file).use { out ->
+                    trimmedBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                }
+                trimmedBitmap.recycle()
+
+                val newImage = ImageAnnotation(
+                    id = UUID.randomUUID().toString(),
+                    documentUri = documentUri,
+                    pageIndex = sourcePageIndex,
+                    // S1 雙寫：docY 錨點同步存。
+                    docY = sourcePageIndex * modelH.coerceAtLeast(1f) + placement.modelY,
+                    modelX = placement.modelX,
+                    modelY = placement.modelY,
+                    modelWidth = placement.modelWidth,
+                    modelHeight = placement.modelHeight,
+                    uri = android.net.Uri.fromFile(file).toString()
+                )
+                repos.transaction { repos.images.insert(newImage) }
+                newImage
+            }
+        } finally {
+            extractionMutex.unlock()
+        }
+    }
+}
+
+/** 套索複製成圖片的原地落點（model／頁內座標）。 */
+internal data class RegionCopyPlacement(
+    val modelX: Float,
+    val modelY: Float,
+    val modelWidth: Float,
+    val modelHeight: Float
+)
+
+/**
+ * 由套索多邊形包絡、透明邊裁切量與渲染比例算出「原地貼上」的圖片落點。
+ *
+ * [trimXpx]／[trimYpx] 是裁切後左上角相對包絡左上角的像素位移；不扣掉它的話，
+ * 圖片會被裁掉的透明邊推向右下，貼出來就跟原圈選處錯位。
+ */
+internal fun regionCopyPlacement(
+    polygon: List<Offset>,
+    trimXpx: Float,
+    trimYpx: Float,
+    trimmedPixelW: Int,
+    trimmedPixelH: Int,
+    renderScale: Float,
+    modelW: Float,
+    modelH: Float
+): RegionCopyPlacement? {
+    if (polygon.isEmpty() || renderScale <= 0f || modelW <= 0f || modelH <= 0f) return null
+    val minX = polygon.minOf { it.x }
+    val minY = polygon.minOf { it.y }
+    val maxX = polygon.maxOf { it.x }
+    val maxY = polygon.maxOf { it.y }
+    if (maxX <= minX || maxY <= minY) return null
+
+    val w = trimmedPixelW.coerceAtLeast(1) / renderScale
+    val h = trimmedPixelH.coerceAtLeast(1) / renderScale
+    val x = (minX + trimXpx / renderScale).coerceIn(0f, (modelW - w).coerceAtLeast(0f))
+    val y = (minY + trimYpx / renderScale).coerceIn(0f, (modelH - h).coerceAtLeast(0f))
+    return RegionCopyPlacement(x, y, w, h)
 }

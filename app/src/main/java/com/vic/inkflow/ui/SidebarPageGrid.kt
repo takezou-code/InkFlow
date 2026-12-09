@@ -34,6 +34,8 @@ import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FileUpload
+import androidx.compose.material.icons.outlined.RotateLeft
+import androidx.compose.material.icons.outlined.RotateRight
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -300,6 +302,30 @@ internal fun SidebarPageGrid(
                             if (selectedPages.size == pageCount) selectedPages = emptySet()
                             else selectedPages = (0 until pageCount).toSet()
                         }
+                    )
+                    // 頁面旋轉（±90°）：與 Windows 的「頁面旋轉」對等。
+                    // 只改 /Rotate，不動頁數；旋轉是結構操作，先清 undo 疊。
+                    GridIconButton(
+                        onClick = {
+                            if (selectedPages.isNotEmpty() && !isPageOperationInProgress && !isExportingSelection) {
+                                onStructureChanged()
+                                pdfViewModel.rotatePages(documentUri, selectedPages.sorted(), -90)
+                            }
+                        },
+                        enabled = selectedPages.isNotEmpty() && !isPageOperationInProgress && !isExportingSelection,
+                        icon = Icons.Outlined.RotateLeft,
+                        contentDescription = "向左旋轉選擇頁"
+                    )
+                    GridIconButton(
+                        onClick = {
+                            if (selectedPages.isNotEmpty() && !isPageOperationInProgress && !isExportingSelection) {
+                                onStructureChanged()
+                                pdfViewModel.rotatePages(documentUri, selectedPages.sorted(), 90)
+                            }
+                        },
+                        enabled = selectedPages.isNotEmpty() && !isPageOperationInProgress && !isExportingSelection,
+                        icon = Icons.Outlined.RotateRight,
+                        contentDescription = "向右旋轉選擇頁"
                     )
                     GridIconButton(
                         onClick = {
