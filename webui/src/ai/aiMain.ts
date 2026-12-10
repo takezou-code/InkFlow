@@ -12,7 +12,7 @@ interface AiMessage {
   reasoning?: string;
   streaming?: boolean;
   error?: string | null;
-  kind?: 'chat' | 'edit';
+  kind?: 'chat' | 'edit' | 'summary';
   applied?: boolean;
 }
 
@@ -44,7 +44,7 @@ let emptyHint = '問 AI 任何問題；回覆可以寫入這份 Flow 文件。';
 
 function messageElement(m: AiMessage): HTMLElement {
   const el = document.createElement('div');
-  el.className = `ai-msg ${m.role}${m.kind === 'edit' ? ' edit' : ''}`;
+  el.className = `ai-msg ${m.role}${m.kind === 'edit' ? ' edit' : ''}${m.kind === 'summary' ? ' summary' : ''}`;
   el.dataset.id = m.id;
 
   const bubble = document.createElement('div');
@@ -61,6 +61,20 @@ function messageElement(m: AiMessage): HTMLElement {
     reasoning.textContent = m.reasoning;
     details.append(summary, reasoning);
     bubble.appendChild(details);
+  }
+
+  if (m.kind === 'summary') {
+    // 前情提要：摺疊的系統性筆記，不可刪、不可撤回，也不進歷史（原生端另外送模型）。
+    const details = document.createElement('details');
+    details.className = 'ai-reasoning ai-summary';
+    const label = document.createElement('summary');
+    label.textContent = '前情提要（已自動整理）';
+    const body = document.createElement('div');
+    body.className = 'ai-reasoning-body';
+    body.textContent = m.content;
+    details.append(label, body);
+    bubble.appendChild(details);
+    return el;
   }
 
   if (m.role === 'user') {
@@ -141,6 +155,7 @@ function messageElement(m: AiMessage): HTMLElement {
     el.appendChild(actions);
   }
 
+  // 前情提要已在上方提前 return，走到這裡的都是真正的訊息（可長按叫選單）。
   attachMessageMenu(el, m);
   return el;
 }
@@ -229,7 +244,8 @@ function parseMessage(json: string): AiMessage | null {
       reasoning: String(raw.reasoning ?? ''),
       streaming: !!raw.streaming,
       error: raw.error ? String(raw.error) : null,
-      kind: raw.kind === 'edit' ? 'edit' : 'chat',
+      kind:
+        raw.kind === 'edit' ? 'edit' : raw.kind === 'summary' ? 'summary' : 'chat',
       applied: !!raw.applied,
     };
   } catch {
@@ -252,7 +268,8 @@ window.aiChat = {
             reasoning: String(raw.reasoning ?? ''),
             streaming: !!raw.streaming,
             error: raw.error ? String(raw.error) : null,
-            kind: raw.kind === 'edit' ? 'edit' : 'chat',
+            kind:
+              raw.kind === 'edit' ? 'edit' : raw.kind === 'summary' ? 'summary' : 'chat',
             applied: !!raw.applied,
           });
         }

@@ -43,6 +43,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 // v37: 修正 v35/v36 的 Flow 索引，讓 Room 的 schema identity check 過關（見 MIGRATION_36_37）。
 // v38: flow_documents 加 folder_id / is_favorite（Flow 文件進書庫資料夾／收藏／垃圾桶）。
 // v39: 新增 flow_ai_messages 表（每份 Flow 文件自己的 AI 對話與編輯提案）。
+// v40: 新增 flow_ai_summaries 表（對話自動壓縮的前情提要，每份文件一列）。
 //
 // ⚠️ v28～v32 這幾條 migration **不可以拿掉**。beta 曾在 2026-10-16 reset 回 1.6.1
 // （拿掉蠟筆；文字框後來又加回來，但 boxWidth 欄位從 v30 就在），而平板上既有的
@@ -56,8 +57,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
                 TextAnnotationEntity::class, ImageAnnotationEntity::class,
                 DocumentPreferenceEntity::class, BookmarkEntity::class,
                 MathSourceEntity::class, FlowDocumentEntity::class,
-                FlowStrokeEntity::class, FlowAiMessageEntity::class],
-    version = 39
+                FlowStrokeEntity::class, FlowAiMessageEntity::class,
+                FlowAiSummaryEntity::class],
+    version = 40
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun strokeDao(): StrokeDao
@@ -72,6 +74,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun flowStrokeDao(): FlowStrokeDao
 
     abstract fun flowAiMessageDao(): FlowAiMessageDao
+
+    abstract fun flowAiSummaryDao(): FlowAiSummaryDao
 
     companion object {
         @Volatile
@@ -926,6 +930,22 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v40 — 對話自動壓縮的前情提要（每份 Flow 文件一列）。
+         * 只加表不改舊、冪等可重跑；欄名 snake_case 與其他 Flow 表一致。
+         */
+        private val MIGRATION_39_40 = object : Migration(39, 40) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `flow_ai_summaries` (" +
+                        "`doc_id` TEXT NOT NULL PRIMARY KEY, " +
+                        "`summary` TEXT NOT NULL, " +
+                        "`covered_upto_id` INTEGER NOT NULL, " +
+                        "`updated_at` INTEGER NOT NULL)"
+                )
+            }
+        }
+
         private val MIGRATION_34_35 = object : Migration(34, 35) {            override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
                     "CREATE TABLE IF NOT EXISTS `flow_documents` (" +
@@ -1010,7 +1030,8 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRATION_35_36,
                     MIGRATION_36_37,
                     MIGRATION_37_38,
-                    MIGRATION_38_39
+                    MIGRATION_38_39,
+                    MIGRATION_39_40
                 )
                 // Only allow destructive migration on downgrade (e.g. user reverts to an
                 // older APK). Unknown *upgrade* paths surface as a hard crash rather than

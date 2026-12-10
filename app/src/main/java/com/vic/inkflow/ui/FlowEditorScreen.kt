@@ -756,8 +756,18 @@ fun FlowEditorScreen(
                     }
                 },
                 onUndoApplied = { message -> undoAiEdit(message) },
+                readSummary = { repos.flowAiSummaries.get(docId)?.summary },
+                saveSummary = { summary, coveredUptoId, removedDbIds ->
+                    repos.flowAiSummaries.upsert(docId, summary, coveredUptoId)
+                    if (removedDbIds.isNotEmpty()) {
+                        repos.flowAiMessages.deleteByIds(removedDbIds)
+                    }
+                },
                 onClearHistory = {
-                    scope.launch { runCatching { repos.flowAiMessages.deleteForDoc(docId) } }
+                    scope.launch {
+                        runCatching { repos.flowAiMessages.deleteForDoc(docId) }
+                        runCatching { repos.flowAiSummaries.delete(docId) }
+                    }
                 },
                 aiProvider = aiProvider,
                 onCycleProvider = { cycleAiProvider() },
@@ -928,6 +938,7 @@ fun FlowEditorScreen(
                         repos.flowDocuments.remove(docId)
                         repos.flowStrokes.deleteForDoc(docId)
                         repos.flowAiMessages.deleteForDoc(docId)
+                        repos.flowAiSummaries.delete(docId)
                     }.onSuccess { exitToLibrary() }
                         .onFailure {
                             android.widget.Toast.makeText(

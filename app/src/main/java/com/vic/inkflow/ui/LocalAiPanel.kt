@@ -65,6 +65,8 @@ internal fun LocalAiPanel(
     onDeleteAssistantAfter: (Long) -> Unit,
     onDeleteMessages: (List<LocalChatMessage>) -> Unit,
     onUndoApplied: (LocalChatMessage) -> Unit,
+    readSummary: suspend () -> String?,
+    saveSummary: suspend (summary: String, coveredUptoId: Long, removedDbIds: List<Long>) -> Unit,
     onClear: () -> Unit,
     scope: kotlinx.coroutines.CoroutineScope,
     modifier: Modifier = Modifier
@@ -84,6 +86,13 @@ internal fun LocalAiPanel(
     var selection by remember { mutableStateOf("") }
     /** 長按訊息叫出的選單目標；null 代表不顯示。 */
     var menuMessage by remember { mutableStateOf<LocalChatMessage?>(null) }
+    /** 自動壓縮產生的前情提要（DB 保存，逐字稿頂端以合成訊息呈現）。 */
+    var summaryText by remember { mutableStateOf<String?>(null) }
+    var compactionJob by remember { mutableStateOf<Job?>(null) }
+
+    LaunchedEffect(Unit) {
+        summaryText = runCatching { readSummary() }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
 
     // 面板重開時，把上次被中斷的串流標記收乾淨，避免一直顯示「…」。
     LaunchedEffect(Unit) {
@@ -141,6 +150,55 @@ internal fun LocalAiPanel(
         onPersist(message)
     }
 
+    /**
+     * 對話自動壓縮：把超過門檻的舊訊息濃縮成「前情提要」。
+     *
+     * - 失敗就整個放棄（不刪任何東西），下一輪回覆完再試；
+     * - 使用者送出新訊息會取消進行中的壓縮（見 [send]）；
+     * - DB 寫入（upsert 摘要＋刪除舊訊息列）交給 [saveSummary]，面板不碰 Room。
+     */
+    fun maybeCompact() {
+        if (compactionJob?.isActive == true) return
+        val plan = compactionPlan(messages) ?: return
+        val removed = plan.toSummarize
+        val prev = summaryText
+        status = "整理對話中…"
+        compactionJob = scope.launch {
+            try {
+                var full = ""
+                LocalAiClient.chat(
+                    config,
+                    listOf(
+                        LocalAiMessage("system", LOCAL_AI_COMPACT_SYSTEM_PROMPT),
+                        LocalAiMessage("user", buildCompactPrompt(prev, removed))
+                    ),
+                    temperature = 0.2,
+                    // 實測 Basalt：結構化條列（標題＋LaTeX）400 tokens 會被截斷，600 有餘裕。
+                    maxTokens = 600
+                ).collect { event ->
+                    when (event) {
+                        is LocalAiEvent.Done -> full = event.full
+                        is LocalAiEvent.Failed -> throw IllegalStateException(event.message)
+                        is LocalAiEvent.Delta, is LocalAiEvent.Reasoning -> Unit
+                    }
+                }
+                val summary = full.trim()
+                if (summary.isBlank()) return@launch
+                val dbIds = removed.map { it.dbId }.filter { it > 0 }
+                saveSummary(summary, dbIds.maxOrNull() ?: 0L, dbIds)
+                summaryText = summary
+                val ids = removed.map { it.id }.toSet()
+                messages.removeAll { it.id in ids }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                // 安靜失敗：壓縮是背景整理，不值得跳錯誤打斷寫作。
+            } finally {
+                if (status == "整理對話中…") status = null
+            }
+        }
+    }
+
     /** 串流一輪助理回覆；[instruction] 是使用者這一輪說的話。 */
     fun runAssistant(instruction: String, asEdit: Boolean) {
         if (!config.ready) {
@@ -187,6 +245,10 @@ internal fun LocalAiPanel(
                         val context = buildList {
                             if (selected.isNotBlank()) {
                                 add("使用者選取的段落（優先處理）：\n$selected")
+                            }
+                            if (!summaryText.isNullOrBlank()) {
+                                // 摘要併進同一則 system（qwen3.5/Basalt 的模板只吃一則 system）。
+                                add("前情提要（較早對話的濃縮）：\n$summaryText")
                             }
                             if (includeFullDoc) {
                                 buildAutoDocContext(doc)?.let { add(it) }
@@ -280,6 +342,8 @@ internal fun LocalAiPanel(
                         }
                     }
                 }
+                // 對話回覆完成後評估要不要壓縮（編輯模式每次都帶全文，沒有歷史可壓）。
+                if (!asEdit) maybeCompact()
             } catch (t: CancellationException) {
                 if (assistantIndex < messages.size) {
                     messages[assistantIndex] = messages[assistantIndex].copy(streaming = false)
@@ -302,6 +366,8 @@ internal fun LocalAiPanel(
     fun send() {
         val text = input.trim()
         if (text.isEmpty() || sending) return
+        // 使用者的訊息優先：壓縮做到一半就取消，下一輪回覆完會重新評估。
+        compactionJob?.cancel()
         input = ""
         messages.add(LocalChatMessage(role = "user", content = text))
         persist(messages.last())
@@ -431,7 +497,9 @@ internal fun LocalAiPanel(
                 text = "新對話",
                 onClick = {
                     stop()
+                    compactionJob?.cancel()
                     messages.clear()
+                    summaryText = null
                     includeFullDoc = false
                     selection = ""
                     input = ""
@@ -458,6 +526,7 @@ internal fun LocalAiPanel(
 
         AiChatTranscript(
             messages = messages,
+            summary = summaryText,
             isDarkTheme = isDarkTheme,
             onAction = { id, action ->
                 when (action) {

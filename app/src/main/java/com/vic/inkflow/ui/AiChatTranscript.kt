@@ -120,7 +120,9 @@ internal fun AiChatTranscript(
     isDarkTheme: Boolean,
     onAction: (id: String, action: String) -> Unit,
     onCopy: (text: String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** 自動壓縮的前情提要；非空時以合成訊息呈現在逐字稿頂端（不落庫、不可刪）。 */
+    summary: String? = null
 ) {
     val actionState = rememberUpdatedState(onAction)
     val copyState = rememberUpdatedState(onCopy)
@@ -186,11 +188,33 @@ internal fun AiChatTranscript(
         }
     )
 
-    val last = messages.lastOrNull()
+    // 摘要以固定 id 的合成訊息排在頂端；id 穩定才不會在每次重送時被 WebView 當新訊息。
+    val transcriptMessages = if (summary.isNullOrBlank()) {
+        messages
+    } else {
+        buildList {
+            add(
+                LocalChatMessage(
+                    role = "assistant",
+                    content = summary,
+                    id = SUMMARY_PSEUDO_ID,
+                    kind = "summary"
+                )
+            )
+            addAll(messages)
+        }
+    }
+    val last = transcriptMessages.lastOrNull()
     // applied 變化可能發生在非最後一則（例如撤回較早的提案），所以整批重送的 key
     // 要包含所有訊息的 applied，否則畫面會停在舊的「已套用」狀態。
-    LaunchedEffect(messages.size, last?.dbId, messages.map { it.applied }) {
-        controller.setAll(messages.toChatJson())
+    // summary 也要在 key 裡：壓縮完成後摘要內容變了，頂端的卡片要跟著更新。
+    LaunchedEffect(
+        transcriptMessages.size,
+        last?.dbId,
+        transcriptMessages.map { it.applied },
+        summary?.length
+    ) {
+        controller.setAll(transcriptMessages.toChatJson())
     }
     LaunchedEffect(
         last?.id,
@@ -209,3 +233,6 @@ internal fun AiChatTranscript(
 }
 
 private const val TAG = "AiChat"
+
+/** 逐字稿頂端「前情提要」合成訊息的 id（不落庫，固定值讓 WebView 對得起來）。 */
+private const val SUMMARY_PSEUDO_ID = -7L

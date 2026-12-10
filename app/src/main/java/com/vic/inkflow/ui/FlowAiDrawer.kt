@@ -73,6 +73,8 @@ internal fun FlowAiDrawer(
     onDeleteAssistantAfter: (Long) -> Unit,
     onDeleteMessages: (List<LocalChatMessage>) -> Unit,
     onUndoApplied: (LocalChatMessage) -> Unit,
+    readSummary: suspend () -> String?,
+    saveSummary: suspend (summary: String, coveredUptoId: Long, removedDbIds: List<Long>) -> Unit,
     onClearHistory: () -> Unit,
     aiProvider: AiProvider,
     onCycleProvider: () -> Unit,
@@ -248,6 +250,8 @@ internal fun FlowAiDrawer(
                             onDeleteAssistantAfter = onDeleteAssistantAfter,
                             onDeleteMessages = onDeleteMessages,
                             onUndoApplied = onUndoApplied,
+                            readSummary = readSummary,
+                            saveSummary = saveSummary,
                             onClear = onClearHistory,
                             scope = aiScope,
                             modifier = Modifier.weight(1f)

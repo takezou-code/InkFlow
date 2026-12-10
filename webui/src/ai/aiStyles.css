@@ -75,6 +75,17 @@ body {
   font-size: 13px;
 }
 
+/* 前情提要：摺疊的整理筆記，比一般氣泡更淡，讓它看起來像系統附註而非對話。 */
+.ai-msg.summary {
+  max-width: 100%;
+  opacity: 0.85;
+}
+
+.ai-msg.summary .ai-bubble {
+  background: transparent;
+  border: 1px dashed rgba(127, 127, 127, 0.35);
+}
+
 .ai-plain {
   white-space: pre-wrap;
 }

@@ -134,6 +134,79 @@ const val LOCAL_AI_EDIT_SYSTEM_PROMPT = """你是文件編輯器。用繁體中�
 >>>>>>> REPLACE
 要新增內容時，SEARCH 放相鄰原文，REPLACE 保留原文再接新內容。可輸出多個區塊。"""
 
+/** 壓縮器的系統提示：只輸出濃縮後的重點，不重演對話。 */
+const val LOCAL_AI_COMPACT_SYSTEM_PROMPT = """你是對話整理器。把給你的舊對話濃縮成重點條列（繁體中文，500 字以內）。
+必須保留：使用者的偏好與決定、已經改過文件的內容、未完成的事項、關鍵名詞與結論。
+不要客套話，不要逐字重演對話，不要虛構沒有的內容。"""
+
+/** 觸發壓縮的門檻：可整理訊息 ≥ 12 則，或總字數 ≥ 8000。 */
+internal const val COMPACT_MIN_MESSAGES = 12
+internal const val COMPACT_MIN_CHARS = 8_000
+/** 壓縮後保留的最近訊息則數（送模型的歷史另受 CHAT_HISTORY_KEEP 上限保護）。 */
+internal const val COMPACT_KEEP_RECENT = 8
+/** 壓縮素材的單則上限與總量上限（控制摘要請求的 token，不是逐字稿的）。 */
+internal const val COMPACT_MSG_CAP = 1_500
+internal const val COMPACT_INPUT_CAP = 12_000
+
+/** 壓縮計畫：`toSummarize` 是要被吃掉的舊訊息（`messages` 的子集，用 id 對齊移除）。 */
+internal data class CompactionPlan(val toSummarize: List<LocalChatMessage>)
+
+/**
+ * 計算要不要壓縮、壓縮哪些。
+ *
+ * 只考慮「可整理」的訊息：chat/edit、已完成、沒有 error——失敗的半成品不值得進摘要，
+ * 但它們會留在逐字稿裡（DB 的 trimTo(200) 負責最終上限）。
+ * 切點必須落在 user 訊息上：把「問題」跟它的回答拆開，摘要會失去因果。
+ */
+internal fun compactionPlan(
+    items: List<LocalChatMessage>,
+    keep: Int = COMPACT_KEEP_RECENT,
+    minMessages: Int = COMPACT_MIN_MESSAGES,
+    minChars: Int = COMPACT_MIN_CHARS
+): CompactionPlan? {
+    val usable = items.filter {
+        it.error == null && it.content.isNotBlank() && (it.kind == "chat" || it.kind == "edit")
+    }
+    // 門檻是「或」：訊息太多（則數）或太長（字數）任一達標就整理。
+    if (usable.size < minMessages && usable.sumOf { it.content.length } < minChars) return null
+    var cut = usable.size - keep
+    if (cut <= 0) return null
+    while (cut > 0 && usable[cut].role != "user") cut--
+    if (cut <= 0) return null
+    return CompactionPlan(usable.take(cut))
+}
+
+/** 壓縮請求的輸入：舊摘要（若有）＋ 被移除的訊息（最新的放最後、最舊的先截斷）。 */
+internal fun buildCompactPrompt(
+    prevSummary: String?,
+    removed: List<LocalChatMessage>
+): String = buildString {
+    if (!prevSummary.isNullOrBlank()) {
+        appendLine("【前一次的摘要（先併入，再讀新訊息）】")
+        appendLine(prevSummary)
+        appendLine()
+    }
+    appendLine("【將被整理的舊對話】")
+    // 總量上限：超出時從最舊的開始丟——越新的訊息對「接下來要聊什麼」越重要。
+    val lines = removed.map { m ->
+        val who = if (m.role == "user") "user" else "assistant"
+        val body = if (m.content.length > COMPACT_MSG_CAP) {
+            m.content.take(COMPACT_MSG_CAP) + "…（截斷）"
+        } else {
+            m.content
+        }
+        "$who: $body"
+    }
+    var used = 0
+    val kept = ArrayDeque<String>()
+    for (line in lines.reversed()) {
+        if (used + line.length > COMPACT_INPUT_CAP && kept.isNotEmpty()) break
+        kept.addFirst(line)
+        used += line.length
+    }
+    kept.forEach { appendLine(it) }
+}
+
 /** 一位使用者的本地模型設定。 */
 data class LocalAiConfig(
     val baseUrl: String,
