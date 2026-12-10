@@ -255,7 +255,11 @@ internal fun FolderGroupedDocumentsView(
     flowRepository: RoomFlowDocumentRepository? = null,
     flowDocsByFolder: Map<String, List<FlowDocumentEntity>> = emptyMap(),
     uncategorizedFlowDocs: List<FlowDocumentEntity> = emptyList(),
-    onOpenFlow: (String) -> Unit = {}
+    onOpenFlow: (String) -> Unit = {},
+    projectIngester: ProjectIngester? = null,
+    projectSources: com.vic.inkflow.data.repository.RoomProjectSourceRepository? = null,
+    projectOverviews: com.vic.inkflow.data.repository.RoomProjectOverviewRepository? = null,
+    projectOverviewGenerator: ProjectOverviewGenerator? = null
 ) {
 val collapsedSections = remember { mutableStateMapOf<String, Boolean>() }
     fun isCollapsed(sectionId: String): Boolean = collapsedSections[sectionId] == true
@@ -689,6 +693,21 @@ val collapsedSections = remember { mutableStateMapOf<String, Boolean>() }
                                 }
                             }
                         }
+                    }
+                    if (projectIngester != null && projectSources != null &&
+                        projectOverviews != null && projectOverviewGenerator != null
+                    ) {
+                        ProjectSourcesSection(
+                            folderId = folder.id,
+                            folderName = folder.name,
+                            ingester = projectIngester,
+                            repository = projectSources,
+                            overviewRepository = projectOverviews,
+                            overviewGenerator = projectOverviewGenerator,
+                            flowRepository = flowRepository,
+                            isDarkTheme = isDarkTheme,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
                     }
                 }
             }

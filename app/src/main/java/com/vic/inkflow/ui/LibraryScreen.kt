@@ -263,6 +263,12 @@ fun DocumentLibraryScreen(
     // Flow 文件：Room 直連（data flow 獨立於 PDF documents，D4）
     val flowRepos = remember(db) { InkFlowRepositories(db) }
     val flowRepo = flowRepos.flowDocuments
+    // Project 講義匯入：開 App 時把上次中斷的 pending 來源續跑完。
+    val projectIngester = remember(context, flowRepos) { ProjectIngester(context, flowRepos) }
+    val projectOverviewGenerator = remember(context, flowRepos) {
+        ProjectOverviewGenerator(flowRepos, context.getSharedPreferences("inkflow_settings", 0))
+    }
+    LaunchedEffect(projectIngester) { runCatching { projectIngester.resumePending() } }
     // 搜尋結果計數也要算 Flow（Flow 專區在 Home 頁籤與 PDF 並列顯示）。
     val flowDocs by flowRepo.observeAlive().collectAsState(initial = emptyList())
     val trashedFlowDocs by flowRepo.observeTrashed().collectAsState(initial = emptyList())
@@ -925,7 +931,11 @@ fun DocumentLibraryScreen(
                             flowRepository = flowRepo,
                             flowDocsByFolder = flowDocsByFolder,
                             uncategorizedFlowDocs = uncategorizedFlowDocs,
-                            onOpenFlow = { id -> navController.navigate("flow/$id") }
+                            onOpenFlow = { id -> navController.navigate("flow/$id") },
+                            projectIngester = projectIngester,
+                            projectSources = flowRepos.projectSources,
+                            projectOverviews = flowRepos.projectOverviews,
+                            projectOverviewGenerator = projectOverviewGenerator
                         )
                     }
                 } else if (filteredDocs.isEmpty() &&

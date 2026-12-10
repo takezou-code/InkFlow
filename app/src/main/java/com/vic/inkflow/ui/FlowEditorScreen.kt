@@ -69,6 +69,7 @@ import com.vic.inkflow.data.AppDatabase
 import com.vic.inkflow.data.repository.InkFlowRepositories
 import com.vic.inkflow.ui.theme.ShapeLg
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -99,6 +100,68 @@ fun FlowEditorScreen(
 ) {
     val context = LocalContext.current
     val repos = remember(db) { InkFlowRepositories(db) }
+    // 本文件所屬資料夾（= AI Project）；null = 未分類，不注入專案上下文。
+    var docFolderId by remember(docId) { mutableStateOf<String?>(null) }
+    var docFolderName by remember(docId) { mutableStateOf<String?>(null) }
+    LaunchedEffect(docId) {
+        val folderId = repos.flowDocuments.getById(docId)?.folderId
+        docFolderId = folderId
+        docFolderName = folderId?.let { fid ->
+            repos.folders.getAllFolders().first().firstOrNull { it.id == fid }?.name
+        }
+    }
+
+    /**
+     * M3：把 project 概覽＋來源清單＋本次搜尋片段組裝成注入文字。
+     * query 空白 = 只回概覽/清單（給 chip 顯示用，不搜 chunk）。
+     */
+    suspend fun buildProjectBlock(query: String): ProjectBlock {
+        val fid = docFolderId ?: repos.flowDocuments.getById(docId)?.folderId ?: return ProjectBlock()
+        val ids = (repos.folders.getFolderAndDescendantIds(fid) + fid).distinct()
+        val sources = repos.projectSources.listForFolders(ids)
+            .filter { it.status == com.vic.inkflow.data.ProjectSourceEntity.STATUS_READY }
+        if (sources.isEmpty()) return ProjectBlock()
+        val titleBySource = sources.associate { it.id to it.title }
+        val parts = ArrayList<String>()
+        parts += "【專案資料：${docFolderName ?: "資料夾"}】引用講義內容時請標 [來源名 p.頁]；" +
+            "查不到就明確說資料夾裡沒有，不要編造。"
+        repos.projectOverviews.get(fid)?.overviewMd?.takeIf { it.isNotBlank() }?.let {
+            parts += "【概覽】\n${it.take(4_000)}"
+        }
+        val inventory = StringBuilder()
+        for (s in sources) {
+            val line = "- 《${s.title}》${s.pageCount} 頁" +
+                (s.summaryMd?.takeIf { it.isNotBlank() }?.let { "：${it.take(400)}" } ?: "")
+            if (inventory.length + line.length > 3_000 && inventory.isNotEmpty()) break
+            if (inventory.isNotEmpty()) inventory.append('\n')
+            inventory.append(line)
+        }
+        if (inventory.isNotEmpty()) parts += "【來源清單】\n$inventory"
+        val citations = ArrayList<String>()
+        if (query.isNotBlank()) {
+            val chunks = repos.projectSources.chunksForFolders(ids)
+            if (chunks.isNotEmpty()) {
+                val hits = ProjectSearch.search(
+                    query,
+                    chunks.map { (it.heading ?: "") + " " + it.text },
+                    topK = 8
+                )
+                val section = StringBuilder()
+                for (hit in hits) {
+                    val c = chunks[hit.chunkIndex]
+                    val cite = "${titleBySource[c.sourceId] ?: "講義"} p.${c.pageStart}" +
+                        if (c.pageEnd > c.pageStart) "-${c.pageEnd}" else ""
+                    val line = "[$cite] ${c.text}"
+                    if (section.length + line.length > 12_000 && section.isNotEmpty()) break
+                    if (section.isNotEmpty()) section.append("\n\n")
+                    section.append(line)
+                    citations += cite
+                }
+                if (section.isNotEmpty()) parts += "【相關片段】\n$section"
+            }
+        }
+        return ProjectBlock(parts.joinToString("\n\n"), citations.distinct(), sources.size)
+    }
     // AI 寫入：先預覽再寫入；真正的存檔結果由 webui 的 `appendResult` 通知（見 FlowBridge）。
     var pendingAppend by remember { mutableStateOf<String?>(null) }
     // 預覽文字單獨留著：關閉對話框的淡出期間 pendingAppend 已變 null，內容才不會先閃空。
@@ -764,6 +827,9 @@ fun FlowEditorScreen(
                         repos.flowAiMessages.deleteByIds(removedDbIds)
                     }
                 },
+                projectFolderId = docFolderId,
+                projectFolderName = docFolderName,
+                readProjectBlock = { q -> buildProjectBlock(q) },
                 onClearHistory = {
                     scope.launch {
                         runCatching { repos.flowAiMessages.deleteForDoc(docId) }

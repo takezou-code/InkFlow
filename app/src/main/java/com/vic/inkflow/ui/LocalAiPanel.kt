@@ -67,6 +67,9 @@ internal fun LocalAiPanel(
     onUndoApplied: (LocalChatMessage) -> Unit,
     readSummary: suspend () -> String?,
     saveSummary: suspend (summary: String, coveredUptoId: Long, removedDbIds: List<Long>) -> Unit,
+    projectFolderId: String? = null,
+    projectFolderName: String? = null,
+    readProjectBlock: suspend (query: String) -> ProjectBlock = { ProjectBlock() },
     onClear: () -> Unit,
     scope: kotlinx.coroutines.CoroutineScope,
     modifier: Modifier = Modifier
@@ -89,9 +92,20 @@ internal fun LocalAiPanel(
     /** 自動壓縮產生的前情提要（DB 保存，逐字稿頂端以合成訊息呈現）。 */
     var summaryText by remember { mutableStateOf<String?>(null) }
     var compactionJob by remember { mutableStateOf<Job?>(null) }
+    /** Project 上下文開關；關掉就完全不注入（chip 會顯示）。 */
+    var includeProject by remember { mutableStateOf(true) }
+    var chipProjectBlock by remember { mutableStateOf<ProjectBlock?>(null) }
 
     LaunchedEffect(Unit) {
         summaryText = runCatching { readSummary() }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
+
+    LaunchedEffect(projectFolderId) {
+        chipProjectBlock = if (projectFolderId != null) {
+            runCatching { readProjectBlock("") }.getOrNull()
+        } else {
+            null
+        }
     }
 
     // 面板重開時，把上次被中斷的串流標記收乾淨，避免一直顯示「…」。
@@ -232,6 +246,12 @@ internal fun LocalAiPanel(
             try {
                 val doc = runCatching { readDoc() }.getOrDefault("")
                 val selected = if (asEdit) "" else runCatching { readSelection() }.getOrDefault("")
+                // Project 上下文（概覽＋搜尋片段）：只在對話模式注入；編輯模式維持全文流程。
+                val projectBlock = if (!asEdit && includeProject && projectFolderId != null) {
+                    runCatching { readProjectBlock(instruction) }.getOrNull()
+                } else {
+                    null
+                }
                 val history = if (asEdit) {
                     listOf(
                         LocalAiMessage("system", LOCAL_AI_EDIT_SYSTEM_PROMPT),
@@ -249,6 +269,9 @@ internal fun LocalAiPanel(
                             if (!summaryText.isNullOrBlank()) {
                                 // 摘要併進同一則 system（qwen3.5/Basalt 的模板只吃一則 system）。
                                 add("前情提要（較早對話的濃縮）：\n$summaryText")
+                            }
+                            if (!projectBlock?.text.isNullOrBlank()) {
+                                add(projectBlock!!.text)
                             }
                             if (includeFullDoc) {
                                 buildAutoDocContext(doc)?.let { add(it) }
@@ -320,8 +343,18 @@ internal fun LocalAiPanel(
                                     status = "AI 沒有回傳可套用的編輯"
                                 }
                                 else -> {
+                                    // 引用來源只列「真的搜尋到」的塊（模型自己編的引用不算數）。
+                                    val citations = projectBlock?.citations.orEmpty()
+                                    val chatContent = if (citations.isNotEmpty() &&
+                                        !event.full.contains("參考來源：")
+                                    ) {
+                                        event.full.trimEnd() + "\n\n---\n參考來源：\n" +
+                                            citations.joinToString("\n") { "- $it" }
+                                    } else {
+                                        event.full
+                                    }
                                     val done = messages[assistantIndex].copy(
-                                        content = event.full,
+                                        content = chatContent,
                                         reasoning = reasoning.toString(),
                                         streaming = false,
                                         error = null,
@@ -609,6 +642,19 @@ internal fun LocalAiPanel(
                     text = "引用選取 ${selection.length} 字 ×",
                     onClick = { selection = "" },
                     color = MaterialTheme.colorScheme.primary
+                )
+            }
+            if (projectFolderId != null && (chipProjectBlock?.sourceCount ?: 0) > 0) {
+                Spacer(Modifier.width(4.dp))
+                GlassTextButton(
+                    text = if (includeProject) {
+                        "專案：${projectFolderName ?: "資料夾"}（${chipProjectBlock!!.sourceCount} 份）"
+                    } else {
+                        "專案已關"
+                    },
+                    onClick = { includeProject = !includeProject },
+                    color = if (includeProject) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             Spacer(Modifier.weight(1f))

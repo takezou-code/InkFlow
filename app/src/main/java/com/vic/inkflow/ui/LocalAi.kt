@@ -261,6 +261,16 @@ data class LocalChatMessage(
 
 data class LocalAiMessage(val role: String, val content: String)
 
+/**
+ * Project（資料夾）上下文注入結果：overview + 來源清單 + 本次搜尋到的 chunks。
+ * text 併入同一則 system；citations 是實際命中的「來源 p.頁」清單，附在回答尾巴。
+ */
+data class ProjectBlock(
+    val text: String = "",
+    val citations: List<String> = emptyList(),
+    val sourceCount: Int = 0
+)
+
 sealed interface LocalAiEvent {
     /** 模型「思考」片段；只拿來顯示進度，不會寫進文件。 */
     data class Reasoning(val text: String) : LocalAiEvent

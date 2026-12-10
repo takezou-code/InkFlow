@@ -43,6 +43,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 // v37: 修正 v35/v36 的 Flow 索引，讓 Room 的 schema identity check 過關（見 MIGRATION_36_37）。
 // v38: flow_documents 加 folder_id / is_favorite（Flow 文件進書庫資料夾／收藏／垃圾桶）。
 // v39: 新增 flow_ai_messages 表（每份 Flow 文件自己的 AI 對話與編輯提案）。
+// v40: 新增 flow_ai_summaries 表（對話自動壓縮的前情提要）。
+// v41: 新增 project_sources / project_chunks（資料夾 = AI Project 的上傳講義與切塊）。
+// v42: 新增 project_overviews（資料夾層級的概覽）。
 // v40: 新增 flow_ai_summaries 表（對話自動壓縮的前情提要，每份文件一列）。
 //
 // ⚠️ v28～v32 這幾條 migration **不可以拿掉**。beta 曾在 2026-10-16 reset 回 1.6.1
@@ -58,8 +61,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
                 DocumentPreferenceEntity::class, BookmarkEntity::class,
                 MathSourceEntity::class, FlowDocumentEntity::class,
                 FlowStrokeEntity::class, FlowAiMessageEntity::class,
-                FlowAiSummaryEntity::class],
-    version = 40
+                FlowAiSummaryEntity::class, ProjectSourceEntity::class,
+                ProjectChunkEntity::class, ProjectOverviewEntity::class],
+    version = 42
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun strokeDao(): StrokeDao
@@ -76,6 +80,12 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun flowAiMessageDao(): FlowAiMessageDao
 
     abstract fun flowAiSummaryDao(): FlowAiSummaryDao
+
+    abstract fun projectSourceDao(): ProjectSourceDao
+
+    abstract fun projectChunkDao(): ProjectChunkDao
+
+    abstract fun projectOverviewDao(): ProjectOverviewDao
 
     companion object {
         @Volatile
@@ -946,6 +956,74 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v41 — Project（資料夾）上傳講義：來源列＋切塊原文。
+         * 只加表、冪等；搜尋走 Kotlin bigram 評分，不建 FTS 虛擬表
+         * （FTS5 中文分詞不可靠，見 plan-agentic-projects M1 風險）。
+         */
+        private val MIGRATION_40_41 = object : Migration(40, 41) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `project_sources` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`folder_id` TEXT NOT NULL, " +
+                        "`title` TEXT NOT NULL, " +
+                        "`kind` TEXT NOT NULL, " +
+                        "`ext` TEXT NOT NULL, " +
+                        "`size_bytes` INTEGER NOT NULL, " +
+                        "`internal_path` TEXT NOT NULL, " +
+                        "`page_count` INTEGER NOT NULL, " +
+                        "`char_count` INTEGER NOT NULL, " +
+                        "`needs_ocr_pages` INTEGER NOT NULL, " +
+                        "`status` TEXT NOT NULL, " +
+                        "`error` TEXT, " +
+                        "`summary_md` TEXT, " +
+                        "`content_hash` TEXT NOT NULL, " +
+                        "`created_at` INTEGER NOT NULL, " +
+                        "`updated_at` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_project_sources_folder_id` " +
+                        "ON `project_sources` (`folder_id`)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `project_chunks` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`source_id` INTEGER NOT NULL, " +
+                        "`folder_id` TEXT NOT NULL, " +
+                        "`chunk_index` INTEGER NOT NULL, " +
+                        "`page_start` INTEGER NOT NULL, " +
+                        "`page_end` INTEGER NOT NULL, " +
+                        "`heading` TEXT, " +
+                        "`text` TEXT NOT NULL, " +
+                        "`char_count` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_project_chunks_source_id` " +
+                        "ON `project_chunks` (`source_id`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_project_chunks_folder_id` " +
+                        "ON `project_chunks` (`folder_id`)"
+                )
+            }
+        }
+
+        /** v42 — Project 概覽表（每資料夾一列）。 */
+        private val MIGRATION_41_42 = object : Migration(41, 42) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `project_overviews` (" +
+                        "`folder_id` TEXT NOT NULL PRIMARY KEY, " +
+                        "`overview_md` TEXT NOT NULL, " +
+                        "`source_count` INTEGER NOT NULL, " +
+                        "`total_chars` INTEGER NOT NULL, " +
+                        "`source_hash` TEXT NOT NULL, " +
+                        "`generated_at` INTEGER NOT NULL)"
+                )
+            }
+        }
+
         private val MIGRATION_34_35 = object : Migration(34, 35) {            override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
                     "CREATE TABLE IF NOT EXISTS `flow_documents` (" +
@@ -1031,7 +1109,9 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRATION_36_37,
                     MIGRATION_37_38,
                     MIGRATION_38_39,
-                    MIGRATION_39_40
+                    MIGRATION_39_40,
+                    MIGRATION_40_41,
+                    MIGRATION_41_42
                 )
                 // Only allow destructive migration on downgrade (e.g. user reverts to an
                 // older APK). Unknown *upgrade* paths surface as a hard crash rather than

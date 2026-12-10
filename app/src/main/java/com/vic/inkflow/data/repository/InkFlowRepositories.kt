@@ -32,6 +32,8 @@ class InkFlowRepositories(private val db: AppDatabase) {
     val flowStrokes = RoomFlowStrokeRepository(db, db.flowStrokeDao())
     val flowAiMessages = RoomFlowAiMessageRepository(db.flowAiMessageDao())
     val flowAiSummaries = RoomFlowAiSummaryRepository(db.flowAiSummaryDao())
+    val projectSources = RoomProjectSourceRepository(db, db.projectSourceDao(), db.projectChunkDao())
+    val projectOverviews = RoomProjectOverviewRepository(db.projectOverviewDao())
     val documentPreferences = RoomDocumentPreferenceRepository(db, db.documentPreferenceDao())
 
     /** 頁操作的跨表收斂：insert/delete/move 一個動作套 5 張表，不用在呼叫端重複寫。 */
