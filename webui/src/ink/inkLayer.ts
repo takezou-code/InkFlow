@@ -58,9 +58,21 @@ function palette(): string[] {
 const INK_CFG = new URLSearchParams(location.search);
 const FAST_ERASER = INK_CFG.get('fastEraser') === 'true';
 const PRESSURE_TAPER = Math.max(0, Math.min(100, Number(INK_CFG.get('pressureTaper')) || 0)) / 100;
-// 刻意「不」吃 ?fingerOffsetX/Y（觸控校正）：那組值是替原生 PDF 編輯器的座標系調的，
-// WebView 的 raw touch 座標本來就在指尖下（實機三輪驗證：套了反而整筆偏移）。
-// 哪天 WebView 真需要校正，請在設定頁另開一組獨立值，不要共用原生的。
+/**
+ * 觸控校正 offset（?fingerOffsetX/Y，殼層已把 dp 換成 CSS px）。
+ *
+ * 套用規則與原生 `InkCanvas.calPos` 完全同一套：**只對 touch 指標**、
+ * `raw + offset`、落筆與移動都套（兩處不一致就是「每筆開頭多一小段」）。
+ * 副廠電容筆走 Touch 通道，一樣吃到校正；pen/mouse 不套。
+ */
+const FINGER_DX = Number(INK_CFG.get('fingerOffsetX')) || 0;
+const FINGER_DY = Number(INK_CFG.get('fingerOffsetY')) || 0;
+/**
+ * 手掌（palm）判定門檻：PointerEvent 的 width/height（CSS px）。
+ * 電容筆筆尖接觸 ≈15-25、手指 ≈45-60、手掌 ≈110+；門檻放 88 才不會誤殺手指。
+ * 可用 ?palmThreshold= 覆寫。手掌一律忽略：不畫、不進兩指捲動、不丟掉進行中的筆。
+ */
+const PALM_MIN = Number(INK_CFG.get('palmThreshold')) || 88;
 const AUTO_SWITCH_BACK = INK_CFG.get('autoSwitchBack') === 'true';
 /** `?input=stylus`：只認觸控筆；手指用來捲動（手掌不會落墨）。Android「僅觸控筆」設定走這條。 */
 const STYLUS_ONLY = INK_CFG.get('input') === 'stylus';
@@ -281,10 +293,19 @@ export function createInkLayer(
     resize();
   }
 
-  /** 指標 → canvas 內容座標（raw，不做任何校正；見檔頭 fingerOffset 註解）。 */
+  /** 指標 → canvas 內容座標。touch 套校正（raw + off，與原生 calPos 同一符號）。 */
   function pointOf(e: PointerEvent): { x: number; y: number } {
     const rect = canvas.getBoundingClientRect();
-    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    const touch = e.pointerType === 'touch';
+    return {
+      x: e.clientX - rect.left + (touch ? FINGER_DX : 0),
+      y: e.clientY - rect.top + (touch ? FINGER_DY : 0),
+    };
+  }
+
+  /** 手掌判定：接觸面任一邊超過門檻（副廠筆尖與手指都遠小於此）。 */
+  function isPalm(e: PointerEvent): boolean {
+    return Math.max(e.width || 0, e.height || 0) >= PALM_MIN;
   }
 
   function pressureWeight(e: PointerEvent): number {
@@ -329,6 +350,13 @@ export function createInkLayer(
     // 自由輸入模式：第二指落下＝使用者想捲動，不落墨。
     // 僅觸控筆模式（STYLUS_ONLY）不接管，手指交給瀏覽器原生 pan-y。
     if (e.pointerType === 'touch' && !STYLUS_ONLY) {
+      if (isPalm(e)) {
+        // 手掌：不畫、不進捲動追蹤、不丟掉進行中的筆。
+        // 副廠電容筆走 Touch 通道，跟手掌同為 touch——沒有這道閘，
+        // 手掌一靠上就被當成第二指 → 觸發捲動 → 筆被丟掉＝「有時畫不出來」。
+        e.preventDefault();
+        return;
+      }
       // 筆正在畫：手掌／手指一律不接，也不讓瀏覽器把畫面捲走。
       if (active !== null && activePointerType === 'pen') {
         e.preventDefault();
@@ -423,10 +451,13 @@ export function createInkLayer(
     const coalesced = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [];
     const events = coalesced.length > 0 ? coalesced : [e];
     const rect = canvas.getBoundingClientRect();
+    // 校正 offset 與落筆（pointOf）同一套：只對 touch、raw + off（見檔頭規則）。
+    const fdx = e.pointerType === 'touch' ? FINGER_DX : 0;
+    const fdy = e.pointerType === 'touch' ? FINGER_DY : 0;
     for (const ev of events) {
       const last = active.points[active.points.length - 1];
-      const rawX = ev.clientX - rect.left - activeBox.left;
-      const rawY = ev.clientY - rect.top - activeBox.top;
+      const rawX = ev.clientX - rect.left + fdx - activeBox.left;
+      const rawY = ev.clientY - rect.top + fdy - activeBox.top;
       const capped = capFrameDelta(rawX - last.dx, rawY - last.dy);
       const now = performance.now();
       const dt = Math.max(1, now - lastMoveAt);

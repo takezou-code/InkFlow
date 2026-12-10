@@ -352,6 +352,14 @@ body[data-mode="write"] .preview-content {
   pointer-events: none;
 }
 
+/* 手寫時 LaTeX 區塊／程式碼塊的不透明底會把底下的筆跡整塊蓋掉——
+   手寫模式一律透明，讓字與筆同層（列印樣式早已這樣做）。 */
+body[data-mode="write"] .katex-block,
+body[data-mode="write"] .preview-content pre,
+body[data-mode="write"] .preview-content code {
+  background: transparent;
+}
+
 .ink-toolbar {
   position: fixed;
   top: 10px;
