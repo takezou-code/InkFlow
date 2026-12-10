@@ -58,8 +58,9 @@ function palette(): string[] {
 const INK_CFG = new URLSearchParams(location.search);
 const FAST_ERASER = INK_CFG.get('fastEraser') === 'true';
 const PRESSURE_TAPER = Math.max(0, Math.min(100, Number(INK_CFG.get('pressureTaper')) || 0)) / 100;
-const FINGER_DX = Number(INK_CFG.get('fingerOffsetX')) || 0;
-const FINGER_DY = Number(INK_CFG.get('fingerOffsetY')) || 0;
+// 刻意「不」吃 ?fingerOffsetX/Y（觸控校正）：那組值是替原生 PDF 編輯器的座標系調的，
+// WebView 的 raw touch 座標本來就在指尖下（實機三輪驗證：套了反而整筆偏移）。
+// 哪天 WebView 真需要校正，請在設定頁另開一組獨立值，不要共用原生的。
 const AUTO_SWITCH_BACK = INK_CFG.get('autoSwitchBack') === 'true';
 /** `?input=stylus`：只認觸控筆；手指用來捲動（手掌不會落墨）。Android「僅觸控筆」設定走這條。 */
 const STYLUS_ONLY = INK_CFG.get('input') === 'stylus';
@@ -280,21 +281,10 @@ export function createInkLayer(
     resize();
   }
 
-  /**
-   * 指標 → canvas 內容座標。
-   *
-   * 觸控校正 offset 的符號要跟原生同一套：**校正值直接加在 raw 上**
-   * （設定頁校正墊：靛圈 = 紅十字 + off，`GlobalSettingsScreen` offPx）。
-   * 這裡曾寫成 `raw − FINGER_DX`（等於加反向量），手指落筆整筆偏錯邊。
-   * pen 不校正（offset 只給走 Touch 通道的副廠電容筆／手指）。
-   */
+  /** 指標 → canvas 內容座標（raw，不做任何校正；見檔頭 fingerOffset 註解）。 */
   function pointOf(e: PointerEvent): { x: number; y: number } {
     const rect = canvas.getBoundingClientRect();
-    const touch = e.pointerType === 'touch';
-    return {
-      x: e.clientX - rect.left + (touch ? FINGER_DX : 0),
-      y: e.clientY - rect.top + (touch ? FINGER_DY : 0),
-    };
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
   }
 
   function pressureWeight(e: PointerEvent): number {
@@ -433,14 +423,10 @@ export function createInkLayer(
     const coalesced = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [];
     const events = coalesced.length > 0 ? coalesced : [e];
     const rect = canvas.getBoundingClientRect();
-    // 觸控校正 offset 要與落筆第一點（pointOf）同一套（加號、同一方向），
-    // 否則每一筆的開頭會多一小段「校正位移」的線（實機 dx≈-14px 很明顯）。
-    const fdx = e.pointerType === 'touch' ? FINGER_DX : 0;
-    const fdy = e.pointerType === 'touch' ? FINGER_DY : 0;
     for (const ev of events) {
       const last = active.points[active.points.length - 1];
-      const rawX = ev.clientX - rect.left + fdx - activeBox.left;
-      const rawY = ev.clientY - rect.top + fdy - activeBox.top;
+      const rawX = ev.clientX - rect.left - activeBox.left;
+      const rawY = ev.clientY - rect.top - activeBox.top;
       const capped = capFrameDelta(rawX - last.dx, rawY - last.dy);
       const now = performance.now();
       const dt = Math.max(1, now - lastMoveAt);

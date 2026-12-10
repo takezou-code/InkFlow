@@ -140,10 +140,11 @@ internal fun FlowAiDrawer(
                         .fillMaxHeight()
                         .fauxGlassPanel(isDarkTheme, RoundedCornerShape(26.dp))
                         // 抽屜壓在「正亮的文件」上：玻璃 tint 太透，逐字稿字會被後面的字干擾。
-                        // 這裡只補這個抽屜的不透明度（中性色，不動共用件的 tint 數值）。
+                        // 這裡只補這個抽屜的不透明度（中性色，不動共用件的 tint 數值）；
+                        // 使用者指定「不透明」→ 拉到近實心，要透一點再降這兩個數。
                         .background(
-                            if (isDarkTheme) Color.Black.copy(alpha = 0.38f)
-                            else Color.White.copy(alpha = 0.55f),
+                            if (isDarkTheme) Color.Black.copy(alpha = 0.85f)
+                            else Color.White.copy(alpha = 0.92f),
                             RoundedCornerShape(26.dp)
                         )
                         .padding(6.dp)
