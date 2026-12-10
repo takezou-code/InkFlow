@@ -41,6 +41,7 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
@@ -138,6 +139,13 @@ internal fun FlowAiDrawer(
                         .weight(1f)
                         .fillMaxHeight()
                         .fauxGlassPanel(isDarkTheme, RoundedCornerShape(26.dp))
+                        // 抽屜壓在「正亮的文件」上：玻璃 tint 太透，逐字稿字會被後面的字干擾。
+                        // 這裡只補這個抽屜的不透明度（中性色，不動共用件的 tint 數值）。
+                        .background(
+                            if (isDarkTheme) Color.Black.copy(alpha = 0.38f)
+                            else Color.White.copy(alpha = 0.55f),
+                            RoundedCornerShape(26.dp)
+                        )
                         .padding(6.dp)
                 ) {
                     // 標頭第一列：標題／對話-編輯／本地-網頁／關閉
