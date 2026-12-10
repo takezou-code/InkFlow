@@ -322,9 +322,10 @@ fun FlowEditorScreen(
         }
     }
 
-    // 校正值是 dp，webui 的 fingerOffsetX/Y 是 CSS px（WebView 裡 1dp = density px）。
-    val density = context.resources.displayMetrics.density
-    val webSettings = remember(docId, isDarkTheme, accentArgb, density, inputModeVersion) {
+    // 校正值是 dp；WebView 的 clientX/Y 是 CSS px，而 1dp = 1 CSS px——
+    // 直接傳 dp，不要乘 density（乘了會放大 density 倍，實機回報「offset 太多」）。
+    // 原生 InkCanvas 才需要 toPx()（它的座標是 view px）。
+    val webSettings = remember(docId, isDarkTheme, accentArgb, inputModeVersion) {
         val touchCal = prefs.getBoolean("default_touch_cal_enabled", false)
         val inputMode = prefs.getString("default_input_mode", InputMode.FREE.name) ?: InputMode.FREE.name
         FlowEditorWebSettings(
@@ -335,8 +336,8 @@ fun FlowEditorScreen(
             autoSwitchBack = prefs.getBoolean("default_auto_switch_to_pen_after_erase", false),
             // Android 沒有壓力感應錐度設定；0 = 關（webui 預設也是 0）。
             pressureTaper = 0,
-            fingerOffsetX = if (touchCal) prefs.getFloat("default_touch_cal_dx_dp", 0f) * density else 0f,
-            fingerOffsetY = if (touchCal) prefs.getFloat("default_touch_cal_dy_dp", 0f) * density else 0f,
+            fingerOffsetX = if (touchCal) prefs.getFloat("default_touch_cal_dx_dp", 0f) else 0f,
+            fingerOffsetY = if (touchCal) prefs.getFloat("default_touch_cal_dy_dp", 0f) else 0f,
             velocityWidth = FlowEditorParams.velocityWidth(
                 prefs.getFloat("default_stroke_speed_sensitivity", 1f)
             ),
