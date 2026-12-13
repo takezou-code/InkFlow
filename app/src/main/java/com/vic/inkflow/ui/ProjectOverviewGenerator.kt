@@ -1,23 +1,58 @@
 package com.vic.inkflow.ui
 
 import android.content.SharedPreferences
+import android.util.Log
 import com.vic.inkflow.data.ProjectSourceEntity
 import com.vic.inkflow.data.repository.InkFlowRepositories
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+
+/**
+ * 概覽產生的進度（只給 UI 顯示，不是資料）。
+ *
+ * 為什麼要有它：一份掃描講義可能切成數十包，每包一次模型呼叫（實測 15～18 秒），
+ * 只寫「產生概覽中…」的話使用者看到的是畫面當掉。至少要能看到「第幾包／共幾包」。
+ */
+data class OverviewProgress(
+    val sourceIndex: Int = 0,
+    val sourceTotal: Int = 0,
+    val title: String = "",
+    val packIndex: Int = 0,
+    val packTotal: Int = 0,
+    val composing: Boolean = false,
+    /** 別的資料夾正在跑，這一輪在等鎖。 */
+    val queued: Boolean = false
+)
+
+/** 產生結果：哪些來源的摘要失敗（概覽照樣產生，只是不含它們）。 */
+data class OverviewResult(val failedTitles: List<String> = emptyList())
+
+private const val TAG = "ProjectOverview"
 
 /**
  * Project 概覽生成：逐份摘要（map-reduce）→ 資料夾概覽合成。
  *
  * 全部走既有本地模型通道（Basalt/Qwen4）：單份文件切成 ≤7000 字 packs 逐包摘要，
  * 再合成為該份的 summary_md；資料夾概覽由所有 ready 來源的摘要合成。
- * 失敗就整輪放棄（不寫入半成品；已產生的單份摘要保留，下次只補缺的）。
+ *
+ * 單份摘要失敗不會讓整輪放棄（記進 [OverviewResult.failedTitles] 讓 UI 顯示並可重試）；
+ * 已產生的單份摘要會保留，下次只補缺的。
+ *
+ * 資料夾層級的概覽合成失敗仍然整輪丟例外：那是唯一的輸出，寫半份沒有意義。
  */
 class ProjectOverviewGenerator(
     private val repos: InkFlowRepositories,
     private val prefs: SharedPreferences
 ) {
+    /**
+     * 書庫畫面上每個資料夾卡片都會自動產生概覽，而模型伺服器只有兩個 slot。
+     * 一次只讓一個資料夾跑，其餘排隊——否則所有資料夾同時送請求，全部變慢且難以判斷。
+     */
+    private val gate = Mutex()
+
     suspend fun readySources(folderId: String): List<ProjectSourceEntity> {
         val ids = (repos.folders.getFolderAndDescendantIds(folderId) + folderId).distinct()
         return repos.projectSources.listForFolders(ids)
@@ -35,20 +70,55 @@ class ProjectOverviewGenerator(
         return overview.sourceHash != sourceHash(sources)
     }
 
-    suspend fun generate(folderId: String) = withContext(Dispatchers.IO) {
+    suspend fun generate(
+        folderId: String,
+        onProgress: (OverviewProgress) -> Unit = {}
+    ): OverviewResult {
+        if (!gate.tryLock()) {
+            onProgress(OverviewProgress(queued = true))
+            // 被取消時這裡就會丟 CancellationException，還沒進 try，所以不會誤放鎖。
+            gate.lock()
+        }
+        try {
+            return generateLocked(folderId, onProgress)
+        } finally {
+            gate.unlock()
+        }
+    }
+
+    private suspend fun generateLocked(
+        folderId: String,
+        onProgress: (OverviewProgress) -> Unit
+    ): OverviewResult = withContext(Dispatchers.IO) {
         val config = LocalAiConfig.read(prefs)
         check(config.ready) { "本地模型尚未設定（位址/模型）" }
         val sources = readySources(folderId)
         if (sources.isEmpty()) {
             repos.projectOverviews.delete(folderId)
-            return@withContext
+            return@withContext OverviewResult()
         }
-        for (source in sources) {
+        val failed = ArrayList<String>()
+        sources.forEachIndexed { index, source ->
             if (source.summaryMd.isNullOrBlank()) {
-                runCatching { summarizeSource(source, config) }
-                    .onSuccess { summary ->
-                        if (!summary.isNullOrBlank()) repos.projectSources.setSummary(source.id, summary)
+                try {
+                    val summary = summarizeSource(source, config) { pack, packTotal ->
+                        onProgress(
+                            OverviewProgress(
+                                sourceIndex = index + 1,
+                                sourceTotal = sources.size,
+                                title = source.title,
+                                packIndex = pack,
+                                packTotal = packTotal
+                            )
+                        )
                     }
+                    if (!summary.isNullOrBlank()) repos.projectSources.setSummary(source.id, summary)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Log.w(TAG, "summary failed: ${source.title}", e)
+                    failed += source.title
+                }
             }
         }
         val refreshed = readySources(folderId)
@@ -57,6 +127,7 @@ class ProjectOverviewGenerator(
         val entries = refreshed.map { s ->
             s.title to (s.summaryMd?.takeIf { it.isNotBlank() } ?: "（摘要尚未產生，${s.charCount} 字）")
         }
+        onProgress(OverviewProgress(composing = true))
         val overview = collect(
             config,
             listOf(
@@ -72,14 +143,29 @@ class ProjectOverviewGenerator(
             totalChars = refreshed.sumOf { it.charCount },
             sourceHash = sourceHash(refreshed)
         )
+        OverviewResult(failedTitles = failed)
     }
 
-    private suspend fun summarizeSource(source: ProjectSourceEntity, config: LocalAiConfig): String? {
+    /**
+     * 單份講義的摘要。
+     *
+     * 長講義（掃描 PDF 尤其）會切成很多包；全部摘要等於讓使用者等十幾分鐘。
+     * 概覽只需要「這份在講什麼」的地圖，實際細節問答走 [ProjectSearch] 檢索，
+     * 所以超過 [ProjectOverviewPrompts.MAX_SUMMARY_PACKS] 包就按頁序均勻抽樣。
+     */
+    private suspend fun summarizeSource(
+        source: ProjectSourceEntity,
+        config: LocalAiConfig,
+        onPack: (done: Int, total: Int) -> Unit = { _, _ -> }
+    ): String? {
         val chunks = repos.projectSources.chunksForSource(source.id)
         if (chunks.isEmpty()) return null
-        val packs = ProjectOverviewPrompts.packTexts(chunks.map { it.text })
+        val packs = ProjectOverviewPrompts.samplePacks(
+            ProjectOverviewPrompts.packTexts(chunks.map { it.text })
+        )
         val packSummaries = ArrayList<String>()
-        for (pack in packs) {
+        packs.forEachIndexed { i, pack ->
+            onPack(i + 1, packs.size)
             packSummaries += collect(
                 config,
                 listOf(
@@ -134,6 +220,15 @@ object ProjectOverviewPrompts {
     const val PACK_MAX_CHARS = 7_000
     const val OVERVIEW_INPUT_CAP = 11_000
 
+    /**
+     * 單份講義最多摘要幾包。
+     *
+     * 掃描 PDF 的切塊是「一頁一塊」，500 頁就是 500 塊 → 約 70 包；全部摘要要
+     * 70 × 15 秒 ≈ 18 分鐘，而概覽只是地圖（細節問答走檢索）。8 包 ≈ 2 分鐘，
+     * 取樣按頁序均勻分布，頭尾必取。
+     */
+    const val MAX_SUMMARY_PACKS = 8
+
     /** 把 chunk 文字依序裝包，每包 ≤ PACK_MAX_CHARS（單塊超長直接自成一包）。 */
     fun packTexts(texts: List<String>): List<String> {
         val packs = ArrayList<String>()
@@ -156,6 +251,23 @@ object ProjectOverviewPrompts {
         }
         flush()
         return packs
+    }
+
+    /** 超過 [max] 包就按順序均勻抽樣（第一包與最後一包一定在）。 */
+    fun samplePacks(packs: List<String>, max: Int = MAX_SUMMARY_PACKS): List<String> {
+        if (max <= 0) return emptyList()
+        if (packs.size <= max) return packs
+        if (max == 1) return listOf(packs.first())
+        val out = ArrayList<String>(max)
+        val step = (packs.size - 1).toDouble() / (max - 1)
+        var last = -1
+        for (i in 0 until max) {
+            val idx = Math.round(i * step).toInt().coerceIn(0, packs.size - 1)
+            if (idx == last) continue
+            out += packs[idx]
+            last = idx
+        }
+        return out
     }
 
     fun buildSourceSummaryPrompt(title: String, packText: String): String =

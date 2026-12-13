@@ -35,6 +35,8 @@ import com.vic.inkflow.data.ProjectSourceEntity
 import com.vic.inkflow.data.repository.RoomFlowDocumentRepository
 import com.vic.inkflow.data.repository.RoomProjectOverviewRepository
 import com.vic.inkflow.data.repository.RoomProjectSourceRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -64,6 +66,10 @@ internal fun ProjectSourcesSection(
     var ocrBusy by remember(folderId) { mutableStateOf(false) }
     var overview by remember(folderId) { mutableStateOf<ProjectOverviewEntity?>(null) }
     var generating by remember(folderId) { mutableStateOf(false) }
+    var overviewJob by remember(folderId) { mutableStateOf<Job?>(null) }
+    var overviewProgress by remember(folderId) { mutableStateOf<OverviewProgress?>(null) }
+    var overviewError by remember(folderId) { mutableStateOf<String?>(null) }
+    var overviewFailed by remember(folderId) { mutableStateOf<List<String>>(emptyList()) }
     var overviewExpanded by remember(folderId) { mutableStateOf(false) }
     var savedDocMsg by remember(folderId) { mutableStateOf<String?>(null) }
 
@@ -80,12 +86,27 @@ internal fun ProjectSourcesSection(
     }
 
     fun generateOverview() {
-        if (generating) return
+        if (overviewJob?.isActive == true) return
         generating = true
-        scope.launch {
-            runCatching { overviewGenerator.generate(folderId) }
-            generating = false
-            reload()
+        overviewError = null
+        overviewFailed = emptyList()
+        overviewProgress = null
+        overviewJob = scope.launch {
+            try {
+                val result = overviewGenerator.generate(folderId) { progress ->
+                    overviewProgress = progress
+                }
+                overviewFailed = result.failedTitles
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                overviewError = e.message?.takeIf { it.isNotBlank() } ?: "概覽產生失敗"
+            } finally {
+                generating = false
+                overviewProgress = null
+                overviewJob = null
+                reload()
+            }
         }
     }
 
@@ -146,13 +167,42 @@ internal fun ProjectSourcesSection(
         }
 
         if (generating) {
-            Text(
-                text = "產生概覽中…",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp)
-            )
-        } else if (overview != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = overviewProgressLabel(overviewProgress),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f).padding(vertical = 6.dp, horizontal = 4.dp)
+                )
+                GlassTextButton(
+                    text = "取消",
+                    onClick = { overviewJob?.cancel() },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else if (overviewError != null || overviewFailed.isNotEmpty()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = overviewError
+                        ?: "${overviewFailed.size} 份摘要失敗（概覽不含）：${overviewFailed.joinToString("、")}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f).padding(vertical = 6.dp, horizontal = 4.dp)
+                )
+                GlassTextButton(
+                    text = "重試",
+                    onClick = { generateOverview() },
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+        if (!generating && overview != null) {
             Column(modifier = Modifier.padding(vertical = 4.dp, horizontal = 4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -343,6 +393,26 @@ internal fun ProjectSourcesSection(
             )
         }
     }
+}
+
+/**
+ * 概覽進度文字。
+ *
+ * 只寫「產生概覽中…」時，使用者看到的是不會動的字——一份掃描講義每包要 15 秒以上，
+ * 沒有「第幾包／共幾包」就等於當掉。排隊、合成各給一句，至少知道它還活著。
+ */
+private fun overviewProgressLabel(progress: OverviewProgress?): String = when {
+    progress == null -> "產生概覽中…"
+    progress.queued -> "等待其他資料夾的概覽完成…"
+    progress.composing -> "產生概覽中… 合成概覽"
+    progress.packTotal > 0 -> buildString {
+        append("產生概覽中… ")
+        if (progress.sourceTotal > 1) {
+            append("${progress.sourceIndex}/${progress.sourceTotal} 份 · ")
+        }
+        append("${progress.title.take(14)} ${progress.packIndex}/${progress.packTotal} 段")
+    }
+    else -> "產生概覽中… ${progress.title.take(14)}"
 }
 
 private fun sourceStatusLine(source: ProjectSourceEntity): String = when (source.status) {

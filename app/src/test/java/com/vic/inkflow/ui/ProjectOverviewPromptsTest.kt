@@ -44,4 +44,36 @@ class ProjectOverviewPromptsTest {
         assertTrue(a != b)
         assertEquals(a, gen.sourceHash(listOf(base.copy())))
     }
+
+    // ── 長講義抽樣（掃描 PDF 是「一頁一塊」，不抽樣要等十幾分鐘）────────────
+
+    @Test
+    fun `samplePacks 超過上限時均勻抽樣且保序`() {
+        val packs = List(71) { "p$it" }
+        val sampled = ProjectOverviewPrompts.samplePacks(packs, max = 8)
+        assertEquals(8, sampled.size)
+        assertEquals("p0", sampled.first())
+        assertEquals("p70", sampled.last())
+        val idx = sampled.map { it.removePrefix("p").toInt() }
+        assertEquals(idx.sorted(), idx) // 保序
+        assertEquals(idx.distinct(), idx) // 不重複
+    }
+
+    @Test
+    fun `samplePacks 未超過上限時原樣返回`() {
+        val packs = List(5) { "p$it" }
+        assertEquals(packs, ProjectOverviewPrompts.samplePacks(packs, max = 8))
+    }
+
+    @Test
+    fun `samplePacks 上限為一取第一包`() {
+        val packs = List(10) { "p$it" }
+        assertEquals(listOf("p0"), ProjectOverviewPrompts.samplePacks(packs, max = 1))
+    }
+
+    @Test
+    fun `samplePacks 預設上限就是 MAX_SUMMARY_PACKS`() {
+        val sampled = ProjectOverviewPrompts.samplePacks(List(100) { "x" })
+        assertEquals(ProjectOverviewPrompts.MAX_SUMMARY_PACKS, sampled.size)
+    }
 }
