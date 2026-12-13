@@ -118,11 +118,49 @@ class AgentLoop(
         }
 
         // ── Phase 1: gather ────────────────────────────────────────────────
+        //
+        // Two ways to ask "what next?": native tool calling when the provider
+        // supports it, otherwise the JSON action object. Basalt supports the
+        // former (verified 2026-12-13), which is what keeps the gather prompt
+        // from asking a 35B model to imitate a tool call in JSON.
+        val nativeTools = provider.supportsToolCalls && tools.isNotEmpty()
+        val toolSpecs = if (nativeTools) {
+            tools.map { LlmToolSpec(it.name, it.description, it.inputSchema.toJsonSchemaDocument()) }
+        } else {
+            emptyList()
+        }
         var usedSteps = 0
         var gathered = false
         var providerFailure: String? = null
         while (usedSteps < maxSteps && !gathered) {
             usedSteps++
+            if (nativeTools) {
+                val response = provider.complete(
+                    LlmRequest(
+                        systemPrompt = gatherNativeSystemPrompt(),
+                        userPrompt = gatherUserPrompt(goal, observations),
+                        images = images.toList(),
+                        tools = toolSpecs
+                    )
+                )
+                if (response.error != null) {
+                    emit(AgentStep.Warning(response.error.message))
+                    providerFailure = response.error.message
+                    break
+                }
+                if (response.text.isNotBlank()) rawAnswer = response.text
+                if (response.toolCalls.isEmpty()) {
+                    // No tool asked for: the model considers itself done.
+                    gathered = true
+                    continue
+                }
+                for (call in response.toolCalls) {
+                    val input = Json.parse(call.argumentsJson) ?: JsonValue.Null
+                    runToolStep(call.name, input, call.argumentsJson, observations, images) { emit(it) }
+                }
+                continue
+            }
+
             val request = LlmRequest(
                 systemPrompt = gatherSystemPrompt(),
                 userPrompt = gatherUserPrompt(goal, observations),
@@ -151,29 +189,7 @@ class AgentLoop(
 
             val toolName = json.asObject?.get("tool")?.asString.orEmpty()
             val input = json.asObject?.get("input") ?: JsonValue.Obj(emptyMap())
-            val tool = tools.firstOrNull { it.name == toolName }
-            if (tool == null) {
-                val message = "unknown tool \"$toolName\""
-                emit(AgentStep.ToolOutcome(toolName, ok = false, summary = message))
-                observations += message
-                continue
-            }
-
-            emit(AgentStep.ToolCall(toolName, input))
-
-            val problems = tool.inputSchema.validate(input)
-            if (problems.isNotEmpty()) {
-                val message = "invalid input for $toolName: ${problems.joinToString("; ")}"
-                emit(AgentStep.ToolOutcome(toolName, ok = false, summary = message))
-                observations += message
-                continue
-            }
-
-            val result = tool.run(input)
-            emit(AgentStep.ToolOutcome(toolName, result.ok, result.summary))
-            observations += "${toolName}: ${result.summary}"
-            result.data?.let { observations += "${toolName} data: ${Json.write(it)}" }
-            images += result.images
+            runToolStep(toolName, input, null, observations, images) { emit(it) }
         }
 
         // A provider that failed in the gather phase will fail in the compose
@@ -324,6 +340,71 @@ class AgentLoop(
             appendLine("- Use \"action\": \"gathered\" once you have seen enough material to write the note.")
             appendLine("- If a tool returns an error, read the message and try something else.")
         }
+    }
+
+    /**
+     * Runs one tool call, whichever protocol asked for it.
+     *
+     * @param rawArguments the model's arguments as text, when they could not be
+     *   parsed; the error quotes them so the model can see what it sent.
+     */
+    private suspend fun runToolStep(
+        toolName: String,
+        input: JsonValue,
+        rawArguments: String?,
+        observations: MutableList<String>,
+        images: MutableList<LlmImage>,
+        emit: (AgentStep) -> Unit
+    ) {
+        val tool = tools.firstOrNull { it.name == toolName }
+        if (tool == null) {
+            val message = "unknown tool \"$toolName\""
+            emit(AgentStep.ToolOutcome(toolName, ok = false, summary = message))
+            observations += message
+            return
+        }
+
+        emit(AgentStep.ToolCall(toolName, input))
+
+        if (input is JsonValue.Null && rawArguments != null) {
+            val message =
+                "invalid input for $toolName: arguments were not JSON (${rawArguments.take(120)})"
+            emit(AgentStep.ToolOutcome(toolName, ok = false, summary = message))
+            observations += message
+            return
+        }
+
+        val problems = tool.inputSchema.validate(input)
+        if (problems.isNotEmpty()) {
+            val message = "invalid input for $toolName: ${problems.joinToString("; ")}"
+            emit(AgentStep.ToolOutcome(toolName, ok = false, summary = message))
+            observations += message
+            return
+        }
+
+        val result = tool.run(input)
+        emit(AgentStep.ToolOutcome(toolName, result.ok, result.summary))
+        observations += "${toolName}: ${result.summary}"
+        result.data?.let { observations += "${toolName} data: ${Json.write(it)}" }
+        images += result.images
+    }
+
+    /**
+     * Gather prompt for providers with native tool calling.
+     *
+     * Deliberately does not describe a JSON action shape: asking for one
+     * alongside a `tools` array is how a model ends up writing the call as
+     * prose instead of calling it.
+     */
+    private fun gatherNativeSystemPrompt(): String = buildString {
+        appendLine("You are a study-note assistant working inside a note-taking app.")
+        appendLine("This is the GATHER phase: use your tools to look at the material before anything is written.")
+        appendLine()
+        appendLine("Rules:")
+        appendLine("- Call at most one tool per turn.")
+        appendLine("- When you have seen enough, answer with the single word GATHERED and call no tool.")
+        appendLine("- If a tool returns an error, read the message and try something else.")
+        appendLine("- Do not answer the task yet; the answer is written in the next phase.")
     }
 
     private fun gatherUserPrompt(goal: AgentGoal, observations: List<String>): String = buildString {

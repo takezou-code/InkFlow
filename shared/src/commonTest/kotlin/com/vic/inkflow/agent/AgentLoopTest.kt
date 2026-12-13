@@ -14,7 +14,10 @@ import kotlin.test.assertTrue
 class AgentLoopTest {
 
     /** Answers a fixed script, one per request, and remembers what it was asked. */
-    private class ScriptedProvider(private val answers: List<LlmResponse>) : AgentProvider {
+    private class ScriptedProvider(
+        private val answers: List<LlmResponse>,
+        override val supportsToolCalls: Boolean = false
+    ) : AgentProvider {
         val requests = mutableListOf<LlmRequest>()
         override suspend fun complete(request: LlmRequest): LlmResponse {
             requests += request
@@ -252,6 +255,8 @@ class AgentLoopTest {
         )
     }
 
+    // ── native tool calling ────────────────────────────────────────────────
+
     @Test
     fun answerModeStillGathersFirst() = runTest {
         val provider = ScriptedProvider(
@@ -263,5 +268,78 @@ class AgentLoopTest {
         assertEquals(1, tool.calls.size)
         assertTrue(provider.requests.last().userPrompt.contains("rendered page 1"))
         assertNotNull(outcome.answer)
+    }
+
+    private fun nativeCall(tool: String, arguments: String): LlmResponse = LlmResponse(
+        text = "",
+        toolCalls = listOf(LlmToolCall(id = "call_1", name = tool, argumentsJson = arguments))
+    )
+
+    /** Basalt's way of saying "nothing more to look at". */
+    private fun nativeDone(): LlmResponse = LlmResponse(text = "GATHERED")
+
+    @Test
+    fun nativeToolCallsRunTheTool() = runTest {
+        val provider = ScriptedProvider(
+            listOf(nativeCall("renderPage", """{"page":1}"""), nativeDone(), noteAnswer()),
+            supportsToolCalls = true
+        )
+        val tool = RecordingTool()
+        val outcome = AgentLoop(provider, listOf(tool)).run(goal())
+
+        assertEquals(1, tool.calls.size)
+        assertNotNull(outcome.note)
+
+        // Gather requests offer tools and no schema; the compose request keeps
+        // its schema (the two cannot be combined on one turn).
+        val gather = provider.requests.first()
+        assertTrue(gather.tools.any { it.name == "renderPage" }, "tools should be offered")
+        assertNull(gather.responseSchema)
+        assertNotNull(provider.requests.last().responseSchema)
+        assertEquals("lesson_note", provider.requests.last().responseSchema?.name)
+        // The tool's output reached the composing request.
+        assertTrue(provider.requests.last().userPrompt.contains("rendered page 1"))
+    }
+
+    @Test
+    fun nativeArgumentsThatAreNotJsonAreReported() = runTest {
+        val provider = ScriptedProvider(
+            listOf(nativeCall("renderPage", "page=1"), nativeDone(), noteAnswer()),
+            supportsToolCalls = true
+        )
+        val tool = RecordingTool()
+        val outcome = AgentLoop(provider, listOf(tool)).run(goal())
+
+        assertEquals(0, tool.calls.size)
+        assertNotNull(outcome.note)
+        val failure = outcome.steps.filterIsInstance<AgentStep.ToolOutcome>().first()
+        assertFalse(failure.ok)
+        assertTrue(failure.summary.contains("not JSON"), failure.summary)
+    }
+
+    @Test
+    fun nativeUnknownToolIsReportedAndTheRunContinues() = runTest {
+        val provider = ScriptedProvider(
+            listOf(nativeCall("teleport", "{}"), nativeDone(), noteAnswer()),
+            supportsToolCalls = true
+        )
+        val outcome = AgentLoop(provider, listOf(RecordingTool())).run(goal())
+
+        assertNotNull(outcome.note)
+        val failure = outcome.steps.filterIsInstance<AgentStep.ToolOutcome>().first()
+        assertFalse(failure.ok)
+        assertTrue(failure.summary.contains("teleport"), failure.summary)
+    }
+
+    @Test
+    fun aProviderWithoutToolCallsStillUsesTheJsonProtocol() = runTest {
+        // Same script, but the provider says it cannot pass tools: the loop
+        // must fall back to the action object instead of expecting tool_calls.
+        val provider = ScriptedProvider(listOf(stepGathered(), noteAnswer()))
+        val outcome = AgentLoop(provider, listOf(RecordingTool())).run(goal())
+
+        assertNotNull(outcome.note)
+        assertTrue(provider.requests.first().tools.isEmpty())
+        assertNotNull(provider.requests.first().responseSchema)
     }
 }

@@ -18,6 +18,16 @@ package com.vic.inkflow.agent
 interface AgentProvider {
 
     /**
+     * Whether this provider can pass tools natively (OpenAI `tools` and
+     * `tool_calls`) instead of asking the model for a JSON action object.
+     *
+     * Basalt answers yes (verified 2026-12-13: `supports_tool_calls: true`, the
+     * model returned `finish_reason: "tool_calls"`); a provider that cannot is
+     * still supported through the loop's JSON action protocol.
+     */
+    val supportsToolCalls: Boolean get() = false
+
+    /**
      * Sends one request and returns the model's answer.
      *
      * Implementations must not throw for an ordinary failure (the server is
@@ -46,7 +56,30 @@ data class LlmRequest(
     val images: List<LlmImage> = emptyList(),
     val responseSchema: LlmSchema? = null,
     val temperature: Double? = null,
-    val maxTokens: Int? = null
+    val maxTokens: Int? = null,
+    /**
+     * Tools offered natively. Only set for providers that answer
+     * [AgentProvider.supportsToolCalls]; when set, [responseSchema] is `null`
+     * because an engine cannot both constrain the shape and let the model call
+     * a tool on the same turn.
+     */
+    val tools: List<LlmToolSpec> = emptyList()
+)
+
+/** One tool the model may call, in the shape the wire protocol wants. */
+data class LlmToolSpec(
+    val name: String,
+    val description: String,
+    /** The tool's input schema, as a JSON Schema document. */
+    val parametersJson: String
+)
+
+/** A tool call the model asked for. */
+data class LlmToolCall(
+    val id: String,
+    val name: String,
+    /** The arguments exactly as the model wrote them; the loop parses and checks them. */
+    val argumentsJson: String
 )
 
 /**
@@ -70,7 +103,9 @@ data class LlmResponse(
     /** The answer text. Empty when [error] is set. */
     val text: String,
     val usage: LlmUsage? = null,
-    val error: LlmError? = null
+    val error: LlmError? = null,
+    /** Tool calls the model asked for (native tool calling). Empty otherwise. */
+    val toolCalls: List<LlmToolCall> = emptyList()
 )
 
 /** Token counts, when the provider reports them. */
