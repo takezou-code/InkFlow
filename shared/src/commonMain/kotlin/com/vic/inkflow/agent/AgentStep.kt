@@ -25,6 +25,9 @@ sealed interface AgentStep {
     /** The note was produced. */
     data class NoteProduced(val note: LessonNote) : AgentStep
 
+    /** An answer to a question was produced (answer mode). */
+    data class AnswerProduced(val answer: AgentAnswer) : AgentStep
+
     /** Something went wrong, but the run continued or ended with a reason. */
     data class Warning(val message: String) : AgentStep
 }

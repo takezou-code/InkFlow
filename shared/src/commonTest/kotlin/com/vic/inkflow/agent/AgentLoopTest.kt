@@ -203,4 +203,65 @@ class AgentLoopTest {
         assertEquals(4, provider.requests.size)
         assertNotNull(outcome.note)
     }
+
+    // ── answer mode ────────────────────────────────────────────────────────
+
+    private fun citedAnswer(): LlmResponse = LlmResponse(
+        text = """{"answer_md":"電容電壓不能突變，電流可以。","citations":["《電子學》 p.12-13"]}"""
+    )
+
+    @Test
+    fun answersAQuestionWithCitations() = runTest {
+        val provider = ScriptedProvider(listOf(stepGathered(), citedAnswer()))
+        val outcome = AgentLoop(provider, emptyList(), answerMode = true)
+            .run(AgentGoal(instruction = "電容電壓可以突變嗎？"))
+
+        val answer = assertNotNull(outcome.answer)
+        assertEquals("電容電壓不能突變，電流可以。", answer.markdown)
+        assertEquals(listOf("《電子學》 p.12-13"), answer.citations)
+        assertNull(outcome.note)
+        assertNull(outcome.editPlan)
+        assertNull(outcome.failure)
+        assertTrue(outcome.steps.any { it is AgentStep.AnswerProduced })
+        assertEquals("agent_answer", provider.requests.last().responseSchema?.name)
+    }
+
+    @Test
+    fun anEmptyAnswerIsNotUsable() = runTest {
+        val provider = ScriptedProvider(
+            listOf(stepGathered(), LlmResponse(text = """{"answer_md":"   ","citations":[]}"""))
+        )
+        val outcome = AgentLoop(provider, emptyList(), answerMode = true).run(goal())
+
+        assertNull(outcome.answer)
+        assertNotNull(outcome.failure)
+        assertTrue(outcome.failure.contains("usable answer"), outcome.failure)
+    }
+
+    @Test
+    fun aCitationOfTheWrongShapeIsRetried() = runTest {
+        val bad = LlmResponse(text = """{"answer_md":"x","citations":[1,2]}""")
+        val provider = ScriptedProvider(listOf(stepGathered(), bad, citedAnswer()))
+        val outcome = AgentLoop(provider, emptyList(), answerMode = true).run(goal())
+
+        assertNotNull(outcome.answer)
+        assertEquals(3, provider.requests.size)
+        assertTrue(
+            provider.requests[2].userPrompt.contains("rejected"),
+            "the retry should say what was wrong: ${provider.requests[2].userPrompt}"
+        )
+    }
+
+    @Test
+    fun answerModeStillGathersFirst() = runTest {
+        val provider = ScriptedProvider(
+            listOf(stepCall("renderPage", """{"page":1}"""), stepGathered(), citedAnswer())
+        )
+        val tool = RecordingTool()
+        val outcome = AgentLoop(provider, listOf(tool), answerMode = true).run(goal())
+
+        assertEquals(1, tool.calls.size)
+        assertTrue(provider.requests.last().userPrompt.contains("rendered page 1"))
+        assertNotNull(outcome.answer)
+    }
 }

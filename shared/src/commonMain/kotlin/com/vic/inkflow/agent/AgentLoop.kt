@@ -3,6 +3,7 @@ package com.vic.inkflow.agent
 import com.vic.inkflow.data.LessonNote
 import com.vic.inkflow.json.Json
 import com.vic.inkflow.json.JsonValue
+import com.vic.inkflow.json.asArray
 import com.vic.inkflow.json.asObject
 import com.vic.inkflow.json.asString
 import com.vic.inkflow.schema.SchemaNode
@@ -35,7 +36,22 @@ data class AgentOutcome(
     val editPlan: EditPlan? = null,
     val steps: List<AgentStep>,
     val rawAnswer: String? = null,
-    val failure: String? = null
+    val failure: String? = null,
+    /** The answer for a question about the project (answer mode), or `null`. */
+    val answer: AgentAnswer? = null
+)
+
+/**
+ * An answer to a question about a project, with its citations.
+ *
+ * @property markdown the answer text (Markdown).
+ * @property citations human citations the model picked, e.g. `《電子學》 p.12`.
+ *   They are kept as written: the app shows them, and a wrong citation is
+ *   visible to the user rather than silently dropped.
+ */
+data class AgentAnswer(
+    val markdown: String,
+    val citations: List<String> = emptyList()
 )
 
 /**
@@ -58,8 +74,9 @@ data class AgentOutcome(
  *     short ones is where they do fine.
  *
  * When [composeSchema] / [composeDecode] are supplied, the compose phase
- * produces an [EditPlan] instead of a [LessonNote]. Otherwise it produces a
- * [LessonNote] as before (backward compatible).
+ * produces an [EditPlan] instead of a [LessonNote]. When [answerMode] is set
+ * (and no compose schema), it produces a cited [AgentAnswer] instead — the
+ * shape used for questions about a project's imported lectures.
  *
  * Everything here is pure Kotlin with no platform dependency, so the tablet,
  * the desktop and (later) iOS run the same loop.
@@ -74,7 +91,13 @@ class AgentLoop(
     /** When non-null, the compose phase uses this schema instead of [LessonNote.schema]. */
     private val composeSchema: SchemaNode? = null,
     /** Decodes the compose answer into a value placed in [AgentOutcome.editPlan]. */
-    private val composeDecode: ((JsonValue) -> Any?)? = null
+    private val composeDecode: ((JsonValue) -> Any?)? = null,
+    /**
+     * When true (and no [composeSchema] is set), the compose phase produces a
+     * [AgentAnswer] — a cited answer to a question about the project — instead
+     * of a study note.
+     */
+    private val answerMode: Boolean = false
 ) {
 
     /**
@@ -163,20 +186,40 @@ class AgentLoop(
 
         // ── Phase 2: compose ──────────────────────────────────────────────
         val editMode = composeSchema != null && composeDecode != null
-        val composeSchemaNode = if (editMode) composeSchema!! else LessonNote.schema
-        val composeSystemPromptStr = if (editMode) composeEditSystemPrompt() else composeSystemPrompt()
-        val composeUserPromptStr = if (editMode) composeEditUserPrompt(goal, observations) else composeUserPrompt(goal, observations)
-        val decodeFn: (JsonValue) -> Any? = if (editMode) {
-            { value: JsonValue -> composeDecode!!(value) }
-        } else {
-            { value: JsonValue -> LessonNote.decode(value) }
+        val answering = !editMode && answerMode
+        val composeSchemaNode = when {
+            editMode -> composeSchema!!
+            answering -> answerSchema
+            else -> LessonNote.schema
+        }
+        val composeSystemPromptStr = when {
+            editMode -> composeEditSystemPrompt()
+            answering -> composeAnswerSystemPrompt()
+            else -> composeSystemPrompt()
+        }
+        val composeUserPromptStr = when {
+            editMode -> composeEditUserPrompt(goal, observations)
+            answering -> composeAnswerUserPrompt(goal, observations)
+            else -> composeUserPrompt(goal, observations)
+        }
+        val decodeFn: (JsonValue) -> Any? = when {
+            editMode -> { value: JsonValue -> composeDecode!!(value) }
+            answering -> { value: JsonValue -> decodeAnswer(value) }
+            else -> { value: JsonValue -> LessonNote.decode(value) }
         }
 
         val composeRequest = LlmRequest(
             systemPrompt = composeSystemPromptStr,
             userPrompt = composeUserPromptStr,
             images = images.toList(),
-            responseSchema = LlmSchema(if (editMode) "edit_plan" else "lesson_note", composeSchemaNode.toJsonSchemaDocument())
+            responseSchema = LlmSchema(
+                when {
+                    editMode -> "edit_plan"
+                    answering -> "agent_answer"
+                    else -> "lesson_note"
+                },
+                composeSchemaNode.toJsonSchemaDocument()
+            )
         )
         val answer = askStructured(composeRequest, composeSchemaNode)
         if (answer.raw != null) rawAnswer = answer.raw
@@ -188,18 +231,26 @@ class AgentLoop(
         val parsed = answer.value ?: return AgentOutcome(null, null, steps, rawAnswer, "the model returned no JSON value")
         val composed = decodeFn(parsed)
         if (composed == null) {
-            val failure = if (editMode) "the model did not return a usable edit plan" else "the model did not return a usable note"
+            val failure = when {
+                editMode -> "the model did not return a usable edit plan"
+                answering -> "the model did not return a usable answer"
+                else -> "the model did not return a usable note"
+            }
             emit(AgentStep.Warning(failure))
             return AgentOutcome(null, null, steps, rawAnswer, failure)
         }
 
         if (editMode) {
             return AgentOutcome(null, composed as EditPlan, steps, rawAnswer, null)
-        } else {
-            val note = composed as LessonNote
-            emit(AgentStep.NoteProduced(note))
-            return AgentOutcome(note, null, steps, rawAnswer, null)
         }
+        if (answering) {
+            val answerValue = composed as AgentAnswer
+            emit(AgentStep.AnswerProduced(answerValue))
+            return AgentOutcome(null, null, steps, rawAnswer, null, answerValue)
+        }
+        val note = composed as LessonNote
+        emit(AgentStep.NoteProduced(note))
+        return AgentOutcome(note, null, steps, rawAnswer, null)
     }
 
     /**
@@ -354,6 +405,50 @@ class AgentLoop(
         appendLine("Propose the edit operations as JSON.")
     }
 
+    /** System prompt for answer mode: answer the question from gathered material, with citations. */
+    private fun composeAnswerSystemPrompt(): String = buildString {
+        appendLine("You are a study assistant answering a question about a project's imported lectures.")
+        appendLine("This is the COMPOSE phase: answer the question using only the material you gathered.")
+        appendLine()
+        appendLine("Answer with exactly one JSON object, no prose, no markdown:")
+        appendLine("""{"answer_md": "<the answer, in Markdown>", "citations": ["《title》 p.3"]}""")
+        appendLine()
+        appendLine("Rules:")
+        appendLine("- Answer in the language of the material.")
+        appendLine("- Every factual claim needs a citation copied from the passage headers (the 《》 p. part).")
+        appendLine("- Never cite a source or page you did not see.")
+        appendLine("- If the gathered material does not contain the answer, say so plainly and say what to search for.")
+        appendLine("- Keep it short enough to read on a tablet.")
+    }
+
+    /** User prompt for answer mode. */
+    private fun composeAnswerUserPrompt(goal: AgentGoal, observations: List<String>): String = buildString {
+        appendLine("Question: ${goal.instruction}")
+        if (goal.documentUri.isNotBlank()) appendLine("Current document: ${goal.documentUri}")
+        if (goal.pageHint.isNotBlank()) appendLine("Context: ${goal.pageHint}")
+        appendLine()
+        if (observations.isEmpty()) {
+            appendLine("You did not look at any material. Say that you need the lecture notes, and do not invent an answer.")
+        } else {
+            appendLine("Material you gathered:")
+            observations.forEach { appendLine("- $it") }
+        }
+        appendLine()
+        appendLine("Answer the question with citations.")
+    }
+
+    /** Reads an answer-mode compose result; `null` when it is not usable. */
+    private fun decodeAnswer(value: JsonValue): AgentAnswer? {
+        val fields = value.asObject ?: return null
+        val markdown = fields["answer_md"]?.asString?.trim().orEmpty()
+        if (markdown.isEmpty()) return null
+        val citations = fields["citations"]?.asArray
+            ?.mapNotNull { it.asString?.trim()?.takeIf(String::isNotEmpty) }
+            ?.distinct()
+            ?: emptyList()
+        return AgentAnswer(markdown, citations)
+    }
+
     private data class StructuredAnswer(
         val value: JsonValue?,
         val error: String?,
@@ -391,6 +486,31 @@ class AgentLoop(
                     name = "input",
                     schema = SchemaNode.Any,
                     description = "The tool's arguments, when action is call_tool.",
+                    required = false
+                )
+            )
+        )
+
+        /**
+         * The shape of an answer-mode compose answer.
+         *
+         * `citations` is free-form text on purpose: the tool summaries already
+         * produce the one shape the app displays (`《title》 p.N`), and asking a
+         * small model to reconstruct a structured citation from ids invites
+         * invented ids. A citation that names a source the run never read is a
+         * visible mistake, which is better than a silently wrong link.
+         */
+        val answerSchema: SchemaNode = SchemaNode.Obj(
+            listOf(
+                SchemaProp(
+                    name = "answer_md",
+                    schema = SchemaNode.Str(),
+                    description = "The answer, in Markdown."
+                ),
+                SchemaProp(
+                    name = "citations",
+                    schema = SchemaNode.Arr(SchemaNode.Str()),
+                    description = "Cited passages, e.g. 《title》 p.3. Only cite what was read.",
                     required = false
                 )
             )
