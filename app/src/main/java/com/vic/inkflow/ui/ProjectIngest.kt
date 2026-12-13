@@ -1,7 +1,14 @@
 package com.vic.inkflow.ui
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.pdf.PdfRenderer
+import android.media.ExifInterface
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
@@ -35,7 +42,12 @@ class ProjectIngester(
         const val MAX_BYTES = 100L * 1024 * 1024
         const val MAX_PAGES = 500
         const val OCR_MIN_CHARS_PER_PAGE = 50
+        /** 渲染給 OCR 的長邊像素：約 A4 250dpi，字夠清楚又不會一次吃掉幾十 MB。 */
+        const val OCR_RENDER_LONG_EDGE = 2_000
     }
+
+    /** 同一份來源同時只跑一條管線（UI 連點／resume 與手動重試撞在一起時自我保護）。 */
+    private val inFlight: MutableSet<Long> = java.util.Collections.synchronizedSet(mutableSetOf())
 
     private data class UriMeta(val name: String, val size: Long, val mime: String?)
 
@@ -126,19 +138,30 @@ class ProjectIngester(
         }
     }
 
-    /** 重跑一列（pending/extracting 續跑、failed 重試都走這裡）。 */
+    /** 重跑一列（pending/extracting 續跑、failed 重試、補做 OCR 都走這裡）。 */
     suspend fun process(sourceId: Long) = withContext(Dispatchers.IO) {
-        val source = repos.projectSources.getById(sourceId) ?: return@withContext
+        if (!inFlight.add(sourceId)) return@withContext
+        try {
+            runPipeline(sourceId)
+        } finally {
+            inFlight.remove(sourceId)
+        }
+    }
+
+    private suspend fun runPipeline(sourceId: Long) {
+        val source = repos.projectSources.getById(sourceId) ?: return
         val file = File(context.filesDir, source.internalPath)
         if (!file.exists()) {
             repos.projectSources.fail(sourceId, "原始檔案遺失（內部儲存不存在）")
-            return@withContext
+            return
         }
         repos.projectSources.markExtracting(sourceId)
         try {
             val (pages, needsOcrPages) = extract(source, file)
             val hash = sha256Hex(file)
             val totalChars = pages.sumOf { it.text.length }
+            // 內容被改寫（例如這次 OCR 補進文字）→ 舊摘要不再代表這份文件。
+            val staleSummary = source.summaryMd != null && source.charCount != totalChars
             if (totalChars == 0) {
                 repos.projectSources.completeExtraction(
                     id = sourceId,
@@ -147,9 +170,10 @@ class ProjectIngester(
                     charCount = 0,
                     needsOcrPages = if (source.kind == ProjectSourceEntity.KIND_IMAGE) 1 else needsOcrPages,
                     contentHash = hash,
-                    newChunks = emptyList()
+                    newChunks = emptyList(),
+                    clearSummary = staleSummary
                 )
-                return@withContext
+                return
             }
             val drafts = ProjectChunks.chunk(pages)
             val entities = drafts.mapIndexed { idx, d ->
@@ -171,7 +195,8 @@ class ProjectIngester(
                 charCount = totalChars,
                 needsOcrPages = needsOcrPages,
                 contentHash = hash,
-                newChunks = entities
+                newChunks = entities,
+                clearSummary = staleSummary
             )
         } catch (e: CancellationException) {
             throw e
@@ -202,15 +227,147 @@ class ProjectIngester(
 
     private data class Extracted(val pages: List<PageText>, val needsOcrPages: Int)
 
-    private fun extract(source: ProjectSourceEntity, file: File): Extracted = when (source.kind) {
-        ProjectSourceEntity.KIND_PDF -> extractPdf(file)
-        ProjectSourceEntity.KIND_IMAGE -> Extracted(emptyList(), 1) // M4 OCR
-        else -> Extracted(listOf(PageText(1, decodeText(file.readBytes()))), 0)
+    /**
+     * 取文字層；文字不足的頁（含整張圖片）再用 ML Kit 中文 OCR 補。
+     *
+     * OCR 失敗不讓整份匯入失敗：保留原本的文字層、needs_ocr_pages 照實記，
+     * 使用者之後可以再按一次「OCR」。
+     */
+    private suspend fun extract(source: ProjectSourceEntity, file: File): Extracted {
+        val textLayer = when (source.kind) {
+            ProjectSourceEntity.KIND_PDF -> extractPdf(file)
+            ProjectSourceEntity.KIND_IMAGE -> listOf(PageText(1, ""))
+            else -> listOf(PageText(1, decodeText(file.readBytes())))
+        }
+        val deficient = ProjectOcr.pagesNeedingOcr(textLayer, OCR_MIN_CHARS_PER_PAGE)
+        if (deficient.isEmpty()) return Extracted(textLayer, 0)
+        val recognized = try {
+            ocrPages(source, file, deficient)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            android.util.Log.w("ProjectIngest", "OCR failed: ${e.message}", e)
+            emptyMap()
+        }
+        val merged = ProjectOcr.mergeRecognized(textLayer, recognized)
+        return Extracted(
+            pages = merged,
+            needsOcrPages = ProjectOcr.pagesNeedingOcr(merged, OCR_MIN_CHARS_PER_PAGE).size
+        )
     }
 
-    private fun extractPdf(file: File): Extracted {
+    private suspend fun ocrPages(
+        source: ProjectSourceEntity,
+        file: File,
+        pages: List<Int>
+    ): Map<Int, String> {
+        val engine = MlKitOcrEngine()
+        try {
+            return when (source.kind) {
+                ProjectSourceEntity.KIND_PDF -> ocrPdfPages(file, pages, engine)
+                ProjectSourceEntity.KIND_IMAGE -> {
+                    val bitmap = decodeImage(file) ?: return emptyMap()
+                    try {
+                        mapOf(1 to engine.recognize(bitmap))
+                    } finally {
+                        bitmap.recycle()
+                    }
+                }
+                else -> emptyMap()
+            }
+        } finally {
+            engine.close()
+        }
+    }
+
+    private suspend fun ocrPdfPages(
+        file: File,
+        pages: List<Int>,
+        engine: MlKitOcrEngine
+    ): Map<Int, String> {
+        val wanted = pages.toHashSet()
+        val out = HashMap<Int, String>()
+        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+            // PdfRenderer 只認得「可列印」的 PDF；加密或壞檔會丟例外，交給呼叫端保留文字層。
+            PdfRenderer(pfd).use { renderer ->
+                for (index in 0 until renderer.pageCount) {
+                    val pageNo = index + 1
+                    if (pageNo !in wanted) continue
+                    renderer.openPage(index).use { page ->
+                        // PDF 頁寬高是 72dpi 的「點」，必須放大到長邊上限，否則 OCR 看不清小字。
+                        val (width, height) = ProjectOcr.renderSize(
+                            page.width,
+                            page.height,
+                            OCR_RENDER_LONG_EDGE
+                        )
+                        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                        // PDF 頁面預設透明，先鋪白底才不會把黑字認成一片黑。
+                        bitmap.eraseColor(Color.WHITE)
+                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                        try {
+                            out[pageNo] = engine.recognize(bitmap)
+                        } finally {
+                            bitmap.recycle()
+                        }
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    /** 圖片先縮到 OCR 需要的尺寸（inSampleSize＋等比縮放），再依 EXIF 轉正。 */
+    private fun decodeImage(file: File): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val (targetW, targetH) =
+            ProjectOcr.fitWithin(bounds.outWidth, bounds.outHeight, OCR_RENDER_LONG_EDGE)
+        val options = BitmapFactory.Options().apply {
+            inSampleSize =
+                ProjectOcr.sampleSizeFor(bounds.outWidth, bounds.outHeight, targetW, targetH)
+        }
+        var bitmap = BitmapFactory.decodeFile(file.absolutePath, options) ?: return null
+        if (maxOf(bitmap.width, bitmap.height) > OCR_RENDER_LONG_EDGE) {
+            val (w, h) = ProjectOcr.fitWithin(bitmap.width, bitmap.height, OCR_RENDER_LONG_EDGE)
+            val scaled = Bitmap.createScaledBitmap(bitmap, w, h, true)
+            if (scaled !== bitmap) {
+                bitmap.recycle()
+                bitmap = scaled
+            }
+        }
+        val upright = applyExifRotation(file, bitmap)
+        if (upright !== bitmap) bitmap.recycle()
+        return upright
+    }
+
+    private fun applyExifRotation(file: File, bitmap: Bitmap): Bitmap {
+        val orientation = runCatching {
+            ExifInterface(file.absolutePath)
+                .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.postScale(-1f, 1f)
+            }
+            else -> return bitmap
+        }
+        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+    }
+
+    private fun extractPdf(file: File): List<PageText> {
         val pages = ArrayList<PageText>()
-        var needsOcr = 0
         PDDocument.load(file, PdfManager.pdfMemoryUsage()).use { doc ->
             val total = doc.numberOfPages
             require(total <= MAX_PAGES) { "超過 $MAX_PAGES 頁上限（共 $total 頁）" }
@@ -219,12 +376,10 @@ class ProjectIngester(
             for (i in 1..total) {
                 stripper.startPage = i
                 stripper.endPage = i
-                val text = stripper.getText(doc)
-                if (text.trim().length < OCR_MIN_CHARS_PER_PAGE) needsOcr++
-                pages += PageText(i, text)
+                pages += PageText(i, stripper.getText(doc))
             }
         }
-        return Extracted(pages, needsOcr)
+        return pages
     }
 
     private fun decodeText(bytes: ByteArray): String {

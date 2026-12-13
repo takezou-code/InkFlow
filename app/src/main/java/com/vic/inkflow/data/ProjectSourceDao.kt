@@ -43,6 +43,10 @@ interface ProjectSourceDao {
     @Query("UPDATE project_sources SET summary_md = :summary, updated_at = :at WHERE id = :id")
     suspend fun updateSummary(id: Long, summary: String, at: Long)
 
+    /** 內容重抽（OCR／重試）後舊摘要已不代表這份文件，清掉讓下一輪重產。 */
+    @Query("UPDATE project_sources SET summary_md = NULL, updated_at = :at WHERE id = :id")
+    suspend fun clearSummary(id: Long, at: Long)
+
     @Query("DELETE FROM project_sources WHERE id = :id")
     suspend fun deleteById(id: Long)
 

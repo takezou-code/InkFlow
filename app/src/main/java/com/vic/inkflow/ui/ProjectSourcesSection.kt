@@ -13,6 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -59,6 +60,8 @@ internal fun ProjectSourcesSection(
     val scope = rememberCoroutineScope()
     var sources by remember(folderId) { mutableStateOf<List<ProjectSourceEntity>>(emptyList()) }
     var confirmDelete by remember(folderId) { mutableStateOf<ProjectSourceEntity?>(null) }
+    var confirmOcr by remember(folderId) { mutableStateOf<ProjectSourceEntity?>(null) }
+    var ocrBusy by remember(folderId) { mutableStateOf(false) }
     var overview by remember(folderId) { mutableStateOf<ProjectOverviewEntity?>(null) }
     var generating by remember(folderId) { mutableStateOf(false) }
     var overviewExpanded by remember(folderId) { mutableStateOf(false) }
@@ -206,9 +209,18 @@ internal fun ProjectSourcesSection(
             }
         }
 
+        if (ocrBusy) {
+            Text(
+                text = "OCR 辨識中，完成後會自動更新…",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp)
+            )
+        }
+
         if (sources.isEmpty()) {
             Text(
-                text = "上傳 PDF / MD / TXT 後，AI 就能引用這些內容回答（掃描件待 OCR）",
+                text = "上傳 PDF / MD / TXT / 圖片後，AI 就能引用這些內容回答；掃描件可按 OCR 讀出文字",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                 modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp)
@@ -216,6 +228,8 @@ internal fun ProjectSourcesSection(
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 sources.forEach { source ->
+                    val needsOcr = source.status == ProjectSourceEntity.STATUS_NEEDS_OCR ||
+                        (source.status == ProjectSourceEntity.STATUS_READY && source.needsOcrPages > 0)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp)
@@ -254,6 +268,15 @@ internal fun ProjectSourcesSection(
                                 )
                             }
                         }
+                        if (needsOcr && !ocrBusy) {
+                            IconButton(onClick = { confirmOcr = source }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.TextFields,
+                                    contentDescription = "OCR 文字辨識",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
                         IconButton(onClick = { confirmDelete = source }) {
                             Icon(
                                 imageVector = Icons.Outlined.DeleteOutline,
@@ -264,6 +287,40 @@ internal fun ProjectSourcesSection(
                     }
                 }
             }
+        }
+    }
+
+    AnimatedDialog(visible = confirmOcr != null) {
+        confirmOcr?.let { target ->
+            GlassDialog(
+                onDismissRequest = { confirmOcr = null },
+                isDark = isDarkTheme,
+                title = { Text("OCR 文字辨識") },
+                text = {
+                    Text(
+                        "要對「${target.title}」做文字辨識嗎？頁數多時需要一些時間，" +
+                            "期間請留在這個畫面；完成後這份內容就能被 AI 引用。"
+                    )
+                },
+                confirmText = "開始辨識",
+                onConfirm = {
+                    confirmOcr = null
+                    ocrBusy = true
+                    scope.launch {
+                        try {
+                            ingester.process(target.id)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            // 失敗原因已寫進 DB 的 error 欄，reload 後列上就看得到。
+                        } finally {
+                            ocrBusy = false
+                        }
+                        reload()
+                    }
+                },
+                confirmColor = MaterialTheme.colorScheme.primary
+            )
         }
     }
 

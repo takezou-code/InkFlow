@@ -133,6 +133,9 @@ dependencies {
     // Gson
     implementation(libs.gson)
 
+    // ML Kit 中文 OCR（掃描件／圖片匯入 project 用；模型隨 APK 打包）
+    implementation(libs.mlkit.text.recognition.chinese)
+
     // PDFBox
     implementation(libs.pdfbox.android)
 

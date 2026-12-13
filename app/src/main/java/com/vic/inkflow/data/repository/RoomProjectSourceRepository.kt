@@ -57,9 +57,11 @@ class RoomProjectSourceRepository(
         charCount: Int,
         needsOcrPages: Int,
         contentHash: String,
-        newChunks: List<ProjectChunkEntity>
+        newChunks: List<ProjectChunkEntity>,
+        clearSummary: Boolean = false
     ) = withContext(Dispatchers.IO) {
         db.withTransaction {
+            val now = System.currentTimeMillis()
             chunks.deleteForSource(id)
             if (newChunks.isNotEmpty()) chunks.insertAll(newChunks)
             sources.updateExtracted(
@@ -69,8 +71,9 @@ class RoomProjectSourceRepository(
                 charCount,
                 needsOcrPages,
                 contentHash,
-                System.currentTimeMillis()
+                now
             )
+            if (clearSummary) sources.clearSummary(id, now)
         }
     }
 
