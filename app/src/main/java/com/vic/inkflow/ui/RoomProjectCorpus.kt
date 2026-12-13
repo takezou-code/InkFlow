@@ -1,0 +1,141 @@
+package com.vic.inkflow.ui
+
+import com.vic.inkflow.agent.AgentStep
+import com.vic.inkflow.agent.ProjectCorpus
+import com.vic.inkflow.agent.ProjectPassage
+import com.vic.inkflow.agent.ProjectSourceInfo
+import com.vic.inkflow.data.ProjectChunkEntity
+import com.vic.inkflow.data.ProjectSourceEntity
+import com.vic.inkflow.data.repository.InkFlowRepositories
+import com.vic.inkflow.json.stringField
+
+/**
+ * 一次 agent 讀筆記的結果（app 端給面板看的形狀）。
+ *
+ * @property markdown 回答本體（還沒正規化 LaTeX，面板顯示前處理）。
+ * @property citations 來源清單 — 以 corpus 實際讀到的段落為準，不是模型自己寫的。
+ * @property failure 失敗原因（給使用者看的一句話）；null 代表成功。
+ */
+data class ProjectAgentResult(
+    val markdown: String = "",
+    val citations: List<String> = emptyList(),
+    val failure: String? = null
+)
+
+/**
+ * [ProjectCorpus] 的 Room 實作（M5b）：資料夾（= Project，含子資料夾）裡的 ready 講義。
+ *
+ * 與 M3 的差別在「誰決定讀什麼」：M3 是 app 先用使用者原句搜一次塞進 system；
+ * 這裡把搜尋/閱讀交給模型自己用工具決定（list → search → read），app 只負責執行與記錄。
+ * 記錄 [seenPassages] 是為了引用驗證 — 回答尾巴列的來源只列真的讀到的段落，
+ * 模型編造的引用不會出現在清單裡（與 M3「只列實際搜尋到」同一條規則）。
+ *
+ * 一次迴圈一個實例（folderIds 快取、seen 只累積這一輪）。
+ */
+class RoomProjectCorpus(
+    private val repos: InkFlowRepositories,
+    private val folderId: String
+) : ProjectCorpus {
+
+    private var folderIdsCache: List<String>? = null
+
+    private val seen = ArrayList<ProjectPassage>()
+
+    /** 這一輪實際交給模型看過的段落（保序、可能重複）。 */
+    val seenPassages: List<ProjectPassage>
+        get() = synchronized(seen) { seen.toList() }
+
+    /** 實際讀到的來源引用（去重保序），形如 `《電子學》 p.3-4`。 */
+    fun seenCitations(): List<String> = seenPassages.map { it.citation() }.distinct()
+
+    private suspend fun folderIds(): List<String> {
+        folderIdsCache?.let { return it }
+        val ids = (repos.folders.getFolderAndDescendantIds(folderId) + folderId).distinct()
+        folderIdsCache = ids
+        return ids
+    }
+
+    private suspend fun readySources(): List<ProjectSourceEntity> =
+        repos.projectSources.listForFolders(folderIds())
+            .filter { it.status == ProjectSourceEntity.STATUS_READY }
+
+    override suspend fun sources(): List<ProjectSourceInfo> =
+        readySources().map { source ->
+            ProjectSourceInfo(
+                id = source.id,
+                title = source.title,
+                kind = source.kind,
+                pageCount = source.pageCount,
+                charCount = source.charCount
+            )
+        }
+
+    override suspend fun search(query: String, limit: Int): List<ProjectPassage> {
+        val sources = readySources()
+        if (sources.isEmpty()) return emptyList()
+        val titleById = sources.associate { it.id to it.title }
+        val chunks = repos.projectSources.chunksForFolders(folderIds())
+            .filter { it.sourceId in titleById }
+        if (chunks.isEmpty()) return emptyList()
+
+        // 與 M3 同一條搜尋路（bigram BM25）；差別只在 query 由模型決定、可多輪。
+        val hits = ProjectSearch.search(
+            query,
+            chunks.map { (it.heading ?: "") + " " + it.text },
+            topK = limit.coerceAtLeast(1)
+        )
+        val passages = hits.mapNotNull { hit ->
+            // Hit.chunkIndex 是 docs 的清單位置；回給模型的 chunk 是 entity 的欄位（read 用）。
+            chunks.getOrNull(hit.chunkIndex)?.let { chunk ->
+                chunk.toPassage(titleById[chunk.sourceId] ?: "講義", score = hit.score)
+            }
+        }
+        synchronized(seen) { seen.addAll(passages) }
+        return passages
+    }
+
+    override suspend fun read(sourceId: Long, fromChunk: Int, count: Int): List<ProjectPassage> {
+        val source = readySources().firstOrNull { it.id == sourceId } ?: return emptyList()
+        // chunksForSource 已依 chunk_index 排序；fromChunk 是 entity 的 chunk_index 欄位
+        // （搜尋結果 labeled() 給模型的就是這個欄位），必須以欄位過濾起點，
+        // 不能用清單位置 drop() — 欄位不從 0 起編號或有缺口時會讀錯段落。
+        val passages = repos.projectSources.chunksForSource(sourceId)
+            .filter { it.chunkIndex >= fromChunk.coerceAtLeast(0) }
+            .take(count.coerceAtLeast(1))
+            .map { it.toPassage(source.title) }
+        synchronized(seen) { seen.addAll(passages) }
+        return passages
+    }
+
+    private fun ProjectChunkEntity.toPassage(title: String, score: Double = 0.0): ProjectPassage =
+        ProjectPassage(
+            sourceId = sourceId,
+            title = title,
+            chunkIndex = chunkIndex,
+            pageStart = pageStart,
+            pageEnd = pageEnd,
+            heading = heading,
+            text = text,
+            score = score
+        )
+}
+
+/**
+ * Agent 步驟 → 狀態列文字（短）。
+ *
+ * 狀態列只有兩行高，所以只取首行/關鍵欄位；完整結果在工具的 ToolOutcome summary 裡，
+ * 迴圈會把它餵回模型，畫面不需要全印。
+ */
+internal fun agentStepLabel(step: AgentStep): String = when (step) {
+    is AgentStep.Thought -> step.text.lineSequence().firstOrNull()?.take(60).orEmpty()
+    is AgentStep.ToolCall -> when (step.tool) {
+        "project_list" -> "查看講義清單"
+        "project_search" -> "搜尋講義「${step.input.stringField("query")?.trim().orEmpty().take(24)}」"
+        "project_read" -> "讀取講義片段"
+        else -> "使用 ${step.tool}"
+    }
+    is AgentStep.ToolOutcome -> step.summary.lineSequence().firstOrNull()?.take(70).orEmpty()
+    is AgentStep.Warning -> step.message.take(80)
+    is AgentStep.AnswerProduced -> "整理回答中…"
+    is AgentStep.NoteProduced -> "整理回答中…"
+}

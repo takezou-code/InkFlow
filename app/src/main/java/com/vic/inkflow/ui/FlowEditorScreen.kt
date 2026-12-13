@@ -65,6 +65,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.navigation.NavController
+import com.vic.inkflow.agent.AgentGoal
+import com.vic.inkflow.agent.AgentLoop
+import com.vic.inkflow.agent.projectReadTools
 import com.vic.inkflow.data.AppDatabase
 import com.vic.inkflow.data.repository.InkFlowRepositories
 import com.vic.inkflow.ui.theme.ShapeLg
@@ -161,6 +164,48 @@ fun FlowEditorScreen(
             }
         }
         return ProjectBlock(parts.joinToString("\n\n"), citations.distinct(), sources.size)
+    }
+
+    /**
+     * M5b-1：agent 自己讀筆記回答（多輪 list/search/read → 引用回答）。
+     *
+     * 與 M3 的差別只在「搜尋由模型決定」：pageHint 先給概覽＋來源清單（模型知道有哪些講義，
+     * 不必為清單多花一輪），實際片段仍由工具按需搜/讀；引用以 corpus 實際讀到的段落為準。
+     */
+    suspend fun runProjectAgent(
+        instruction: String,
+        onProgress: (String) -> Unit
+    ): ProjectAgentResult {
+        val fid = docFolderId ?: repos.flowDocuments.getById(docId)?.folderId
+            ?: return ProjectAgentResult(failure = "這份文件不在資料夾裡，無法讀筆記（把文件移到有講義的資料夾再試）")
+        val corpus = RoomProjectCorpus(repos, fid)
+        val provider = OpenAiAgentProvider(LocalAiConfig.read(prefs))
+        val hint = runCatching { buildProjectBlock("").text }.getOrDefault("").take(6_000)
+        val outcome = AgentLoop(
+            provider = provider,
+            tools = projectReadTools(corpus),
+            maxSteps = 8,
+            answerMode = true
+        ).run(
+            AgentGoal(
+                instruction = instruction,
+                pageHint = hint,
+                documentUri = docFolderName.orEmpty()
+            )
+        ) { step ->
+            agentStepLabel(step).takeIf { it.isNotBlank() }?.let(onProgress)
+        }
+        val answer = outcome.answer
+            ?: return ProjectAgentResult(
+                failure = outcome.failure
+                    ?: outcome.rawAnswer?.take(300)?.takeIf { it.isNotBlank() }
+                    ?: "AI 沒有產生回答（模型沒有回傳可用內容）"
+            )
+        val actualCitations = corpus.seenCitations()
+        return ProjectAgentResult(
+            markdown = answer.markdown,
+            citations = if (actualCitations.isNotEmpty()) actualCitations else answer.citations
+        )
     }
     // AI 寫入：先預覽再寫入；真正的存檔結果由 webui 的 `appendResult` 通知（見 FlowBridge）。
     var pendingAppend by remember { mutableStateOf<String?>(null) }
@@ -830,6 +875,9 @@ fun FlowEditorScreen(
                 projectFolderId = docFolderId,
                 projectFolderName = docFolderName,
                 readProjectBlock = { q -> buildProjectBlock(q) },
+                runProjectAgent = { instruction, onProgress ->
+                    runProjectAgent(instruction, onProgress)
+                },
                 onClearHistory = {
                     scope.launch {
                         runCatching { repos.flowAiMessages.deleteForDoc(docId) }

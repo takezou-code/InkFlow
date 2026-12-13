@@ -79,6 +79,8 @@ internal fun FlowAiDrawer(
     projectFolderId: String? = null,
     projectFolderName: String? = null,
     readProjectBlock: suspend (query: String) -> ProjectBlock = { ProjectBlock() },
+    /** M5b-1：agent 讀筆記回答；null 代表這條通道不提供（本地面板會退回單次注入）。 */
+    runProjectAgent: (suspend (instruction: String, onProgress: (String) -> Unit) -> ProjectAgentResult)? = null,
     onClearHistory: () -> Unit,
     aiProvider: AiProvider,
     onCycleProvider: () -> Unit,
@@ -267,6 +269,7 @@ internal fun FlowAiDrawer(
                             projectFolderId = projectFolderId,
                             projectFolderName = projectFolderName,
                             readProjectBlock = readProjectBlock,
+                            runProjectAgent = runProjectAgent,
                             onClear = onClearHistory,
                             scope = aiScope,
                             modifier = Modifier.weight(1f)

@@ -70,6 +70,8 @@ internal fun LocalAiPanel(
     projectFolderId: String? = null,
     projectFolderName: String? = null,
     readProjectBlock: suspend (query: String) -> ProjectBlock = { ProjectBlock() },
+    /** M5b-1：agent 自己讀筆記回答；null = 不提供（退回 M3 單次注入）。 */
+    runProjectAgent: (suspend (instruction: String, onProgress: (String) -> Unit) -> ProjectAgentResult)? = null,
     onClear: () -> Unit,
     scope: kotlinx.coroutines.CoroutineScope,
     modifier: Modifier = Modifier
@@ -94,6 +96,11 @@ internal fun LocalAiPanel(
     var compactionJob by remember { mutableStateOf<Job?>(null) }
     /** Project 上下文開關；關掉就完全不注入（chip 會顯示）。 */
     var includeProject by remember { mutableStateOf(true) }
+    /**
+     * M5b-1：開 = agent 自己 list/search/read 筆記再回答（多輪、步驟可見）；
+     * 關 = 退回 M3 的單次注入（app 先搜一次塞進 system）。預設開 — 這就是「AI 自動看筆記」。
+     */
+    var useAgent by remember { mutableStateOf(true) }
     var chipProjectBlock by remember { mutableStateOf<ProjectBlock?>(null) }
 
     LaunchedEffect(Unit) {
@@ -244,6 +251,53 @@ internal fun LocalAiPanel(
                 )
             }
             try {
+                // M5b-1：agent 讀筆記（僅對話模式；編輯模式維持 SEARCH/REPLACE 流程）。
+                // 可用條件與下方 chip 顯示同一組：專案開著、有 ready 來源、runner 有接上。
+                val agentRunner = runProjectAgent
+                if (!asEdit && useAgent && includeProject && projectFolderId != null &&
+                    agentRunner != null && (chipProjectBlock?.sourceCount ?: 0) > 0
+                ) {
+                    status = "讀筆記中…"
+                    val result = agentRunner(instruction) { label ->
+                        reasoning.appendLine(label)
+                        status = "讀筆記中… $label"
+                        push(force = true)
+                    }
+                    if (assistantIndex < messages.size) {
+                        if (result.failure != null || result.markdown.isBlank()) {
+                            val failure =
+                                result.failure ?: "AI 沒有產生回答（模型沒有回傳可用內容）"
+                            messages[assistantIndex] = messages[assistantIndex].copy(
+                                streaming = false,
+                                reasoning = reasoning.toString(),
+                                error = failure
+                            )
+                            status = failure
+                        } else {
+                            val answerMd = normalizeLatexDelimiters(result.markdown).trim()
+                            val content = if (result.citations.isNotEmpty() &&
+                                !answerMd.contains("參考來源：")
+                            ) {
+                                answerMd + "\n\n---\n參考來源：\n" +
+                                    result.citations.joinToString("\n") { "- $it" }
+                            } else {
+                                answerMd
+                            }
+                            val done = messages[assistantIndex].copy(
+                                content = content,
+                                reasoning = reasoning.toString(),
+                                streaming = false,
+                                error = null,
+                                kind = "chat"
+                            )
+                            messages[assistantIndex] = done
+                            persist(done)
+                            status = null
+                        }
+                    }
+                    return@launch
+                }
+
                 val doc = runCatching { readDoc() }.getOrDefault("")
                 val selected = if (asEdit) "" else runCatching { readSelection() }.getOrDefault("")
                 // Project 上下文（概覽＋搜尋片段）：只在對話模式注入；編輯模式維持全文流程。
@@ -548,7 +602,9 @@ internal fun LocalAiPanel(
             Text(
                 text = text,
                 style = MaterialTheme.typography.labelSmall,
-                color = if (text.startsWith("連線中") || text.startsWith("伺服器沒有"))
+                color = if (text.startsWith("連線中") || text.startsWith("伺服器沒有") ||
+                    text.startsWith("讀筆記中")
+                )
                     MaterialTheme.colorScheme.onSurfaceVariant
                 else MaterialTheme.colorScheme.error,
                 maxLines = 2,
@@ -657,6 +713,17 @@ internal fun LocalAiPanel(
                     else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            if (!editMode && projectFolderId != null && runProjectAgent != null &&
+                (chipProjectBlock?.sourceCount ?: 0) > 0
+            ) {
+                Spacer(Modifier.width(4.dp))
+                GlassTextButton(
+                    text = if (useAgent) "AI 自動讀筆記" else "自動讀筆記關",
+                    onClick = { useAgent = !useAgent },
+                    color = if (useAgent) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             Spacer(Modifier.weight(1f))
             if (includeFullDoc && fullDocExcerpt) {
                 Text(
@@ -677,7 +744,15 @@ internal fun LocalAiPanel(
                 value = input,
                 onValueChange = { input = it },
                 placeholder = {
-                    Text(if (editMode) "告訴 AI 要怎麼改這份文件…" else "問本地模型…")
+                    Text(
+                        when {
+                            editMode -> "告訴 AI 要怎麼改這份文件…"
+                            useAgent && projectFolderId != null &&
+                                (chipProjectBlock?.sourceCount ?: 0) > 0 ->
+                                "問筆記的問題（AI 會自己搜尋講義）…"
+                            else -> "問本地模型…"
+                        }
+                    )
                 },
                 maxLines = 4,
                 colors = glassFieldColors(isDarkTheme),

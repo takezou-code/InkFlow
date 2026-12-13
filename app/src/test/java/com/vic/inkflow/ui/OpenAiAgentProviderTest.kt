@@ -1,0 +1,138 @@
+package com.vic.inkflow.ui
+
+import com.google.gson.JsonParser
+import com.vic.inkflow.agent.LlmErrorKind
+import com.vic.inkflow.agent.LlmRequest
+import com.vic.inkflow.agent.LlmSchema
+import com.vic.inkflow.agent.LlmToolSpec
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * OpenAiAgentProvider 的純函式部分：請求組裝與回應解析。
+ * （HTTP 與取消路徑靠平板實測，見 plan-m5b spike。）
+ */
+class OpenAiAgentProviderTest {
+
+    private val config = LocalAiConfig(
+        baseUrl = "https://example.ts.net:8080/v1",
+        model = "Qwen4-35B-A3B"
+    )
+
+    private fun bodyOf(request: LlmRequest) =
+        JsonParser.parseString(buildAgentRequestBody(config, request)).asJsonObject
+
+    @Test
+    fun `帶 tools 時送 tools 與 tool_choice 且不送 response_format`() {
+        val body = bodyOf(
+            LlmRequest(
+                systemPrompt = "sys",
+                userPrompt = "搜尋傅立葉",
+                tools = listOf(
+                    LlmToolSpec(
+                        name = "project_search",
+                        description = "搜尋講義",
+                        parametersJson = """{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}"""
+                    )
+                )
+            )
+        )
+        assertFalse(body.get("stream").asBoolean)
+        assertFalse(body.has("response_format"))
+        assertEquals("auto", body.get("tool_choice").asString)
+        val fn = body.getAsJsonArray("tools")[0].asJsonObject.getAsJsonObject("function")
+        assertEquals("project_search", fn.get("name").asString)
+        assertTrue(
+            fn.getAsJsonObject("parameters").getAsJsonObject("properties").has("query")
+        )
+    }
+
+    @Test
+    fun `帶 schema 時送 strict json_schema 且不送 tools`() {
+        val body = bodyOf(
+            LlmRequest(
+                systemPrompt = "sys",
+                userPrompt = "回答",
+                responseSchema = LlmSchema(
+                    "agent_answer",
+                    """{"type":"object","properties":{"answer_md":{"type":"string"}}}"""
+                ),
+                maxTokens = 900
+            )
+        )
+        assertFalse(body.has("tools"))
+        assertEquals(900, body.get("max_tokens").asInt)
+        val format = body.getAsJsonObject("response_format")
+        assertEquals("json_schema", format.get("type").asString)
+        val schema = format.getAsJsonObject("json_schema")
+        assertEquals("agent_answer", schema.get("name").asString)
+        assertTrue(schema.get("strict").asBoolean)
+        assertTrue(
+            schema.getAsJsonObject("schema").getAsJsonObject("properties").has("answer_md")
+        )
+    }
+
+    @Test
+    fun `tools 的 parameters 不是合法 JSON 時送空物件不炸`() {
+        val body = bodyOf(
+            LlmRequest(
+                systemPrompt = "sys",
+                userPrompt = "x",
+                tools = listOf(LlmToolSpec("t", "d", "not json"))
+            )
+        )
+        val fn = body.getAsJsonArray("tools")[0].asJsonObject.getAsJsonObject("function")
+        assertTrue(fn.getAsJsonObject("parameters").entrySet().isEmpty())
+    }
+
+    @Test
+    fun `解析 tool_calls 回應（content 為 null）`() {
+        val text = """{"choices":[{"message":{"content":null,"tool_calls":[
+            {"id":"call_1","type":"function","function":{"name":"project_search","arguments":"{\"query\":\"傅立葉\"}"}}
+            ]}}],"usage":{"prompt_tokens":10,"completion_tokens":5}}"""
+        val response = parseAgentResponse(text)
+        assertEquals("", response.text)
+        assertEquals(1, response.toolCalls.size)
+        assertEquals("project_search", response.toolCalls[0].name)
+        assertEquals("call_1", response.toolCalls[0].id)
+        assertTrue(response.toolCalls[0].argumentsJson.contains("傅立葉"))
+        assertEquals(10, response.usage?.promptTokens)
+        assertEquals(5, response.usage?.completionTokens)
+        assertEquals(null, response.error)
+    }
+
+    @Test
+    fun `解析純文字回應`() {
+        val text = """{"choices":[{"message":{"content":"2+2=4"}}]}"""
+        val response = parseAgentResponse(text)
+        assertEquals("2+2=4", response.text)
+        assertTrue(response.toolCalls.isEmpty())
+        assertEquals(null, response.error)
+    }
+
+    @Test
+    fun `arguments 回物件（非字串）時轉回 JSON 字串`() {
+        val text = """{"choices":[{"message":{"content":null,"tool_calls":[
+            {"id":"c","function":{"name":"project_read","arguments":{"source_id":3}}}
+            ]}}]}"""
+        val response = parseAgentResponse(text)
+        assertEquals(1, response.toolCalls.size)
+        assertTrue(response.toolCalls[0].argumentsJson.contains("3"))
+    }
+
+    @Test
+    fun `不是 JSON 時回 MalformedResponse`() {
+        val response = parseAgentResponse("not json at all")
+        assertNotNull(response.error)
+        assertEquals(LlmErrorKind.MalformedResponse, response.error?.kind)
+    }
+
+    @Test
+    fun `缺少 choices 時回 MalformedResponse`() {
+        val response = parseAgentResponse("""{"error":{"message":"boom"}}""")
+        assertEquals(LlmErrorKind.MalformedResponse, response.error?.kind)
+    }
+}

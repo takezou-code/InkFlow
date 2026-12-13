@@ -459,7 +459,8 @@ object LocalAiClient {
         emit(LocalAiEvent.Done(normalized))
     }
 
-    private fun open(config: LocalAiConfig, path: String, method: String): HttpURLConnection {
+    /** 開連線：timeout 與 Authorization 都在這裡，串流與 agent provider 共用同一條規則。 */
+    internal fun open(config: LocalAiConfig, path: String, method: String): HttpURLConnection {
         val conn = URL(config.baseUrl.trimEnd('/') + path).openConnection() as HttpURLConnection
         conn.requestMethod = method
         conn.connectTimeout = CONNECT_TIMEOUT_MS
@@ -497,10 +498,10 @@ object LocalAiClient {
         return gson.toJson(root)
     }
 
-    private fun readAll(stream: InputStream?): String =
+    internal fun readAll(stream: InputStream?): String =
         stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
 
-    private fun errorSuffix(text: String): String {
+    internal fun errorSuffix(text: String): String {
         if (text.isBlank()) return ""
         val msg = runCatching {
             JsonParser.parseString(text).asJsonObject
@@ -509,7 +510,7 @@ object LocalAiClient {
         return "：${msg.take(300)}"
     }
 
-    private fun friendlyError(t: Throwable): String = when (t) {
+    internal fun friendlyError(t: Throwable): String = when (t) {
         is java.net.UnknownHostException -> "找不到伺服器：${t.message.orEmpty()}"
         is java.net.ConnectException -> "連線被拒絕：平板連得到這個位址嗎？"
         is java.net.SocketTimeoutException -> "連線逾時：模型可能正在載入，稍後再試"
