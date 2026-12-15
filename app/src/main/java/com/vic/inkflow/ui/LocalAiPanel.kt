@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -597,8 +599,29 @@ internal fun LocalAiPanel(
             .fillMaxSize()
             .imePadding()
     ) {
-        // 標頭列已拆解：模型選擇＋重新整理搬到頂欄 AI 區（編輯器層持有），
-        // 剩下的狀態文字直接貼在逐字稿上方（沒有狀態時整列消失，回覆區吃滿）。
+        // 版面收斂（專業 AI 版式）：控制只剩上下各一條 36dp 瘦列，中間整塊給回覆。
+        // 上列＝目前對話（點了開浮層清單）＋新對話；下列＝上下文開關 chips（單行可橫捲）。
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val currentTitle = conversations.firstOrNull { it.id == conversationId }?.title
+                ?: if (conversationId == 0L) "新的對話" else "對話中"
+            GlassTextButton(
+                text = "${currentTitle.take(24)} ▾",
+                onClick = { showConversations = !showConversations },
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.weight(1f))
+            GlassTextButton(
+                text = "＋ 新對話",
+                onClick = { clearConversation() },
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+        // 狀態文字直接貼在逐字稿上方（沒有狀態時整列消失，回覆區吃滿）。
         status?.let { text ->
             Text(
                 text = text,
@@ -608,30 +631,103 @@ internal fun LocalAiPanel(
                 )
                     MaterialTheme.colorScheme.onSurfaceVariant
                 else MaterialTheme.colorScheme.error,
-                maxLines = 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
             )
         }
 
-        AiChatTranscript(
-            messages = messages,
-            summary = summaryText,
-            isDarkTheme = isDarkTheme,
-            onAction = { id, action ->
-                when (action) {
-                    "regen" -> regenerate(id)
-                    "menu" -> { menuMessage = messages.firstOrNull { it.chatId() == id } }
-                    "delete" -> deleteMessage(id)
-                    "append" -> {
-                        val m = messages.firstOrNull { it.chatId() == id }
-                        if (m != null && m.content.isNotBlank()) onAppend(m.content)
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            AiChatTranscript(
+                messages = messages,
+                summary = summaryText,
+                isDarkTheme = isDarkTheme,
+                onAction = { id, action ->
+                    when (action) {
+                        "regen" -> regenerate(id)
+                        "menu" -> { menuMessage = messages.firstOrNull { it.chatId() == id } }
+                        "delete" -> deleteMessage(id)
+                        "append" -> {
+                            val m = messages.firstOrNull { it.chatId() == id }
+                            if (m != null && m.content.isNotBlank()) onAppend(m.content)
+                        }
+                    }
+                },
+                onCopy = { text -> copyToClipboard(text) },
+                modifier = Modifier.fillMaxSize()
+            )
+
+            // 對話清單浮層：蓋在逐字稿上方，不推擠版面（舊版是行內展開吃掉 220dp）。
+            if (showConversations) {
+                val currentId = conversationId
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable { showConversations = false }
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .fillMaxWidth(0.88f)
+                            .heightIn(max = 320.dp)
+                            .padding(8.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.97f))
+                            .clickable { }
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        if (conversations.isEmpty()) {
+                            Text(
+                                text = "還沒有舊對話；送出第一則訊息後這裡會開始累積。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 6.dp)
+                            )
+                        }
+                        conversations.forEach { conversation ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(MaterialTheme.shapes.medium)
+                                    .clickable {
+                                        showConversations = false
+                                        if (conversation.id != currentId) {
+                                            stop()
+                                            compactionJob?.cancel()
+                                            messages.clear()
+                                            summaryText = null
+                                            hiddenProposal = null
+                                            status = null
+                                            onSwitchConversation(conversation.id)
+                                        }
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = conversation.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (conversation.id == currentId) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                GlassTextButton(
+                                    text = "⋯",
+                                    onClick = { menuConversation = conversation },
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
-            },
-            onCopy = { text -> copyToClipboard(text) },
-            modifier = Modifier.weight(1f).fillMaxWidth()
-        )
+            }
+        }
 
         if (proposalVisible) {
             Column(
@@ -731,111 +827,34 @@ internal fun LocalAiPanel(
             }
         }
 
-        // ── 對話清單（M6）：內嵌展開，不是選單——玻璃選單實底只給核可的四處。─────
-        if (showConversations) {
-            val currentId = conversationId
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 220.dp)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 8.dp, vertical = 2.dp)
-            ) {
-                if (conversations.isEmpty()) {
-                    Text(
-                        text = "還沒有舊對話；送出第一則訊息後這裡會開始累積。",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 6.dp)
-                    )
-                }
-                conversations.forEach { conversation ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(MaterialTheme.shapes.medium)
-                            .clickable {
-                                showConversations = false
-                                if (conversation.id != currentId) {
-                                    stop()
-                                    compactionJob?.cancel()
-                                    messages.clear()
-                                    summaryText = null
-                                    hiddenProposal = null
-                                    status = null
-                                    onSwitchConversation(conversation.id)
-                                }
-                            }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = conversation.title,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (conversation.id == currentId) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        GlassTextButton(
-                            text = "⋯",
-                            onClick = { menuConversation = conversation },
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-        }
-
-        // Context chips（「新對話」是面板自己的操作，留在這排；模型選擇已搬到頂欄。）
+        // 上下文 chips：單行、可橫捲，標籤固定短名、開關狀態只看顏色（專業 AI 版式）。
+        // 對話切換與新對話已搬到上面那列；這排只剩「這輪帶什麼上下文」。
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp),
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            val currentTitle = conversations.firstOrNull { it.id == conversationId }?.title
-                ?: if (conversationId == 0L) "新的對話" else "對話"
             GlassTextButton(
-                text = "$currentTitle ▾",
-                onClick = { showConversations = !showConversations },
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            GlassTextButton(
-                text = "新對話",
-                onClick = { clearConversation() },
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.width(4.dp))
-            GlassTextButton(
-                text = when {
-                    !includeFullDoc -> "附上文件"
-                    fullDocExcerpt -> "已附文件（節錄 ${fullDocChars} 字）"
-                    else -> "已附上文件（${fullDocChars} 字）"
-                },
+                text = "附上文件",
                 onClick = { includeFullDoc = !includeFullDoc },
                 color = if (includeFullDoc) MaterialTheme.colorScheme.primary
                 else MaterialTheme.colorScheme.onSurfaceVariant
             )
             if (selection.isNotBlank()) {
-                Spacer(Modifier.width(4.dp))
                 GlassTextButton(
-                    text = "引用選取 ${selection.length} 字 ×",
+                    text = "引用 ${selection.length} 字 ×",
                     onClick = { selection = "" },
                     color = MaterialTheme.colorScheme.primary
                 )
             }
             if (projectFolderId != null && (chipProjectBlock?.sourceCount ?: 0) > 0) {
-                Spacer(Modifier.width(4.dp))
                 GlassTextButton(
                     text = if (includeProject) {
-                        "專案：${projectFolderName ?: "資料夾"}（${chipProjectBlock!!.sourceCount} 份）"
+                        "專案·${chipProjectBlock!!.sourceCount}份"
                     } else {
-                        "專案已關"
+                        "專案關"
                     },
                     onClick = { includeProject = !includeProject },
                     color = if (includeProject) MaterialTheme.colorScheme.primary
@@ -845,20 +864,19 @@ internal fun LocalAiPanel(
             if (projectFolderId != null && runProjectAgent != null &&
                 (chipProjectBlock?.sourceCount ?: 0) > 0
             ) {
-                Spacer(Modifier.width(4.dp))
                 GlassTextButton(
-                    text = if (useAgent) "AI 自動讀筆記" else "自動讀筆記關",
+                    text = "自動讀筆記",
                     onClick = { useAgent = !useAgent },
                     color = if (useAgent) MaterialTheme.colorScheme.primary
                     else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Spacer(Modifier.weight(1f))
             if (includeFullDoc && fullDocExcerpt) {
                 Text(
                     text = "文件很長，只附前後段",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.error
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(start = 8.dp)
                 )
             }
         }

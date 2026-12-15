@@ -458,6 +458,68 @@ class AgentLoopTest {
         assertTrue(outcome.steps.filterIsInstance<AgentStep.Warning>().isNotEmpty())
     }
 
+    @Test
+    fun `identical tool calls are executed only once`() = runTest {
+        // 實測燒 token 的模式：模型每輪把同一組搜尋重跑。第二次同參數不執行，
+        // 只回一封短訊，工具本體只跑一次。
+        val provider = ScriptedProvider(
+            listOf(
+                nativeCall("renderPage", """{"page":1}"""),
+                nativeCall("renderPage", """{"page":1}"""),
+                nativeDone(),
+                noteAnswer()
+            ),
+            supportsToolCalls = true
+        )
+        val tool = RecordingTool()
+        AgentLoop(provider, listOf(tool)).run(goal())
+
+        assertEquals(1, tool.calls.size)
+        // 第三次 gather 的 prompt 帶著「已執行過」的短訊，模型才知道要換法。
+        assertTrue(
+            provider.requests[2].userPrompt.contains("已執行過"),
+            provider.requests[2].userPrompt
+        )
+    }
+
+    @Test
+    fun `a non-JSON compose answer is salvaged in answer mode`() = runTest {
+        // NVIDIA 小模型沒照 schema 回 JSON、重試還回空字串：資料都讀到了，
+        // 第一次的非空原文要留下來直接作答，而不是整輪失敗。
+        val plain = "電容的電壓不能突變，電流可以突變，所以電壓必須連續。（《電子學》 p.12）"
+        val provider = ScriptedProvider(
+            listOf(
+                nativeCall("renderPage", """{"page":1}"""),
+                nativeDone(),
+                LlmResponse(text = plain),
+                LlmResponse(text = "")
+            ),
+            supportsToolCalls = true
+        )
+        val outcome = AgentLoop(provider, listOf(RecordingTool()), answerMode = true)
+            .run(AgentGoal(instruction = "電容電壓可以突變嗎？"))
+
+        val answer = assertNotNull(outcome.answer)
+        assertEquals(plain, answer.markdown)
+        assertNull(outcome.failure)
+    }
+
+    @Test
+    fun `salvage does not rescue broken JSON objects or blank answers`() = runTest {
+        val provider = ScriptedProvider(
+            listOf(
+                stepGathered(),
+                LlmResponse(text = """{"answer_md":"   ","citations":[]}"""),
+                LlmResponse(text = """{"answer_md":"   ","citations":[]}""")
+            )
+        )
+        val outcome = AgentLoop(provider, emptyList(), answerMode = true)
+            .run(AgentGoal(instruction = "電容電壓可以突變嗎？"))
+
+        assertNull(outcome.answer)
+        assertNotNull(outcome.failure)
+    }
+
     /** Basalt's way of saying "nothing more to look at". */
     private fun nativeDone(): LlmResponse = LlmResponse(text = "GATHERED")
 
