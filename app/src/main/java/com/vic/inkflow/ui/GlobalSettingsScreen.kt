@@ -723,7 +723,7 @@ fun GlobalSettingsScreen(
 
                 // ===== 本地模型（OpenAI 相容 API）===========================
                 SettingsSection("本地模型（OpenAI 相容）", isDarkSettings) {
-                    SettingsHint("OpenAI 相容的 /v1 端點（Basalt／LM Studio／Ollama）。Flow 編輯器的「本地」面板會用它；平板要連得到這個位址（Tailscale 或區網）。NVIDIA 在同一個設定對話框下半部：填 nvapi key 後，抽屜來源循環會多 NVIDIA 一站可切換。")
+                    SettingsHint("OpenAI 相容的 /v1 端點（Basalt／LM Studio／Ollama）。Flow 編輯器的「本地」面板會用它；平板要連得到這個位址（Tailscale 或區網）。")
                     SettingsValueRow(
                         title = localAiSavedModel.ifBlank { "尚未設定模型" },
                         subtitle = localAiSavedBase.ifBlank { "尚未設定伺服器" },
@@ -732,13 +732,51 @@ fun GlobalSettingsScreen(
                             localAiBaseInput = localAiSavedBase
                             localAiModelInput = localAiSavedModel
                             localAiKeyInput = prefs.getString(KEY_LOCAL_AI_API_KEY, "").orEmpty()
-                            nvidiaModelInput =
-                                prefs.getString(KEY_NVIDIA_MODEL, DEFAULT_NVIDIA_MODEL)
-                                    ?: DEFAULT_NVIDIA_MODEL
-                            nvidiaKeyInput = prefs.getString(KEY_NVIDIA_API_KEY, "").orEmpty()
                             localAiTest = null
                             localAiEditing = true
                         }
+                    )
+                }
+
+                // ===== NVIDIA（雲端 OpenAI 相容）============================
+                // 欄位直接放在頁面上：打字就存（apply），不用開對話框、不用按儲存。
+                SettingsSection("NVIDIA（雲端 API）", isDarkSettings) {
+                    SettingsHint("build.nvidia.com 的免費額度（約 40 RPM）。填了 nvapi key 這一站就存在：Flow 抽屜右上角小圓鈕循環會多 NVIDIA（閃電圖示），聊天與 agent 讀筆記都會跟著用它。端點固定 integrate.api.nvidia.com/v1。")
+                    androidx.compose.material3.OutlinedTextField(
+                        value = nvidiaModelInput,
+                        onValueChange = { value ->
+                            nvidiaModelInput = value
+                            prefs.edit()
+                                .putString(
+                                    KEY_NVIDIA_MODEL,
+                                    value.trim().ifBlank { DEFAULT_NVIDIA_MODEL }
+                                )
+                                .apply()
+                        },
+                        singleLine = true,
+                        label = { Text("模型 ID") },
+                        supportingText = { Text("預設 meta/llama-3.3-70b-instruct（支援工具呼叫）；切到 NVIDIA 後可在面板頂部換模型") },
+                        colors = glassFieldColors(isDarkSettings),
+                        shape = ShapeLg,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)
+                    )
+                    androidx.compose.material3.OutlinedTextField(
+                        value = nvidiaKeyInput,
+                        onValueChange = { value ->
+                            nvidiaKeyInput = value
+                            prefs.edit().putString(KEY_NVIDIA_API_KEY, value.trim()).apply()
+                        },
+                        singleLine = true,
+                        label = { Text("API Key（nvapi-…）") },
+                        supportingText = {
+                            Text(
+                                if (nvidiaKeyInput.isNotBlank()) "已啟用：Flow 抽屜可切換到 NVIDIA"
+                                else "留白 = 不啟用這一站"
+                            )
+                        },
+                        colors = glassFieldColors(isDarkSettings),
+                        shape = ShapeLg,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)
                     )
                 }
 
@@ -1276,29 +1314,6 @@ fun GlobalSettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Text(
-                        text = "NVIDIA（雲端，選填）：填了 nvapi key，Flow 抽屜的來源循環就會多一站可切換",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    androidx.compose.material3.OutlinedTextField(
-                        value = nvidiaModelInput,
-                        onValueChange = { nvidiaModelInput = it },
-                        singleLine = true,
-                        label = { Text("NVIDIA 模型 ID（例如 meta/llama-3.3-70b-instruct）") },
-                        colors = glassFieldColors(isDarkSettings),
-                        shape = ShapeLg,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    androidx.compose.material3.OutlinedTextField(
-                        value = nvidiaKeyInput,
-                        onValueChange = { nvidiaKeyInput = it },
-                        singleLine = true,
-                        label = { Text("NVIDIA API Key（nvapi-…，留白 = 不啟用）") },
-                        colors = glassFieldColors(isDarkSettings),
-                        shape = ShapeLg,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Text(
                         text = "思考強度（越低越快；文件寫作建議「快速」）",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1379,11 +1394,6 @@ fun GlobalSettingsScreen(
                             .putString(KEY_LOCAL_AI_MODEL, model)
                             .putString(KEY_LOCAL_AI_API_KEY, localAiKeyInput.trim())
                             .putString(KEY_LOCAL_AI_EFFORT, localAiEffort)
-                            .putString(
-                                KEY_NVIDIA_MODEL,
-                                nvidiaModelInput.trim().ifBlank { DEFAULT_NVIDIA_MODEL }
-                            )
-                            .putString(KEY_NVIDIA_API_KEY, nvidiaKeyInput.trim())
                             .apply()
                         localAiSavedBase = base
                         localAiSavedModel = model
