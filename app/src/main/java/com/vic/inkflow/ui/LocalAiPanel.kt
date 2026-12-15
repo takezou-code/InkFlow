@@ -15,8 +15,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -604,28 +606,8 @@ internal fun LocalAiPanel(
             .fillMaxSize()
             .imePadding()
     ) {
-        // 版面收斂（專業 AI 版式）：控制只剩上下各一條 36dp 瘦列，中間整塊給回覆。
-        // 上列＝目前對話（點了從左側滑出歷史）＋新對話；輸入區的「帶入內容」鈕開小浮層（不常駐）。
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val currentTitle = conversations.firstOrNull { it.id == conversationId }?.title
-                ?: if (conversationId == 0L) "新的對話" else "對話中"
-            GlassTextButton(
-                text = "${currentTitle.take(24)} ▾",
-                onClick = { showConversations = !showConversations },
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Spacer(Modifier.weight(1f))
-            GlassTextButton(
-                text = "＋ 新對話",
-                onClick = { clearConversation() },
-                color = MaterialTheme.colorScheme.primary
-            )
-        }
+        // 版面收斂：不再有一整列給對話切換——改成浮在逐字稿左上角的徽章（見下方 Box），
+        // 點了展開左側歷史側邊欄（裡面有新對話與先前的對話清單）。
         // 狀態文字直接貼在逐字稿上方（沒有狀態時整列消失，回覆區吃滿）。
         status?.let { text ->
             Text(
@@ -661,6 +643,32 @@ internal fun LocalAiPanel(
                 onCopy = { text -> copyToClipboard(text) },
                 modifier = Modifier.fillMaxSize()
             )
+
+            // 浮動徽章：只佔逐字稿左上角一小塊，不佔一整列；點了展開左側歷史側邊欄。
+            val currentTitle = conversations.firstOrNull { it.id == conversationId }?.title
+                ?: if (conversationId == 0L) "新的對話" else "對話中"
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(10.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.88f))
+                    .border(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                        RoundedCornerShape(999.dp)
+                    )
+                    .clickable { showConversations = true }
+                    .padding(horizontal = 12.dp, vertical = 7.dp)
+            ) {
+                Text(
+                    text = "${currentTitle.take(16)} ▾",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
             // 對話歷史：從左側滑出的側邊欄（照 ChatGPT 的版式，不用下拉選單）。
             // 蓋住逐字稿左側、不推擠版面；點外面關閉。
@@ -929,31 +937,26 @@ internal fun LocalAiPanel(
             }
         }
 
-        // 輸入區：有框的盒子，和逐字稿明顯分開。左邊「帶入內容」鈕開小浮層收三個開關（不常駐、不全螢幕）。
-        Row(
+        // 輸入區：有框的盒子，和逐字稿明顯分開。「帶入內容」是貼在外框左上角的徽章，
+        // 不佔輸入空間；點開是貼著輸入區的小浮層（不全螢幕）。送出鈕與輸入框等高置中。
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp, vertical = 6.dp)
-                .clip(RoundedCornerShape(22.dp))
-                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.5f))
-                .border(
-                    1.dp,
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                    RoundedCornerShape(22.dp)
-                )
-                .padding(horizontal = 4.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
         ) {
-            ComposerChip(
-                text = "帶入內容",
-                onClick = { showContextPopover = !showContextPopover },
-                active = showContextPopover,
-                color = if (showContextPopover) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                }
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.5f))
+                    .border(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                        RoundedCornerShape(22.dp)
+                    )
+                    .padding(start = 6.dp, end = 6.dp, top = 12.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
             androidx.compose.material3.TextField(
                 value = input,
                 onValueChange = { input = it },
@@ -992,6 +995,38 @@ internal fun LocalAiPanel(
                     enabled = input.isNotBlank() && config.ready,
                     active = true,
                     color = MaterialTheme.colorScheme.primary
+                )
+            }
+            }
+            // 「帶入內容」徽章：貼在外框左上角的邊緣上，像標籤一樣掛在那裡。
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .offset(x = 14.dp, y = (-9).dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(
+                        if (showContextPopover) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                        } else {
+                            MaterialTheme.colorScheme.surface.copy(alpha = 0.95f)
+                        }
+                    )
+                    .border(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                        RoundedCornerShape(999.dp)
+                    )
+                    .clickable { showContextPopover = !showContextPopover }
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = "帶入內容",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (showContextPopover) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
                 )
             }
         }
@@ -1215,13 +1250,14 @@ private fun ComposerChip(
 ) {
     Box(
         modifier = modifier
+            .height(38.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(
                 if (active) color.copy(alpha = 0.18f)
                 else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
             )
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 9.dp),
+            .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
