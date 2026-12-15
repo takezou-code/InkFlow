@@ -942,11 +942,12 @@ internal fun LocalAiPanel(
                     RoundedCornerShape(22.dp)
                 )
                 .padding(horizontal = 4.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.Bottom
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            GlassTextButton(
+            ComposerChip(
                 text = "帶入內容",
                 onClick = { showContextPopover = !showContextPopover },
+                active = showContextPopover,
                 color = if (showContextPopover) {
                     MaterialTheme.colorScheme.primary
                 } else {
@@ -978,16 +979,18 @@ internal fun LocalAiPanel(
                 modifier = Modifier.weight(1f)
             )
             if (sending) {
-                GlassTextButton(
+                ComposerChip(
                     text = "停止",
                     onClick = { stop() },
+                    active = true,
                     color = MaterialTheme.colorScheme.error
                 )
             } else {
-                GlassTextButton(
+                ComposerChip(
                     text = "送出",
                     onClick = { send() },
                     enabled = input.isNotBlank() && config.ready,
+                    active = true,
                     color = MaterialTheme.colorScheme.primary
                 )
             }
@@ -1193,6 +1196,41 @@ internal fun buildEditPrompt(doc: String, instruction: String): String = buildSt
     appendLine("修改指令：")
     appendLine(instruction)
     append("只輸出取代區塊；SEARCH 必須逐字複製上面文件裡的原文。")
+}
+
+/**
+ * 輸入區的小鈕（pill）：文字置中、圓角膠囊、狀態靠底色。
+ *
+ * 不用 GlassTextButton 的原因：它是要對話框用的、強制圓形裁切（CircleShape），
+ * 套在輸入框旁邊的鈕上會變成「符號卡在圓裡」的怪樣子（2026-12-15 實測回報）。
+ */
+@Composable
+private fun ComposerChip(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    active: Boolean = false,
+    color: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.primary
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(
+                if (active) color.copy(alpha = 0.18f)
+                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+            )
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelLarge,
+            color = color.copy(alpha = if (enabled) 1f else 0.38f),
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+        )
+    }
 }
 
 /** 「帶入內容」浮層裡的一列開關：標題短名＋一句話說明＋Switch；失效時整列灰顯。 */

@@ -40,6 +40,23 @@ const transcript = document.getElementById('transcript');
 if (!transcript) throw new Error('ai.html 缺少 #transcript');
 
 const store = new Map<string, AiMessage>();
+
+// 訊息 ⋯ 的小浮層選單（貼著按鈕，不跳全螢幕對話框）；同一時間只開一個。
+let openPopMenu: HTMLElement | null = null;
+function closePopMenu(): void {
+  openPopMenu?.remove();
+  openPopMenu = null;
+}
+document.addEventListener(
+  'pointerdown',
+  (ev) => {
+    if (!openPopMenu) return;
+    const t = ev.target as HTMLElement;
+    if (openPopMenu.contains(t) || t.closest('.ai-more')) return;
+    closePopMenu();
+  },
+  true
+);
 let emptyHint = '問 AI 任何問題；回覆可以寫入這份 Flow 文件。';
 
 function messageElement(m: AiMessage): HTMLElement {
@@ -123,14 +140,58 @@ function messageElement(m: AiMessage): HTMLElement {
   el.appendChild(bubble);
 
   if (m.role === 'assistant' && m.kind !== 'edit' && m.content && !m.streaming) {
-    // 動作不常駐佔版面：只留右側一顆 ⋯，點了走原生選單（複製／重新生成／寫入 Flow／刪除）。
+    // 動作不常駐佔版面：右側一顆小圓鈕（三點），點了開貼著按鈕的小浮層選單，
+    // 不經過原生全螢幕對話框；選項做完照走原本的橋（copy／regen／append／delete）。
     const more = document.createElement('button');
     more.type = 'button';
     more.className = 'ai-more';
-    more.textContent = '⋯';
     more.setAttribute('aria-label', '更多操作');
+    for (let i = 0; i < 3; i++) {
+      const dot = document.createElement('span');
+      dot.className = 'dot';
+      more.appendChild(dot);
+    }
     more.addEventListener('click', () => {
-      window.aiChatBridge?.action(m.id, 'menu');
+      if (openPopMenu?.dataset.forId === m.id) {
+        closePopMenu();
+        return;
+      }
+      closePopMenu();
+      const menu = document.createElement('div');
+      menu.className = 'ai-popmenu';
+      menu.dataset.forId = m.id;
+      const items: Array<{ label: string; danger?: boolean; run: () => void }> = [
+        {
+          label: '複製',
+          run: () => {
+            try {
+              window.aiChatBridge?.copy(m.content);
+            } catch {
+              // 原生橋不存在時不做事（dev 瀏覽器）。
+            }
+          },
+        },
+        { label: '重新生成', run: () => window.aiChatBridge?.action(m.id, 'regen') },
+        { label: '寫入 Flow', run: () => window.aiChatBridge?.action(m.id, 'append') },
+        {
+          label: '刪除這則訊息',
+          danger: true,
+          run: () => window.aiChatBridge?.action(m.id, 'delete'),
+        },
+      ];
+      for (const item of items) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'ai-popitem' + (item.danger ? ' danger' : '');
+        b.textContent = item.label;
+        b.addEventListener('click', () => {
+          closePopMenu();
+          item.run();
+        });
+        menu.appendChild(b);
+      }
+      el.appendChild(menu);
+      openPopMenu = menu;
     });
     el.appendChild(more);
   }

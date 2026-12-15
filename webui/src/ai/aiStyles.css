@@ -172,27 +172,78 @@ body {
   color: #f85149;
 }
 
-/* 訊息動作收進右側單顆 ⋯（不常駐佔版面）；點了開原生選單。 */
+/* 訊息動作收進右側小圓鈕（三點置中，不常駐佔版面）；點了開貼著按鈕的小浮層。 */
 .ai-more {
   position: absolute;
   top: 2px;
-  right: -12px;
-  width: 26px;
-  height: 26px;
+  right: -38px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   display: flex;
   align-items: center;
   justify-content: center;
+  gap: 3px;
   border-radius: 999px;
-  border: 1px solid rgba(127, 127, 127, 0.35);
-  background: rgba(127, 127, 127, 0.08);
+  border: 1px solid rgba(127, 127, 127, 0.3);
+  background: rgba(127, 127, 127, 0.1);
   color: inherit;
-  font-size: 15px;
-  line-height: 1;
-  opacity: 0.75;
+  opacity: 0.8;
+  cursor: pointer;
+}
+
+.ai-more .dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: currentColor;
 }
 
 .ai-more:active {
-  background: rgba(127, 127, 127, 0.22);
+  background: rgba(127, 127, 127, 0.24);
   opacity: 1;
+}
+
+.ai-popmenu {
+  position: absolute;
+  top: 34px;
+  right: -38px;
+  z-index: 40;
+  min-width: 168px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-radius: 14px;
+  border: 1px solid rgba(127, 127, 127, 0.38);
+  background: #ffffff;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
+}
+
+:root[data-theme='dark'] .ai-popmenu {
+  background: #21262d;
+}
+
+.ai-popitem {
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.ai-popitem:active {
+  background: rgba(127, 127, 127, 0.18);
+}
+
+.ai-popitem.danger {
+  color: #cf222e;
+}
+
+:root[data-theme='dark'] .ai-popitem.danger {
+  color: #f85149;
 }
