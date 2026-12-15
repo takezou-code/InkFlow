@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.outlined.Add
@@ -33,9 +34,12 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.HighlightAlt
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Print
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -103,6 +107,20 @@ internal fun FlowEditorTopBar(
     onExport: () -> Unit,
     onPrint: () -> Unit,
     onAi: () -> Unit,
+    // ── AI 區（抽屜開著才顯示；控制從抽屜搬上來，抽屜只剩回覆內容最大化）──
+    /** 目前來源：0=本地 1=網頁 2=NVIDIA */
+    aiSource: Int = 0,
+    /** API 站目前模型名（頂欄模型下拉顯示用，太長在這裡截斷） */
+    aiModelName: String = "",
+    aiModels: List<String> = emptyList(),
+    aiModelsLoading: Boolean = false,
+    onPickAiModel: (String) -> Unit = {},
+    onRefreshAiModels: () -> Unit = {},
+    /** 網頁站：圈選中？ */
+    aiWebPickMode: Boolean = false,
+    onAiWebSendDoc: () -> Unit = {},
+    onAiWebPickToggle: () -> Unit = {},
+    onAiWebCollect: () -> Unit = {},
     onMenuRename: () -> Unit,
     onInputMode: () -> Unit,
     onDelete: () -> Unit,
@@ -112,6 +130,7 @@ internal fun FlowEditorTopBar(
     var titleDraft by remember { mutableStateOf(title) }
     var showMenu by remember { mutableStateOf(false) }
     var showWidth by remember { mutableStateOf(false) }
+    var modelMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(title) {
         if (!editingTitle) titleDraft = title
@@ -351,6 +370,79 @@ internal fun FlowEditorTopBar(
             }
 
             Spacer(Modifier.width(8.dp))
+
+            // ── AI 區（抽屜開著才出現）：API 站放模型下拉＋重新整理；
+            //    網頁站放送文件／圈選／讀取三顆小鈕（照 PDF 工具列匯入鈕的位置）。
+            if (aiOpen && aiSource != 1) {
+                Box(Modifier.widthIn(max = 190.dp)) {
+                    GlassTextButton(
+                        text = aiModelName.ifBlank { "選擇模型" }.let {
+                            if (it.length > 22) it.take(22) + "…" else it
+                        },
+                        onClick = { modelMenu = true },
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    SolidGlassMenu(
+                        expanded = modelMenu,
+                        onDismissRequest = { modelMenu = false },
+                        isDark = isDarkTheme
+                    ) {
+                        if (aiModels.isEmpty()) {
+                            GlassMenuItem(
+                                text = if (aiModelsLoading) "載入中…" else "沒有模型（點重新整理）",
+                                isDark = isDarkTheme,
+                                onClick = { modelMenu = false }
+                            )
+                        } else {
+                            aiModels.forEach { m ->
+                                GlassMenuItem(
+                                    text = if (m == aiModelName) "✓ $m" else m,
+                                    isDark = isDarkTheme,
+                                    onClick = {
+                                        onPickAiModel(m)
+                                        modelMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.width(2.dp))
+                EditorIconButton(
+                    onClick = onRefreshAiModels,
+                    isActive = false,
+                    icon = Icons.Outlined.Refresh,
+                    contentDescription = "重新整理模型清單",
+                    size = 32.dp
+                )
+                Spacer(Modifier.width(2.dp))
+            }
+            if (aiOpen && aiSource == 1) {
+                EditorIconButton(
+                    onClick = onAiWebSendDoc,
+                    isActive = false,
+                    icon = Icons.Outlined.DocumentScanner,
+                    contentDescription = "送文件給 AI 改（貼上不送出，在網站裡改指令再送）",
+                    size = 32.dp
+                )
+                Spacer(Modifier.width(2.dp))
+                EditorIconButton(
+                    onClick = onAiWebPickToggle,
+                    isActive = aiWebPickMode,
+                    icon = Icons.Outlined.HighlightAlt,
+                    contentDescription = if (aiWebPickMode) "完成圈選" else "圈選回覆",
+                    size = 32.dp
+                )
+                Spacer(Modifier.width(2.dp))
+                EditorIconButton(
+                    onClick = onAiWebCollect,
+                    isActive = false,
+                    icon = Icons.Filled.Download,
+                    contentDescription = "讀取回覆（抓回覆裡的編輯提案）",
+                    size = 32.dp
+                )
+                Spacer(Modifier.width(2.dp))
+            }
 
             // ── 右：檔案動作 ────────────────────────────────────────────────
             EditorIconButton(

@@ -497,6 +497,73 @@ fun FlowEditorScreen(
     var showAi by remember { mutableStateOf(false) }
     // 網頁 AI 的編輯指令：由抽屜按「送出」時組好，交給 AiWebPanel 自動注入並送出。
     var webEditRequest by remember { mutableStateOf<AiRequest?>(null) }
+
+    // ── AI 來源與 API 站設定（2026-12-15 提升到編輯器層）─────────────────────
+    // 頂欄的模型下拉與抽屜共用這份狀態：控制搬上頂欄後，抽屜裡就不再有標頭列。
+    // 來源：0=本地(Basalt 槽) 1=網頁 2=NVIDIA。初值與舊版相同：本地有設定就先本地。
+    var aiSource by remember(docId) {
+        mutableIntStateOf(if (LocalAiConfig.read(prefs).ready) 0 else 1)
+    }
+    var apiConfig by remember(docId, aiSource) {
+        mutableStateOf(
+            if (aiSource == 2) nvidiaLocalAiConfig(prefs) else LocalAiConfig.read(prefs)
+        )
+    }
+    var apiModels by remember { mutableStateOf<List<String>>(emptyList()) }
+    var apiModelsLoading by remember { mutableStateOf(false) }
+
+    fun loadApiModels() {
+        if (apiModelsLoading) return
+        val cfg = apiConfig
+        if (!cfg.ready) return
+        apiModelsLoading = true
+        scope.launch {
+            LocalAiClient.listModels(cfg).fold(
+                onSuccess = { list ->
+                    apiModels = list
+                    apiModelsLoading = false
+                    if (list.isEmpty()) {
+                        android.widget.Toast.makeText(
+                            context, "伺服器沒有可用模型", android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                },
+                onFailure = { e ->
+                    apiModelsLoading = false
+                    android.widget.Toast.makeText(
+                        context, "連線失敗：${e.message}", android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            )
+        }
+    }
+
+    // 切站就拉該站的模型清單（頂欄下拉用）。
+    LaunchedEffect(aiSource) {
+        if (aiSource != 1) loadApiModels()
+    }
+
+    fun chooseApiModel(model: String) {
+        apiConfig = apiConfig.copy(model = model)
+        prefs.edit()
+            .putString(if (aiSource == 2) KEY_NVIDIA_MODEL else KEY_LOCAL_AI_MODEL, model)
+            .apply()
+    }
+
+    // 網頁圈選／提案狀態（操作鈕在頂欄，提案覆蓋卡仍畫在抽屜裡）。
+    var aiPickMode by remember { mutableStateOf(false) }
+    val aiPickEnterId = remember { mutableIntStateOf(0) }
+    val aiPickCollectId = remember { mutableIntStateOf(0) }
+    var collectAllId by remember { mutableIntStateOf(0) }
+    var webProposal by remember { mutableStateOf<List<FlowEditBlock>>(emptyList()) }
+    var webProposalId by remember { mutableStateOf(0L) }
+    var webProposalDoc by remember { mutableStateOf("") }
+    var showWebProposal by remember { mutableStateOf(false) }
+
+    LaunchedEffect(aiSource) {
+        aiPickMode = false
+        showWebProposal = false
+    }
     // 本地模型（OpenAI 相容 API）與網頁 AI 並存；有設定就預設用本地。
     // 對話留在 FlowEditorScreen 這一層：AI 面板關掉再開還在（並持久化在 Room）。
     val localAiMessages = remember { mutableStateListOf<LocalChatMessage>() }
@@ -615,15 +682,17 @@ fun FlowEditorScreen(
         Handler(Looper.getMainLooper()).postDelayed({ finish("") }, 1_500)
     }
 
-    // 送網頁 AI：把格式說明＋整份文件＋指令包成一個 prompt，由 AiWebPanel 注入並送出。
-    fun sendWebEdit(instruction: String) {
+    // 送網頁 AI：把格式說明＋整份文件＋指令包成一個 prompt，由 AiWebPanel 注入。
+    // autoSend=true 直接送出；false 只貼上不送（頂欄「送文件」鈕用，照 PDF 整頁送 AI：
+    // 在網站輸入框改好指令再自己送）。
+    fun sendWebEdit(instruction: String, autoSend: Boolean = true) {
         scope.launch {
             val doc = readDocText()
             webEditRequest = AiRequest(
                 id = System.nanoTime(),
                 action = AiAction.SEND_PROMPT,
                 prompt = buildWebEditPrompt(doc, instruction),
-                autoSend = true
+                autoSend = autoSend
             )
         }
     }
@@ -663,6 +732,44 @@ fun FlowEditorScreen(
             scope.launch {
                 runCatching { repos.flowAiMessages.setApplied(current.dbId, applied) }
             }
+        }
+    }
+
+    // 網頁提案覆蓋卡的文件快照（提案產生時讀一次，套用比對用）。
+    LaunchedEffect(showWebProposal) {
+        if (showWebProposal) {
+            webProposalDoc = runCatching { readDocText() }.getOrDefault("")
+        }
+    }
+
+    /** 網頁回覆抓回來：有區塊就建訊息掛提案卡，沒區塊就提示（不靜默）。 */
+    fun onWebCollected(blocks: List<FlowEditBlock>, rawText: String) {
+        if (blocks.isEmpty()) {
+            android.widget.Toast.makeText(
+                context,
+                "沒有解析到可套用的編輯；請確認 AI 回了 SEARCH/REPLACE 區塊。",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        val message = LocalChatMessage(
+            role = "assistant",
+            content = rawText,
+            kind = "edit",
+            editsJson = FlowEditBlocks.encode(blocks)
+        )
+        localAiMessages.add(message)
+        persistAiMessage(message)
+        webProposalId = message.id
+        webProposal = blocks
+        showWebProposal = true
+    }
+
+    fun onWebProposalApply(indices: List<Int>) {
+        val chosen = indices.mapNotNull { webProposal.getOrNull(it) }
+        if (chosen.isNotEmpty()) {
+            applyAiEdits(FlowEditBlocks.encode(chosen))
+            localAiMessages.firstOrNull { it.id == webProposalId }?.let { markAiApplied(it) }
         }
     }
 
@@ -747,6 +854,27 @@ fun FlowEditorScreen(
                 onExport = { exportMarkdown() },
                 onPrint = { printPage() },
                 onAi = { showAi = !showAi },
+                aiSource = aiSource,
+                aiModelName = apiConfig.model,
+                aiModels = apiModels,
+                aiModelsLoading = apiModelsLoading,
+                onPickAiModel = { chooseApiModel(it) },
+                onRefreshAiModels = { loadApiModels() },
+                aiWebPickMode = aiPickMode,
+                onAiWebSendDoc = {
+                    // 照 PDF「整頁送 AI」：只貼上不送出，在網站輸入框改好指令再自己送。
+                    sendWebEdit("（寫下你想怎麼改這份文件，例如：把第二段改短）", autoSend = false)
+                },
+                onAiWebPickToggle = {
+                    if (aiPickMode) {
+                        aiPickMode = false
+                        aiPickCollectId.intValue++
+                    } else {
+                        aiPickMode = true
+                        aiPickEnterId.intValue++
+                    }
+                },
+                onAiWebCollect = { collectAllId++ },
                 onMenuRename = {
                     renameInput = title
                     showRename = true
@@ -837,7 +965,9 @@ fun FlowEditorScreen(
                 onClose = { showAi = false },
                 prefs = prefs,
                 isDarkTheme = isDarkTheme,
-                initialSource = if (LocalAiConfig.read(prefs).ready) 0 else 1,
+                source = aiSource,
+                onSourceChange = { aiSource = it },
+                apiConfig = apiConfig,
                 localMessages = localAiMessages,
                 readDoc = { readDocText() },
                 readSelection = { readSelectionText() },
@@ -900,7 +1030,17 @@ fun FlowEditorScreen(
                 },
                 webEditRequest = webEditRequest,
                 onWebEditRequestConsumed = { webEditRequest = null },
-                onWebEditSend = { sendWebEdit(it) },
+                aiPickMode = aiPickMode,
+                onAiPickModeChange = { aiPickMode = it },
+                aiPickEnterId = aiPickEnterId.intValue,
+                aiPickCollectId = aiPickCollectId.intValue,
+                collectAllId = collectAllId,
+                webProposal = webProposal,
+                webProposalDoc = webProposalDoc,
+                showWebProposal = showWebProposal,
+                onShowWebProposalChange = { showWebProposal = it },
+                onWebCollected = { blocks, rawText -> onWebCollected(blocks, rawText) },
+                onWebProposalApply = { indices -> onWebProposalApply(indices) },
                 onPickedJson = { json -> appendPickedJson(json) },
                 aiScope = scope,
                 modifier = Modifier.fillMaxSize()

@@ -55,7 +55,6 @@ internal fun LocalAiPanel(
     prefs: SharedPreferences,
     isDarkTheme: Boolean,
     messages: SnapshotStateList<LocalChatMessage>,
-    editMode: Boolean,
     readDoc: suspend () -> String,
     readSelection: suspend () -> String,
     onAppend: (String) -> Unit,
@@ -72,19 +71,15 @@ internal fun LocalAiPanel(
     readProjectBlock: suspend (query: String) -> ProjectBlock = { ProjectBlock() },
     /** M5b-1：agent 自己讀筆記回答；null = 不提供（退回 M3 單次注入）。config 跟著面板目前的 API 站走。 */
     runProjectAgent: (suspend (instruction: String, config: LocalAiConfig, onProgress: (String) -> Unit) -> ProjectAgentResult)? = null,
-    /** 目前 API 站的設定（本地 Basalt 或 NVIDIA）；null = 自己讀本地槽（舊呼叫端相容）。 */
+    /** 目前 API 站的設定（本地 Basalt 或 NVIDIA，由編輯器層持有；模型選擇在頂欄，面板只管聊天）。 */
     apiConfig: LocalAiConfig? = null,
-    /** 模型選單選了模型要寫回哪個 pref key（跟著站走，兩站互不覆蓋）。 */
-    apiModelKey: String = KEY_LOCAL_AI_MODEL,
     onClear: () -> Unit,
     scope: kotlinx.coroutines.CoroutineScope,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    // 切站（apiConfig 換值）就換設定：模型選單會對新端點重拉（見下方 LaunchedEffect(config.baseUrl)）。
+    // 切站（apiConfig 換值）就換設定；模型清單由編輯器層拉（頂欄下拉用），面板不再自己拉。
     var config by remember(apiConfig) { mutableStateOf(apiConfig ?: LocalAiConfig.read(prefs)) }
-    var models by remember { mutableStateOf<List<String>>(emptyList()) }
-    var modelMenu by remember { mutableStateOf(false) }
     var input by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
@@ -127,24 +122,20 @@ internal fun LocalAiPanel(
         }
     }
 
-    LaunchedEffect(config.baseUrl) {
-        if (!config.ready) {
-            status = "請先到「設定 → 本地模型」填位址與模型"
-            return@LaunchedEffect
+    // 模型清單改由頂欄拉（編輯器層持有），這裡只在設定沒填好時給一句狀態，填好就收掉。
+    LaunchedEffect(config.ready) {
+        status = if (!config.ready) {
+            "請先到「設定 → 本地模型」填位址與模型"
+        } else if (status?.startsWith("請先到") == true) {
+            null
+        } else {
+            status
         }
-        status = "連線中…"
-        LocalAiClient.listModels(config).fold(
-            onSuccess = { list ->
-                models = list
-                status = if (list.isEmpty()) "伺服器沒有可用模型" else null
-            },
-            onFailure = { status = it.message }
-        )
     }
 
-    // 選取只在編輯模式有意義；手寫模式沒有可選文字，不假裝有。
-    LaunchedEffect(editMode, messages.size) {
-        selection = if (editMode) runCatching { readSelection() }.getOrDefault("") else ""
+    // 選取來源：webui 選取文字（手寫模式沒有可選文字，讀不到就當沒有）。
+    LaunchedEffect(messages.size) {
+        selection = runCatching { readSelection() }.getOrDefault("")
     }
 
     LaunchedEffect(includeFullDoc) {
@@ -154,11 +145,6 @@ internal fun LocalAiPanel(
             0
         }
         fullDocExcerpt = fullDocChars > AUTO_DOC_MAX_CHARS
-    }
-
-    fun chooseModel(model: String) {
-        config = config.copy(model = model)
-        prefs.edit().putString(apiModelKey, model).apply()
     }
 
     fun stop() {
@@ -225,8 +211,13 @@ internal fun LocalAiPanel(
         }
     }
 
-    /** 串流一輪助理回覆；[instruction] 是使用者這一輪說的話。 */
-    fun runAssistant(instruction: String, asEdit: Boolean) {
+    /**
+     * 串流一輪助理回覆；[instruction] 是使用者這一輪說的話。
+     *
+     * 單一模式（2026-12-15 合併）：永遠走對話組裝（system＋上下文＋歷史）；要改文件靠
+     * 回覆裡的 SEARCH/REPLACE 區塊，Done 時同一套解析自動變成編輯提案，不再分對話/編輯兩條路。
+     */
+    fun runAssistant(instruction: String) {
         if (!config.ready) {
             status = "請先到「設定 → 本地模型」填位址與模型"
             return
@@ -235,8 +226,7 @@ internal fun LocalAiPanel(
         messages.add(
             LocalChatMessage(
                 role = "assistant",
-                streaming = true,
-                kind = if (asEdit) "edit" else "chat"
+                streaming = true
             )
         )
         sending = true
@@ -256,10 +246,10 @@ internal fun LocalAiPanel(
                 )
             }
             try {
-                // M5b-1：agent 讀筆記（僅對話模式；編輯模式維持 SEARCH/REPLACE 流程）。
+                // M5b-1：agent 讀筆記。
                 // 可用條件與下方 chip 顯示同一組：專案開著、有 ready 來源、runner 有接上。
                 val agentRunner = runProjectAgent
-                if (!asEdit && useAgent && includeProject && projectFolderId != null &&
+                if (useAgent && includeProject && projectFolderId != null &&
                     agentRunner != null && (chipProjectBlock?.sourceCount ?: 0) > 0
                 ) {
                     status = "讀筆記中…"
@@ -304,20 +294,15 @@ internal fun LocalAiPanel(
                 }
 
                 val doc = runCatching { readDoc() }.getOrDefault("")
-                val selected = if (asEdit) "" else runCatching { readSelection() }.getOrDefault("")
-                // Project 上下文（概覽＋搜尋片段）：只在對話模式注入；編輯模式維持全文流程。
-                val projectBlock = if (!asEdit && includeProject && projectFolderId != null) {
+                val selected = runCatching { readSelection() }.getOrDefault("")
+                // Project 上下文（概覽＋搜尋片段）：專案開著就注入。
+                val projectBlock = if (includeProject && projectFolderId != null) {
                     runCatching { readProjectBlock(instruction) }.getOrNull()
                 } else {
                     null
                 }
-                val history = if (asEdit) {
-                    listOf(
-                        LocalAiMessage("system", LOCAL_AI_EDIT_SYSTEM_PROMPT),
-                        LocalAiMessage("user", buildEditPrompt(doc, instruction))
-                    )
-                } else {
-                    buildList {
+                // 單一模式：永遠走對話組裝（system＋上下文＋歷史）。
+                val history = buildList {
                         // 只能有一則 system，而且必須在最前面：qwen3.5 的 chat template
                         // 會直接拒收「第二則 system」（LM Studio 回 500）。
                         // 文件／選取內容併進同一則 system，不另開訊息。
@@ -350,7 +335,6 @@ internal fun LocalAiPanel(
                         for (m in recentChatHistory(usable)) {
                             add(LocalAiMessage(m.role, m.content))
                         }
-                    }
                 }
 
                 LocalAiClient.chat(config, history).collect { event ->
@@ -374,8 +358,7 @@ internal fun LocalAiPanel(
                                 status = "回覆是空的，請重試"
                                 return@collect
                             }
-                            // 對話與編輯共用同一條解析：AI 在任何模式下回了
-                            // SEARCH/REPLACE，就直接變成可套用的編輯提案。
+                            // 回覆裡有 SEARCH/REPLACE 區塊就直接變成可套用的編輯提案，同一條解析。
                             val blocks = FlowEditBlocks.parse(event.full)
                             when {
                                 blocks.isNotEmpty() -> {
@@ -389,17 +372,7 @@ internal fun LocalAiPanel(
                                     )
                                     messages[assistantIndex] = done
                                     persist(done)
-                                    if (!asEdit) status = "已建立編輯提案，請在下方逐段確認"
-                                }
-                                asEdit -> {
-                                    messages[assistantIndex] = messages[assistantIndex].copy(
-                                        content = event.full,
-                                        reasoning = reasoning.toString(),
-                                        streaming = false,
-                                        error = "AI 沒有回傳可套用的編輯（格式不符）。請重試或換個說法。",
-                                        kind = "edit"
-                                    )
-                                    status = "AI 沒有回傳可套用的編輯"
+                                    status = "已建立編輯提案，請在下方逐段確認"
                                 }
                                 else -> {
                                     // 引用來源只列「真的搜尋到」的塊（模型自己編的引用不算數）。
@@ -434,8 +407,8 @@ internal fun LocalAiPanel(
                         }
                     }
                 }
-                // 對話回覆完成後評估要不要壓縮（編輯模式每次都帶全文，沒有歷史可壓）。
-                if (!asEdit) maybeCompact()
+                // 回覆完成後評估要不要壓縮。
+                maybeCompact()
             } catch (t: CancellationException) {
                 if (assistantIndex < messages.size) {
                     messages[assistantIndex] = messages[assistantIndex].copy(streaming = false)
@@ -463,7 +436,7 @@ internal fun LocalAiPanel(
         input = ""
         messages.add(LocalChatMessage(role = "user", content = text))
         persist(messages.last())
-        runAssistant(text, editMode)
+        runAssistant(text)
     }
 
     fun regenerate(chatId: String) {
@@ -474,10 +447,9 @@ internal fun LocalAiPanel(
         while (userIdx >= 0 && messages[userIdx].role != "user") userIdx--
         if (userIdx < 0) return
         val user = messages[userIdx]
-        val asEdit = messages.getOrNull(idx)?.kind == "edit"
         while (messages.size > userIdx + 1) messages.removeAt(messages.lastIndex)
         if (user.dbId > 0) onDeleteAssistantAfter(user.dbId)
-        runAssistant(user.content, asEdit)
+        runAssistant(user.content)
     }
 
     /**
@@ -505,10 +477,25 @@ internal fun LocalAiPanel(
     val proposal = messages.lastOrNull { it.kind == "edit" && !it.editsJson.isNullOrBlank() }
     var proposalDoc by remember(proposal?.editsJson) { mutableStateOf<String?>(null) }
     var hiddenProposal by remember { mutableStateOf<String?>(null) }
+
+    /** 新對話：清掉整段對話（面板自己的事，鈕放在 chips 列那排；網頁站則用網站本身的新對話）。 */
+    fun clearConversation() {
+        stop()
+        compactionJob?.cancel()
+        messages.clear()
+        summaryText = null
+        includeFullDoc = false
+        selection = ""
+        input = ""
+        hiddenProposal = null
+        status = null
+        onClear()
+    }
     val proposalBlocks = remember(proposal?.editsJson) {
         proposal?.editsJson?.let { FlowEditBlocks.decode(it) } ?: emptyList()
     }
-    val proposalVisible = editMode && proposal != null &&
+    // 提案卡有就顯示（不再看模式分頁；模式已合併）。
+    val proposalVisible = proposal != null &&
         proposalBlocks.isNotEmpty() && hiddenProposal != proposal.editsJson
 
     LaunchedEffect(proposal?.editsJson, proposalVisible) {
@@ -522,87 +509,8 @@ internal fun LocalAiPanel(
             .fillMaxSize()
             .imePadding()
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box {
-                GlassTextButton(
-                    text = config.model.ifBlank { "選擇模型" },
-                    onClick = { modelMenu = true }
-                )
-                SolidGlassMenu(
-                    expanded = modelMenu,
-                    onDismissRequest = { modelMenu = false },
-                    isDark = isDarkTheme
-                ) {
-                    if (models.isEmpty()) {
-                        GlassMenuItem(
-                            text = "沒有模型（按重新整理）",
-                            isDark = isDarkTheme,
-                            onClick = { modelMenu = false }
-                        )
-                    } else {
-                        models.forEach { m ->
-                            GlassMenuItem(
-                                text = m,
-                                isDark = isDarkTheme,
-                                onClick = {
-                                    chooseModel(m)
-                                    modelMenu = false
-                                }
-                            )
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.width(4.dp))
-            Text(
-                text = config.baseUrl,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            GlassTextButton(
-                text = "重新整理",
-                onClick = {
-                    if (config.ready) {
-                        scope.launch {
-                            status = "連線中…"
-                            LocalAiClient.listModels(config).fold(
-                                onSuccess = { list ->
-                                    models = list
-                                    status = if (list.isEmpty()) "伺服器沒有可用模型" else null
-                                },
-                                onFailure = { status = it.message }
-                            )
-                        }
-                    }
-                },
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            GlassTextButton(
-                text = "新對話",
-                onClick = {
-                    stop()
-                    compactionJob?.cancel()
-                    messages.clear()
-                    summaryText = null
-                    includeFullDoc = false
-                    selection = ""
-                    input = ""
-                    hiddenProposal = null
-                    status = null
-                    onClear()
-                },
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-
+        // 標頭列已拆解：模型選擇＋重新整理搬到頂欄 AI 區（編輯器層持有），
+        // 剩下的狀態文字直接貼在逐字稿上方（沒有狀態時整列消失，回覆區吃滿）。
         status?.let { text ->
             Text(
                 text = text,
@@ -646,7 +554,7 @@ internal fun LocalAiPanel(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = if (editMode) "AI 編輯提案" else "編輯提案",
+                        text = "編輯提案",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f)
@@ -680,13 +588,19 @@ internal fun LocalAiPanel(
             }
         }
 
-        // Context chips
+        // Context chips（「新對話」是面板自己的操作，留在這排；模型選擇已搬到頂欄。）
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            GlassTextButton(
+                text = "新對話",
+                onClick = { clearConversation() },
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.width(4.dp))
             GlassTextButton(
                 text = when {
                     !includeFullDoc -> "附上文件"
@@ -697,7 +611,7 @@ internal fun LocalAiPanel(
                 color = if (includeFullDoc) MaterialTheme.colorScheme.primary
                 else MaterialTheme.colorScheme.onSurfaceVariant
             )
-            if (editMode && selection.isNotBlank()) {
+            if (selection.isNotBlank()) {
                 Spacer(Modifier.width(4.dp))
                 GlassTextButton(
                     text = "引用選取 ${selection.length} 字 ×",
@@ -718,7 +632,7 @@ internal fun LocalAiPanel(
                     else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            if (!editMode && projectFolderId != null && runProjectAgent != null &&
+            if (projectFolderId != null && runProjectAgent != null &&
                 (chipProjectBlock?.sourceCount ?: 0) > 0
             ) {
                 Spacer(Modifier.width(4.dp))
@@ -751,7 +665,6 @@ internal fun LocalAiPanel(
                 placeholder = {
                     Text(
                         when {
-                            editMode -> "告訴 AI 要怎麼改這份文件…"
                             useAgent && projectFolderId != null &&
                                 (chipProjectBlock?.sourceCount ?: 0) > 0 ->
                                 "問筆記的問題（AI 會自己搜尋講義）…"
