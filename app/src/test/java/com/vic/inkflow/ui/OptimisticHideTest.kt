@@ -128,7 +128,10 @@ class OptimisticHideTest {
         )
         val vm = buildVm(MutableStateFlow(emptyList()), texts, images)
         vm.pageDataFlow(0).test {
-            awaitItem() // initial
+            // stateIn 初值可能先發一幀空的 NeighborPageData：先吃到「有真值」的那幀再藏，
+            // 否則 awaitItem 會拿到還沒藏的真值幀（時序 flake，同第一個測試的跳空幀寫法）。
+            var item = awaitItem()
+            if (item.texts.isEmpty() && item.images.isEmpty()) item = awaitItem()
             vm.hideIds(listOf("t1", "img1"))
             val after = awaitItem()
             assertEquals(listOf("t2"), after.texts.map { it.id })

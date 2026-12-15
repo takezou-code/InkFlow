@@ -5,13 +5,14 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -115,6 +117,7 @@ internal fun LocalAiPanel(
         mutableStateOf<List<com.vic.inkflow.data.FlowAiConversationEntity>>(emptyList())
     }
     var showConversations by remember { mutableStateOf(false) }
+    var showContextSheet by remember { mutableStateOf(false) }
     var menuConversation by remember {
         mutableStateOf<com.vic.inkflow.data.FlowAiConversationEntity?>(null)
     }
@@ -657,7 +660,8 @@ internal fun LocalAiPanel(
                 modifier = Modifier.fillMaxSize()
             )
 
-            // 對話清單浮層：蓋在逐字稿上方，不推擠版面（舊版是行內展開吃掉 220dp）。
+            // 對話歷史：從左側滑出的側邊欄（照 ChatGPT 的版式，不用下拉選單）。
+            // 蓋住逐字稿左側、不推擠版面；點外面關閉。
             if (showConversations) {
                 val currentId = conversationId
                 Box(
@@ -667,61 +671,84 @@ internal fun LocalAiPanel(
                 ) {
                     Column(
                         modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .fillMaxWidth(0.88f)
-                            .heightIn(max = 320.dp)
-                            .padding(8.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.97f))
+                            .align(Alignment.CenterStart)
+                            .fillMaxHeight()
+                            .fillMaxWidth(0.78f)
+                            .widthIn(max = 330.dp)
+                            .clip(RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp))
+                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.98f))
                             .clickable { }
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
                     ) {
-                        if (conversations.isEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text(
-                                text = "還沒有舊對話；送出第一則訊息後這裡會開始累積。",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(vertical = 6.dp)
+                                text = "對話",
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            GlassTextButton(
+                                text = "＋ 新對話",
+                                onClick = {
+                                    showConversations = false
+                                    clearConversation()
+                                },
+                                color = MaterialTheme.colorScheme.primary
                             )
                         }
-                        conversations.forEach { conversation ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(MaterialTheme.shapes.medium)
-                                    .clickable {
-                                        showConversations = false
-                                        if (conversation.id != currentId) {
-                                            stop()
-                                            compactionJob?.cancel()
-                                            messages.clear()
-                                            summaryText = null
-                                            hiddenProposal = null
-                                            status = null
-                                            onSwitchConversation(conversation.id)
-                                        }
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            if (conversations.isEmpty()) {
                                 Text(
-                                    text = conversation.title,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (conversation.id == currentId) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
+                                    text = "還沒有舊對話；送出第一則訊息後這裡會開始累積。",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(vertical = 6.dp)
                                 )
-                                GlassTextButton(
-                                    text = "⋯",
-                                    onClick = { menuConversation = conversation },
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                            }
+                            conversations.forEach { conversation ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(MaterialTheme.shapes.medium)
+                                        .clickable {
+                                            showConversations = false
+                                            if (conversation.id != currentId) {
+                                                stop()
+                                                compactionJob?.cancel()
+                                                messages.clear()
+                                                summaryText = null
+                                                hiddenProposal = null
+                                                status = null
+                                                onSwitchConversation(conversation.id)
+                                            }
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = conversation.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (conversation.id == currentId) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    GlassTextButton(
+                                        text = "⋯",
+                                        onClick = { menuConversation = conversation },
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
@@ -827,85 +854,50 @@ internal fun LocalAiPanel(
             }
         }
 
-        // 上下文 chips：單行、可橫捲，標籤固定短名、開關狀態只看顏色（專業 AI 版式）。
-        // 對話切換與新對話已搬到上面那列；這排只剩「這輪帶什麼上下文」。
+        // 輸入區：有框的盒子，和逐字稿明顯分開。左邊「上下文」鈕收納三個開關（很少動的設定不常駐）。
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            GlassTextButton(
-                text = "附上文件",
-                onClick = { includeFullDoc = !includeFullDoc },
-                color = if (includeFullDoc) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (selection.isNotBlank()) {
-                GlassTextButton(
-                    text = "引用 ${selection.length} 字 ×",
-                    onClick = { selection = "" },
-                    color = MaterialTheme.colorScheme.primary
+                .padding(horizontal = 8.dp, vertical = 6.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.5f))
+                .border(
+                    1.dp,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                    RoundedCornerShape(22.dp)
                 )
-            }
-            if (projectFolderId != null && (chipProjectBlock?.sourceCount ?: 0) > 0) {
-                GlassTextButton(
-                    text = if (includeProject) {
-                        "專案·${chipProjectBlock!!.sourceCount}份"
-                    } else {
-                        "專案關"
-                    },
-                    onClick = { includeProject = !includeProject },
-                    color = if (includeProject) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            if (projectFolderId != null && runProjectAgent != null &&
-                (chipProjectBlock?.sourceCount ?: 0) > 0
-            ) {
-                GlassTextButton(
-                    text = "自動讀筆記",
-                    onClick = { useAgent = !useAgent },
-                    color = if (useAgent) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            if (includeFullDoc && fullDocExcerpt) {
-                Text(
-                    text = "文件很長，只附前後段",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(start = 8.dp)
-                )
-            }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+                .padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.Bottom
         ) {
-            OutlinedTextField(
+            GlassTextButton(
+                text = "上下文",
+                onClick = { showContextSheet = true },
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            androidx.compose.material3.TextField(
                 value = input,
                 onValueChange = { input = it },
                 placeholder = {
                     Text(
                         when {
-                            useAgent && projectFolderId != null &&
+                            useAgent && includeProject && projectFolderId != null &&
                                 (chipProjectBlock?.sourceCount ?: 0) > 0 ->
                                 "問筆記的問題（AI 會自己搜尋講義）…"
-                            else -> "問本地模型…"
+                            else -> "輸入訊息…"
                         }
                     )
                 },
                 maxLines = 4,
-                colors = glassFieldColors(isDarkTheme),
-                shape = ShapeLg,
+                colors = androidx.compose.material3.TextFieldDefaults.colors(
+                    focusedContainerColor = androidx.compose.ui.graphics.Color.Transparent,
+                    unfocusedContainerColor = androidx.compose.ui.graphics.Color.Transparent,
+                    disabledContainerColor = androidx.compose.ui.graphics.Color.Transparent,
+                    focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                    unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                    disabledIndicatorColor = androidx.compose.ui.graphics.Color.Transparent
+                ),
                 modifier = Modifier.weight(1f)
             )
-            Spacer(Modifier.width(8.dp))
             if (sending) {
                 GlassTextButton(
                     text = "停止",
@@ -923,7 +915,69 @@ internal fun LocalAiPanel(
         }
     }
 
-    // 長按訊息的選單：刪除／撤回這次套用。內容由訊息型態決定，不做即時刪除按鈕牆。
+    // 上下文設定表：三個很少動的開關收在這裡（不再常駐版面）。
+    // 語意：帶入目前文件＝你正在寫的這份；查專案講義＝資料夾裡的上傳講義；
+    // AI 自己搜尋在專案講義關閉時失效（灰顯說明），不再兩個燈各亮各的。
+    AnimatedDialog(visible = showContextSheet) {
+        GlassDialogCustom(
+            onDismissRequest = { showContextSheet = false },
+            isDark = isDarkTheme,
+            title = { Text("上下文") },
+            text = {
+                Column {
+                    ContextSwitchRow(
+                        title = "帶入目前文件",
+                        desc = if (includeFullDoc && fullDocExcerpt) {
+                            "把你正在寫的這份文件給 AI 看。文件很長（${fullDocChars} 字），只附前後段。"
+                        } else {
+                            "把你正在寫的這份文件內文給 AI 看（改稿、續寫時用）。太長只附前後段。"
+                        },
+                        checked = includeFullDoc,
+                        onCheckedChange = { includeFullDoc = it }
+                    )
+                    if (projectFolderId != null && (chipProjectBlock?.sourceCount ?: 0) > 0) {
+                        ContextSwitchRow(
+                            title = "查專案講義",
+                            desc = "回答時去查這個資料夾的上傳講義（${chipProjectBlock!!.sourceCount} 份）。",
+                            checked = includeProject,
+                            onCheckedChange = { includeProject = it }
+                        )
+                        ContextSwitchRow(
+                            title = "AI 自己搜尋",
+                            desc = "開：AI 自己多步搜尋、讀取講義再回答；關：只用概覽一次注入。",
+                            checked = useAgent,
+                            enabled = includeProject,
+                            onCheckedChange = { useAgent = it }
+                        )
+                        if (!includeProject && useAgent) {
+                            Text(
+                                text = "專案講義關閉中，AI 自己搜尋不生效。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(bottom = 4.dp)
+                            )
+                        }
+                    }
+                    if (selection.isNotBlank()) {
+                        GlassTextButton(
+                            text = "清除引用選取（${selection.length} 字）",
+                            onClick = { selection = "" },
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            },
+            buttons = {
+                GlassTextButton(
+                    text = "完成",
+                    onClick = { showContextSheet = false },
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        )
+    }
+
+    // 訊息選單（右側 ⋯ 或長按）：動作全收在這裡，訊息下方不再常駐按鈕列。
     AnimatedDialog(visible = menuMessage != null) {
         menuMessage?.let { target ->
             GlassDialogCustom(
@@ -932,6 +986,34 @@ internal fun LocalAiPanel(
                 title = { Text(if (target.role == "user") "你的訊息" else "AI 訊息") },
                 text = {
                     Column {
+                        if (target.role == "assistant" && target.content.isNotBlank()) {
+                            GlassTextButton(
+                                text = "複製",
+                                onClick = {
+                                    copyToClipboard(target.content)
+                                    menuMessage = null
+                                },
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            GlassTextButton(
+                                text = "重新生成",
+                                onClick = {
+                                    menuMessage = null
+                                    regenerate(target.chatId())
+                                },
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (target.kind == "chat") {
+                                GlassTextButton(
+                                    text = "寫入 Flow",
+                                    onClick = {
+                                        onAppend(target.content)
+                                        menuMessage = null
+                                    },
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
                         if (target.kind == "edit" && target.applied) {
                             GlassTextButton(
                                 text = "撤回這次套用（退回文件修改）",
@@ -1094,6 +1176,50 @@ internal fun buildEditPrompt(doc: String, instruction: String): String = buildSt
     appendLine("修改指令：")
     appendLine(instruction)
     append("只輸出取代區塊；SEARCH 必須逐字複製上面文件裡的原文。")
+}
+
+/** 上下文設定表的一列開關：標題＋一句話說明＋Switch；關掉時整列灰顯。 */
+@Composable
+private fun ContextSwitchRow(
+    title: String,
+    desc: String,
+    checked: Boolean,
+    enabled: Boolean = true,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (enabled) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                }
+            )
+            Text(
+                text = desc,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (enabled) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                }
+            )
+        }
+        androidx.compose.material3.Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled
+        )
+    }
 }
 
 /** 小圓點狀態指示（灰＝未知、綠＝可用、紅＝錯誤）。 */

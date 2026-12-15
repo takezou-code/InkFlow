@@ -31,6 +31,7 @@ body {
 }
 
 .ai-msg {
+  position: relative;
   display: flex;
   flex-direction: column;
   max-width: 92%;
@@ -171,41 +172,27 @@ body {
   color: #f85149;
 }
 
-.ai-actions {
+/* 訊息動作收進右側單顆 ⋯（不常駐佔版面）；點了開原生選單。 */
+.ai-more {
+  position: absolute;
+  top: 2px;
+  right: -12px;
+  width: 26px;
+  height: 26px;
+  padding: 0;
   display: flex;
   align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
-  margin-top: 4px;
-  padding-left: 4px;
-}
-
-.ai-actions button {
-  font: inherit;
-  font-size: 12px;
-  line-height: 1;
-  padding: 6px 9px;
+  justify-content: center;
   border-radius: 999px;
-  border: 1px solid rgba(127, 127, 127, 0.4);
-  background: transparent;
+  border: 1px solid rgba(127, 127, 127, 0.35);
+  background: rgba(127, 127, 127, 0.08);
   color: inherit;
-  opacity: 0.82;
+  font-size: 15px;
+  line-height: 1;
+  opacity: 0.75;
 }
 
-.ai-actions button:active {
-  background: rgba(127, 127, 127, 0.18);
-}
-
-.ai-actions button.ai-danger {
-  color: #cf222e;
-}
-
-:root[data-theme='dark'] .ai-actions button.ai-danger {
-  color: #f85149;
-}
-
-.ai-count {
-  margin-left: 4px;
-  font-size: 11px;
-  color: rgba(127, 127, 127, 0.9);
+.ai-more:active {
+  background: rgba(127, 127, 127, 0.22);
+  opacity: 1;
 }

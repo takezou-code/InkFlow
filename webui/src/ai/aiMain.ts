@@ -123,36 +123,16 @@ function messageElement(m: AiMessage): HTMLElement {
   el.appendChild(bubble);
 
   if (m.role === 'assistant' && m.kind !== 'edit' && m.content && !m.streaming) {
-    const actions = document.createElement('div');
-    actions.className = 'ai-actions';
-
-    const copy = document.createElement('button');
-    copy.type = 'button';
-    copy.textContent = '複製';
-    copy.addEventListener('click', () => {
-      try {
-        window.aiChatBridge?.copy(m.content);
-      } catch {
-        // 原生橋不存在時不做事（dev 瀏覽器）。
-      }
+    // 動作不常駐佔版面：只留右側一顆 ⋯，點了走原生選單（複製／重新生成／寫入 Flow／刪除）。
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'ai-more';
+    more.textContent = '⋯';
+    more.setAttribute('aria-label', '更多操作');
+    more.addEventListener('click', () => {
+      window.aiChatBridge?.action(m.id, 'menu');
     });
-
-    const regen = document.createElement('button');
-    regen.type = 'button';
-    regen.textContent = '重新生成';
-    regen.addEventListener('click', () => window.aiChatBridge?.action(m.id, 'regen'));
-
-    const append = document.createElement('button');
-    append.type = 'button';
-    append.textContent = '寫入 Flow';
-    append.addEventListener('click', () => window.aiChatBridge?.action(m.id, 'append'));
-
-    const count = document.createElement('span');
-    count.className = 'ai-count';
-    count.textContent = `${m.content.length} 字`;
-
-    actions.append(copy, regen, append, count);
-    el.appendChild(actions);
+    el.appendChild(more);
   }
 
   // 前情提要已在上方提前 return，走到這裡的都是真正的訊息（可長按叫選單）。
