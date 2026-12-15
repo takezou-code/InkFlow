@@ -2,6 +2,9 @@ package com.vic.inkflow.agent
 
 import com.vic.inkflow.json.Json
 import com.vic.inkflow.json.JsonValue
+import com.vic.inkflow.json.asArray
+import com.vic.inkflow.json.asNumber
+import com.vic.inkflow.json.asObject
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -108,7 +111,39 @@ class ProjectToolsTest {
     }
 
     @Test
-    fun `search 空 query 不打 corpus`() = runTest {
+    fun `search 多個說法合併去重並取最高分`() = runTest {
+        val corpus = object : ProjectCorpus {
+            override suspend fun sources(): List<ProjectSourceInfo> = emptyList()
+            override suspend fun search(query: String, limit: Int): List<ProjectPassage> = when (query) {
+                "電容" -> listOf(capacitance.copy(score = 0.9))
+                "capacitor" -> listOf(
+                    capacitance.copy(score = 1.5),
+                    capacitance.copy(chunkIndex = 4, pageStart = 14, pageEnd = 14, score = 0.3)
+                )
+                else -> emptyList()
+            }
+            override suspend fun read(sourceId: Long, fromChunk: Int, count: Int): List<ProjectPassage> =
+                emptyList()
+        }
+        val result = ProjectSearchTool(corpus).run(input("""{"queries":["電容","capacitor"]}"""))
+
+        assertTrue(result.ok)
+        val rows = result.data!!.asObject!!["results"]!!.asArray!!
+        assertEquals(2, rows.size, "chunk 3 只留一次，chunk 4 是新的")
+        // 同一段（chunk 3）在兩個說法都出現，只留一次，且依最高分排序在最前。
+        assertEquals(3.0, rows[0].asObject!!["chunk"]!!.asNumber!!, 0.001)
+        assertEquals(4.0, rows[1].asObject!!["chunk"]!!.asNumber!!, 0.001)
+        assertEquals(1, rows.count { it.asObject!!["chunk"]!!.asNumber == 3.0 })
+    }
+
+    @Test
+    fun `search 完全沒有說法時失敗`() = runTest {
+        val result = ProjectSearchTool(FakeCorpus()).run(input("""{"queries":["  "]}"""))
+        assertFalse(result.ok)
+    }
+
+    @Test
+    fun `search 空白 query 不打 corpus`() = runTest {
         val corpus = FakeCorpus(hits = listOf(capacitance))
         val result = ProjectSearchTool(corpus).run(input("""{"query":"   "}"""))
 

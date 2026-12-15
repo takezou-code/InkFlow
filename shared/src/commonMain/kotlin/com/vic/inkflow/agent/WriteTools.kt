@@ -120,8 +120,7 @@ class ProposeEditTool(
         if (failure != null) return ToolResult(false, failure)
         return ToolResult(
             ok = true,
-            summary = "已提出 ${edits.size} 處修改，等使用者在對話下方確認後才會寫入（尚未寫入）。",
-            data = JsonValue.Obj(mapOf("proposed" to JsonValue.Num(edits.size.toDouble())))
+            summary = "已提出 ${edits.size} 處修改，等使用者在對話下方確認後才會寫入（尚未寫入）。"
         )
     }
 }
@@ -173,22 +172,25 @@ class CreateFlowDocTool(
         if (failure != null) return ToolResult(false, failure)
         return ToolResult(
             ok = true,
-            summary = "已提出新文件《$title》，等使用者確認後才會建立（尚未建立）。",
-            data = JsonValue.Obj(mapOf("title" to JsonValue.Str(title)))
+            summary = "已提出新文件《$title》，等使用者確認後才會建立（尚未建立）。"
         )
     }
 }
 
 /**
- * The write half of the tool set.
+ * The tools that act on the open document and its project.
  *
- * Callers add these only when a document is open, because both tools act on
- * that document or on its folder.
+ * Callers add these only when a document is open, because both write tools act
+ * on that document or on its folder. When [openDocument] is supplied the set
+ * also gains paging read access, so the agent can check text the excerpt left
+ * out instead of guessing at a quote.
  */
 fun projectWriteTools(
     editSink: EditProposalSink,
-    docSink: FlowDocSink
-): List<AgentTool> = listOf(
-    ProposeEditTool(editSink),
-    CreateFlowDocTool(docSink)
-)
+    docSink: FlowDocSink,
+    openDocument: OpenDocument? = null
+): List<AgentTool> = buildList {
+    add(ProposeEditTool(editSink))
+    add(CreateFlowDocTool(docSink))
+    if (openDocument != null) add(ReadCurrentDocumentTool(openDocument))
+}

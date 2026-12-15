@@ -1,7 +1,9 @@
 package com.vic.inkflow.agent
 
 import com.vic.inkflow.json.JsonValue
+import com.vic.inkflow.json.asArray
 import com.vic.inkflow.json.asNumber
+import com.vic.inkflow.json.asString
 import com.vic.inkflow.json.field
 import com.vic.inkflow.json.stringField
 import com.vic.inkflow.schema.SchemaNode
@@ -119,11 +121,23 @@ class ProjectSearchTool(
 
     override val description: String =
         "搜尋這個專案裡的上傳講義，回傳最相關的片段（含書名、頁碼、source id）。" +
-            "先搜尋再回答；回傳不到時換關鍵字再試。"
+            "一次可給 2–3 個同義說法（queries），比只搜一種用詞更容易找到。" +
+            "先搜尋再回答；找不到時換更短的詞再試。"
 
     override val inputSchema: SchemaNode = SchemaNode.Obj(
         listOf(
-            SchemaProp("query", SchemaNode.Str(), "要搜尋的關鍵字，用講義裡的用語。"),
+            SchemaProp(
+                "query",
+                SchemaNode.Str(),
+                "要搜尋的關鍵字，用講義裡的用語。與 queries 至少給一個。",
+                required = false
+            ),
+            SchemaProp(
+                "queries",
+                SchemaNode.Arr(SchemaNode.Str()),
+                "同一個問題的 2–3 種說法（同義詞、英文原名、縮寫）；會合併去重。",
+                required = false
+            ),
             SchemaProp(
                 "limit",
                 SchemaNode.Num(integer = true),
@@ -134,27 +148,50 @@ class ProjectSearchTool(
     )
 
     override suspend fun run(input: JsonValue): ToolResult {
-        val query = input.stringField("query")?.trim().orEmpty()
-        if (query.isEmpty()) {
-            return ToolResult(false, "project_search 需要一個非空的 query")
+        val queries = buildList {
+            input.stringField("query")?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+            input.field("queries")?.asArray?.forEach { item ->
+                item.asString?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+            }
+        }.distinct().take(MAX_QUERIES)
+        if (queries.isEmpty()) {
+            return ToolResult(false, "project_search 需要一個非空的 query（或 queries 陣列）")
         }
         val limit = (input.field("limit")?.asNumber?.toInt() ?: defaultLimit).coerceIn(1, 12)
-        val hits = try {
-            corpus.search(query, limit)
-        } catch (e: Throwable) {
-            return ToolResult(false, "搜尋失敗：${e.message ?: e::class.simpleName}")
+        // 多個說法各自搜尋，再依 (source, chunk) 合併；同一段只留最高分。
+        val merged = LinkedHashMap<Pair<Long, Int>, ProjectPassage>()
+        for (query in queries) {
+            val hits = try {
+                corpus.search(query, limit)
+            } catch (e: Throwable) {
+                return ToolResult(false, "搜尋失敗：${e.message ?: e::class.simpleName}")
+            }
+            for (hit in hits) {
+                val key = hit.sourceId to hit.chunkIndex
+                val existing = merged[key]
+                if (existing == null || hit.score > existing.score) merged[key] = hit
+            }
         }
+        val hits = merged.values.sortedByDescending { it.score }.take(limit)
         if (hits.isEmpty()) {
-            return ToolResult(true, "「$query」在專案講義裡找不到內容；換個說法或換關鍵字再試")
+            return ToolResult(
+                true,
+                "「${queries.joinToString("／")}」在專案講義裡找不到內容；換個說法或換關鍵字再試"
+            )
         }
         val summary = buildString {
-            appendLine("「$query」找到 ${hits.size} 段：")
+            appendLine("「${queries.joinToString("／")}」找到 ${hits.size} 段：")
             hits.forEach { hit ->
                 appendLine("- ${hit.labeled()}")
                 appendLine("  ${hit.snippet()}")
             }
         }.trimEnd()
         return ToolResult(ok = true, summary = summary, data = passagesToJson(hits))
+    }
+
+    private companion object {
+        /** More phrasings than this is one search spread too thin. */
+        const val MAX_QUERIES = 3
     }
 }
 

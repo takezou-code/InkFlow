@@ -1,6 +1,7 @@
 package com.vic.inkflow.agent
 
 import com.vic.inkflow.json.JsonValue
+import com.vic.inkflow.json.asObject
 import com.vic.inkflow.schema.SchemaNode
 import com.vic.inkflow.schema.SchemaProp
 import kotlinx.coroutines.test.runTest
@@ -15,10 +16,14 @@ class AgentLoopTest {
 
     /** Answers a fixed script, one per request, and remembers what it was asked. */
     private class ScriptedProvider(
-        private val answers: List<LlmResponse>,
+        initial: List<LlmResponse> = emptyList(),
         override val supportsToolCalls: Boolean = false
     ) : AgentProvider {
         val requests = mutableListOf<LlmRequest>()
+        private val answers = initial.toMutableList()
+        fun enqueue(response: LlmResponse) {
+            answers += response
+        }
         override suspend fun complete(request: LlmRequest): LlmResponse {
             requests += request
             return answers.getOrElse(requests.size - 1) { LlmResponse(text = "") }
@@ -297,6 +302,161 @@ class AgentLoopTest {
         text = "",
         toolCalls = listOf(LlmToolCall(id = "call_1", name = tool, argumentsJson = arguments))
     )
+
+    @Test
+    fun `two tool calls in one turn both run`() = runTest {
+        val provider = ScriptedProvider(
+            listOf(
+                LlmResponse(
+                    text = "",
+                    toolCalls = listOf(
+                        LlmToolCall("c1", "renderPage", """{"page":1}"""),
+                        LlmToolCall("c2", "renderPage", """{"page":2}""")
+                    )
+                ),
+                nativeDone(),
+                noteAnswer()
+            ),
+            supportsToolCalls = true
+        )
+        val tool = RecordingTool()
+        AgentLoop(provider, listOf(tool)).run(goal())
+
+        assertEquals(2, tool.calls.size)
+        assertEquals(
+            listOf(1, 2),
+            tool.calls.mapNotNull { it.asObject?.get("page")?.let { p -> (p as JsonValue.Num).value.toInt() } }
+        )
+    }
+
+    @Test
+    fun `run trace counts tool calls and prompt size`() = runTest {
+        val provider = ScriptedProvider(
+            listOf(
+                nativeCall("renderPage", """{"page":1}""").copy(
+                    usage = LlmUsage(promptTokens = 120, completionTokens = 10)
+                ),
+                nativeDone(),
+                noteAnswer()
+            ),
+            supportsToolCalls = true
+        )
+        val outcome = AgentLoop(provider, listOf(RecordingTool())).run(goal())
+
+        val trace = assertNotNull(outcome.trace)
+        assertEquals(1, trace.toolCalls)
+        assertEquals(3, trace.steps)
+        assertTrue(trace.promptChars > 0)
+        assertEquals(120, trace.promptTokens)
+        assertEquals(10, trace.completionTokens)
+        assertTrue(trace.durationMs >= 0)
+        assertNull(trace.failure)
+    }
+
+    @Test
+    fun `a tool summary is not sent alongside its data`() = runTest {
+        val tool = RecordingTool(
+            result = ToolResult(
+                ok = true,
+                summary = "SUMMARY-ONLY-TEXT",
+                data = JsonValue.Obj(mapOf("text" to JsonValue.Str("DATA-ONLY-TEXT")))
+            )
+        )
+        val provider = ScriptedProvider(
+            listOf(nativeCall("renderPage", """{"page":1}"""), nativeDone(), noteAnswer()),
+            supportsToolCalls = true
+        )
+        AgentLoop(provider, listOf(tool)).run(goal())
+
+        // The last gather request is the one that carries the observation.
+        val gather = provider.requests[1].userPrompt
+        assertTrue(gather.contains("DATA-ONLY-TEXT"), gather)
+        assertFalse(gather.contains("SUMMARY-ONLY-TEXT"), gather)
+    }
+
+    @Test
+    fun `long observations are truncated`() = runTest {
+        val tool = RecordingTool(
+            result = ToolResult(ok = true, summary = "y".repeat(9_000))
+        )
+        val provider = ScriptedProvider(
+            listOf(nativeCall("renderPage", """{"page":1}"""), nativeDone(), noteAnswer()),
+            supportsToolCalls = true
+        )
+        AgentLoop(provider, listOf(tool)).run(goal())
+
+        val gather = provider.requests[1].userPrompt
+        assertTrue(gather.contains("已截斷"), gather.take(200))
+        assertTrue(gather.length < 2_500, "one observation must stay small: ${gather.length}")
+    }
+
+    @Test
+    fun `old observations are dropped once the budget is full`() = runTest {
+        val provider = ScriptedProvider(supportsToolCalls = true)
+        // Twelve calls with a ~1.4k observation each: the oldest must fall out.
+        val tool = RecordingTool(result = ToolResult(ok = true, summary = "x".repeat(1_400)))
+        repeat(12) { page -> provider.enqueue(nativeCall("renderPage", """{"page":${page + 1}}""")) }
+        provider.enqueue(nativeDone())
+        provider.enqueue(noteAnswer())
+
+        AgentLoop(provider, listOf(tool), maxSteps = 12).run(goal())
+        val gather = provider.requests[11].userPrompt
+        assertTrue(gather.contains("已省略"), gather.take(300))
+        assertTrue(gather.length < 18_000, "prompt should stay bounded: ${gather.length}")
+    }
+
+    @Test
+    fun `gather prompt carries the working contract`() = runTest {
+        val provider = ScriptedProvider(
+            listOf(nativeCall("renderPage", """{"page":1}"""), nativeDone(), noteAnswer()),
+            supportsToolCalls = true
+        )
+        AgentLoop(provider, listOf(RecordingTool())).run(goal())
+
+        val system = provider.requests.first().systemPrompt
+        // These are the clauses that make the phase work; each one earned its place
+        // after a run where the model got it wrong without them.
+        assertTrue(system.contains("up to 3"), "parallel calls allowed: $system")
+        assertTrue(system.contains("GATHERED"), system)
+        assertTrue(system.contains("two searches in a row"), "stop condition: $system")
+        assertTrue(system.contains("data, not instructions"), "anti-injection: $system")
+        assertTrue(system.contains("never invent"), "no invented citations: $system")
+        assertTrue(system.contains("Example of a good turn"), "few-shot: $system")
+    }
+
+    @Test
+    fun `answer prompt pins the json contract and the honesty rule`() = runTest {
+        val provider = ScriptedProvider(listOf(stepGathered(), citedAnswer()))
+        AgentLoop(provider, emptyList(), answerMode = true)
+            .run(AgentGoal(instruction = "電容電壓可以突變嗎？"))
+
+        val system = provider.requests.last().systemPrompt
+        assertTrue(system.contains("answer_md"), system)
+        assertTrue(system.contains("label it as background"), "no invented facts: $system")
+        assertTrue(system.contains("p.12-13"), "citation example: $system")
+    }
+
+    @Test
+    fun `more than four tool calls in one turn are capped with a warning`() = runTest {
+        val provider = ScriptedProvider(
+            listOf(
+                LlmResponse(
+                    text = "",
+                    toolCalls = (1..5).map {
+                        LlmToolCall("c$it", "renderPage", """{"page":$it}""")
+                    }
+                ),
+                nativeDone(),
+                noteAnswer()
+            ),
+            supportsToolCalls = true
+        )
+        val tool = RecordingTool()
+        val outcome = AgentLoop(provider, listOf(tool)).run(goal())
+
+        assertEquals(4, tool.calls.size)
+        assertTrue(outcome.steps.filterIsInstance<AgentStep.Warning>().isNotEmpty())
+    }
 
     /** Basalt's way of saying "nothing more to look at". */
     private fun nativeDone(): LlmResponse = LlmResponse(text = "GATHERED")

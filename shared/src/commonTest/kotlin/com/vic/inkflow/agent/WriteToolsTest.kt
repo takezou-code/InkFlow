@@ -9,6 +9,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** The write tools: what they record, and what they tell the model instead. */
@@ -109,11 +110,13 @@ class WriteToolsTest {
     }
 
     @Test
-    fun `create_flow_doc 的結果帶著文件名`() = runTest {
+    fun `create_flow_doc 摘要說明尚未建立`() = runTest {
         val result = CreateFlowDocTool(RecordingDocSink()).run(
             input("""{"title":"大綱","markdown":"# 大綱"}""")
         )
         assertTrue(result.ok)
-        assertEquals("大綱", result.data?.asObject?.get("title")?.asString)
+        // 沒有 data：迴圈只送 summary 或 data 其中一份，寫入工具必須把「還沒寫」放在 summary。
+        assertTrue(result.summary.contains("尚未建立"), result.summary)
+        assertNull(result.data)
     }
 }

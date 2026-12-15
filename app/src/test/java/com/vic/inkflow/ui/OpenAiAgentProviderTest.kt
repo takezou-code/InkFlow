@@ -167,4 +167,12 @@ class OpenAiAgentProviderTest {
         every { prefs.getString(KEY_NVIDIA_API_KEY, any()) } returns "  "
         assertFalse(nvidiaStationConfigured(prefs))
     }
+
+    @Test
+    fun `重試尊重 Retry-After 且最久等 30 秒`() {
+        assertEquals(2_000L, retryDelayMs(1, 2))
+        assertEquals(30_000L, retryDelayMs(1, 120))
+        assertEquals(1_500L, retryDelayMs(1, null))
+        assertEquals(3_000L, retryDelayMs(2, null))
+    }
 }

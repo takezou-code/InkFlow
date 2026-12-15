@@ -9,6 +9,9 @@ import com.vic.inkflow.agent.ProposedEdit
 import com.vic.inkflow.data.ProjectChunkEntity
 import com.vic.inkflow.data.ProjectSourceEntity
 import com.vic.inkflow.data.repository.InkFlowRepositories
+import com.vic.inkflow.json.asArray
+import com.vic.inkflow.json.asString
+import com.vic.inkflow.json.field
 import com.vic.inkflow.json.stringField
 
 /**
@@ -136,8 +139,16 @@ internal fun agentStepLabel(step: AgentStep): String = when (step) {
     is AgentStep.Thought -> step.text.lineSequence().firstOrNull()?.take(60).orEmpty()
     is AgentStep.ToolCall -> when (step.tool) {
         "project_list" -> "查看講義清單"
-        "project_search" -> "搜尋講義「${step.input.stringField("query")?.trim().orEmpty().take(24)}」"
+        "project_search" ->
+            "搜尋講義「" + (
+                step.input.stringField("query")?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: step.input.field("queries")?.asArray?.firstOrNull()?.asString?.trim()
+                    ?: ""
+                ).take(24) + "」"
         "project_read" -> "讀取講義片段"
+        "read_current_document" -> "翻閱目前文件"
+        "propose_edit" -> "提出修改"
+        "create_flow_doc" -> "草擬新文件"
         else -> "使用 ${step.tool}"
     }
     is AgentStep.ToolOutcome -> step.summary.lineSequence().firstOrNull()?.take(70).orEmpty()

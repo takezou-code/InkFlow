@@ -11,6 +11,7 @@ import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -117,6 +118,7 @@ class UndoPendingEditTest {
         // 兩段在同一個交易裡insert，也只推一個 AddStrokes。
         coVerify(exactly = 2) { strokeRepo.insertStroke(any()) }
         assertTrue("撤完之後 redo 要能接回來", vm.canRedo.value)
+        vm.awaitEditsSettled()
     }
 
     @Test
@@ -140,6 +142,22 @@ class UndoPendingEditTest {
         assertNull("單點段沒有 id", ids[1])
         coVerify(timeout = 5_000, exactly = 1) { strokeRepo.insertStroke(any()) }
         coVerify(timeout = 5_000, exactly = 1) { strokeRepo.insertPoints(any()) }
+        vm.awaitEditsSettled()
+    }
+
+    /**
+     * IO 工作走完再讓 tearDown 還原 Main。
+     *
+     * `pendingEdits` 是 private，測試不為了可測性改穩定的 ViewModel；反射只讀這個計數。
+     * 若少了這一步，最後一次 StateFlow 更新可能在 resetMain 後才喚醒 Main collector，
+     * 例外會被下一個使用 runTest 的類別回報（看起來像別人的測試壞了）。
+     */
+    private suspend fun EditorViewModel.awaitEditsSettled() {
+        val field = EditorViewModel::class.java.getDeclaredField("pendingEdits")
+        field.isAccessible = true
+        @Suppress("UNCHECKED_CAST")
+        val pending = field.get(this) as StateFlow<Int>
+        withTimeout(5_000) { pending.first { it == 0 } }
     }
 
     companion object {

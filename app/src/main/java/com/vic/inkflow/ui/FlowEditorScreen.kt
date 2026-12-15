@@ -68,6 +68,7 @@ import androidx.navigation.NavController
 import com.vic.inkflow.agent.AgentGoal
 import com.vic.inkflow.agent.AgentLoop
 import com.vic.inkflow.agent.NewFlowDoc
+import com.vic.inkflow.agent.OpenDocument
 import com.vic.inkflow.agent.ProposedEdit
 import com.vic.inkflow.agent.projectReadTools
 import com.vic.inkflow.agent.projectWriteTools
@@ -187,9 +188,18 @@ fun FlowEditorScreen(
         val corpus = RoomProjectCorpus(repos, fid)
         // provider 跟著面板目前的 API 站走（本地 Basalt 或 NVIDIA），不再寫死本地槽。
         val provider = OpenAiAgentProvider(config)
+        val docTitle = runCatching { repos.flowDocuments.getById(docId)?.title }.getOrNull().orEmpty()
         // M5b-2：這一輪 agent 提出的東西（只記錄，等使用者確認才寫入）。
         val proposed = mutableListOf<ProposedEdit>()
         var newDoc: NewFlowDoc? = null
+        // 文件分頁讀取：節錄之外的部分，agent 自己翻（M5b-4）。
+        val openDoc = OpenDocument(docTitle, document.length) { offset, length ->
+            if (offset >= document.length) {
+                ""
+            } else {
+                document.substring(offset, (offset + length).coerceAtMost(document.length))
+            }
+        }
         val writeTools = if (document.isNotBlank()) {
             projectWriteTools(
                 editSink = { edits ->
@@ -200,7 +210,7 @@ fun FlowEditorScreen(
                             FlowEditBlocks.MatchKind.AMBIGUOUS ->
                                 "第 ${index + 1} 處的 SEARCH 在文件裡出現多次，請加上前後文讓它唯一"
                             FlowEditBlocks.MatchKind.MISSING ->
-                                "第 ${index + 1} 處的 SEARCH 在目前文件裡找不到，請逐字複製（含標點與換行）"
+                                "第 ${index + 1} 處的 SEARCH 在目前文件裡找不到，請逐字複製（含標點與換行），可先用 read_current_document 讀原文"
                         }
                     }
                     val duplicate = edits.groupBy { it.search.trim() }
@@ -217,13 +227,13 @@ fun FlowEditorScreen(
                 docSink = { draft ->
                     newDoc = draft
                     null
-                }
+                },
+                openDocument = openDoc
             )
         } else {
             emptyList()
         }
         val hint = runCatching { buildProjectBlock("").text }.getOrDefault("").take(4_000)
-        val docTitle = runCatching { repos.flowDocuments.getById(docId)?.title }.getOrNull().orEmpty()
         val outcome = AgentLoop(
             provider = provider,
             tools = projectReadTools(corpus) + writeTools,
@@ -241,6 +251,16 @@ fun FlowEditorScreen(
             )
         ) { step ->
             agentStepLabel(step).takeIf { it.isNotBlank() }?.let(onProgress)
+        }
+        // 每次 run 一行 trace：改提示詞或工具後，用 logcat 就能比較步數／token／耗時。
+        outcome.trace?.let { t ->
+            android.util.Log.i(
+                "LocalAiAgent",
+                "trace model=${config.model} steps=${t.steps} tools=${t.toolCalls} " +
+                    "promptChars=${t.promptChars} answerChars=${t.answerChars} " +
+                    "tokens=${t.promptTokens ?: "?"}/${t.completionTokens ?: "?"} " +
+                    "ms=${t.durationMs} fail=${t.failure ?: "-"}"
+            )
         }
         val answer = outcome.answer
         val draft = newDoc

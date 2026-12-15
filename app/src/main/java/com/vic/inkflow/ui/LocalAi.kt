@@ -129,7 +129,7 @@ internal fun agentDocExcerpt(doc: String): String {
     if (doc.length <= AGENT_DOC_MAX_CHARS) return doc
     val omitted = doc.length - AGENT_DOC_HEAD - AGENT_DOC_TAIL
     return doc.take(AGENT_DOC_HEAD) +
-        "\n\n…（中間省略 $omitted 字，需要時請使用者貼上或分段問）…\n\n" +
+        "\n\n…（中間省略 $omitted 字；要讀這段就用 read_current_document 指定 offset）…\n\n" +
         doc.takeLast(AGENT_DOC_TAIL)
 }
 

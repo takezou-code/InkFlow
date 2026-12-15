@@ -16,6 +16,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
@@ -61,56 +62,104 @@ class OpenAiAgentProvider(private val config: LocalAiConfig) : AgentProvider {
                 "schema=${request.responseSchema?.name} base=${config.baseUrl}"
         )
 
+        val body = buildAgentRequestBody(config, request)
+        var attempt = 0
+        var lastFailure: LlmResponse? = null
+        while (attempt < MAX_ATTEMPTS) {
+            attempt++
+            val outcome = try {
+                postOnce(body)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                // disconnect 造成的 SocketException 不是模型錯誤：協程已被取消就照取消還回去，
+                // 否則迴圈會把「使用者按了停止」誤報成伺服器壞了。
+                if (!currentCoroutineContext().isActive) {
+                    throw CancellationException("agent request cancelled").apply { initCause(t) }
+                }
+                val message = LocalAiClient.friendlyError(t)
+                val response = LlmResponse(text = "", error = LlmError(kindFor(t), message))
+                if (!isRetryableThrowable(t) || attempt >= MAX_ATTEMPTS) {
+                    Log.w(TAG, "agent failed: $message", t)
+                    return@withContext response
+                }
+                lastFailure = response
+                val wait = retryDelayMs(attempt, null)
+                Log.w(TAG, "agent failed ($message), retry $attempt in ${wait}ms")
+                delay(wait)
+                continue
+            }
+
+            if (outcome.code in 200..299) {
+                val response = parseAgentResponse(outcome.body)
+                Log.i(
+                    TAG,
+                    "agent done chars=${response.text.length} toolCalls=${response.toolCalls.size} " +
+                        "error=${response.error?.kind} attempt=$attempt"
+                )
+                return@withContext response
+            }
+
+            val detail = LocalAiClient.errorSuffix(outcome.body)
+            val response = LlmResponse(
+                text = "",
+                error = LlmError(
+                    if (outcome.code == 429) LlmErrorKind.RateLimited else LlmErrorKind.Unknown,
+                    "伺服器回應 HTTP ${outcome.code}$detail"
+                )
+            )
+            if (!isRetryableStatus(outcome.code) || attempt >= MAX_ATTEMPTS) {
+                Log.w(TAG, "agent http ${outcome.code}$detail attempt=$attempt")
+                return@withContext response
+            }
+            lastFailure = response
+            val wait = retryDelayMs(attempt, outcome.retryAfterSeconds)
+            Log.w(TAG, "agent http ${outcome.code}, retry $attempt in ${wait}ms")
+            delay(wait)
+        }
+        lastFailure ?: LlmResponse(
+            text = "",
+            error = LlmError(LlmErrorKind.Unknown, "模型端點沒有回應")
+        )
+    }
+
+    /** One HTTP round trip, with the cancellation hook that unblocks a stuck read. */
+    private suspend fun postOnce(body: String): HttpOutcome {
         var opened: HttpURLConnection? = null
         try {
             val conn = LocalAiClient.open(config, "/chat/completions", "POST")
             opened = conn
-            // 取消時 disconnect 打斷阻塞的 read；下面的 catch 再依 isActive 轉回 CancellationException。
+            // 取消時 disconnect 打斷阻塞的 read；呼叫端的 catch 再依 isActive 轉回 CancellationException。
             currentCoroutineContext()[Job]?.invokeOnCompletion { runCatching { conn.disconnect() } }
 
             conn.doOutput = true
-            val body = buildAgentRequestBody(config, request)
             conn.outputStream.use { it.write(body.toByteArray(StandardCharsets.UTF_8)) }
 
             val code = conn.responseCode
             val text = LocalAiClient.readAll(
                 if (code in 200..299) conn.inputStream else conn.errorStream
             )
-            if (code !in 200..299) {
-                val detail = LocalAiClient.errorSuffix(text)
-                Log.w(TAG, "agent http $code$detail")
-                return@withContext LlmResponse(
-                    text = "",
-                    error = LlmError(
-                        if (code == 429) LlmErrorKind.RateLimited else LlmErrorKind.Unknown,
-                        "伺服器回應 HTTP $code$detail"
-                    )
-                )
-            }
-            val response = parseAgentResponse(text)
-            Log.i(
-                TAG,
-                "agent done chars=${response.text.length} toolCalls=${response.toolCalls.size} " +
-                    "error=${response.error?.kind}"
-            )
-            response
-        } catch (e: CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            // disconnect 造成的 SocketException 不是模型錯誤：協程已被取消就照取消還回去，
-            // 否則迴圈會把「使用者按了停止」誤報成伺服器壞了。
-            if (!currentCoroutineContext().isActive) {
-                throw CancellationException("agent request cancelled").apply { initCause(t) }
-            }
-            val message = LocalAiClient.friendlyError(t)
-            Log.w(TAG, "agent failed: $message", t)
-            LlmResponse(
-                text = "",
-                error = LlmError(kindFor(t), message)
-            )
+            val retryAfter = conn.getHeaderField("Retry-After")
+                ?.trim()
+                ?.toIntOrNull()
+            return HttpOutcome(code, text, retryAfter)
         } finally {
             runCatching { opened?.disconnect() }
         }
+    }
+
+    private fun isRetryableStatus(code: Int): Boolean = code == 429 || code in 500..599
+
+    /**
+     * A connection that never happened is not worth retrying (the server is
+     * off, and the next attempt would wait just as long), but a read that
+     * timed out or broke mid-flight usually succeeds on the next try.
+     */
+    private fun isRetryableThrowable(t: Throwable): Boolean = when (t) {
+        is java.net.UnknownHostException, is java.net.ConnectException -> false
+        is java.net.SocketTimeoutException -> true
+        is java.io.IOException -> true
+        else -> false
     }
 
     private fun kindFor(t: Throwable): LlmErrorKind = when (t) {
@@ -119,9 +168,30 @@ class OpenAiAgentProvider(private val config: LocalAiConfig) : AgentProvider {
         else -> LlmErrorKind.Unknown
     }
 
+    private data class HttpOutcome(
+        val code: Int,
+        val body: String,
+        val retryAfterSeconds: Int?
+    )
+
     private companion object {
         const val TAG = "LocalAiAgent"
+        const val MAX_ATTEMPTS = 3
     }
+}
+
+/**
+ * How long to wait before retrying a failed agent request.
+ *
+ * `Retry-After` wins when the server sent one (NVIDIA's free tier throttles at
+ * 40 RPM and does send it); otherwise back off 1.5s, then 3s. Capped at 30s:
+ * an agent turn the user is waiting on should not disappear into a long sleep.
+ */
+internal fun retryDelayMs(attempt: Int, retryAfterSeconds: Int?): Long {
+    if (retryAfterSeconds != null && retryAfterSeconds > 0) {
+        return retryAfterSeconds.coerceAtMost(30) * 1_000L
+    }
+    return (1L shl (attempt - 1).coerceIn(0, 4)) * 1_500L
 }
 
 /**
