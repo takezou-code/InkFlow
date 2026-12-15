@@ -117,7 +117,7 @@ internal fun LocalAiPanel(
         mutableStateOf<List<com.vic.inkflow.data.FlowAiConversationEntity>>(emptyList())
     }
     var showConversations by remember { mutableStateOf(false) }
-    var showContextSheet by remember { mutableStateOf(false) }
+    var showContextPopover by remember { mutableStateOf(false) }
     var menuConversation by remember {
         mutableStateOf<com.vic.inkflow.data.FlowAiConversationEntity?>(null)
     }
@@ -523,6 +523,7 @@ internal fun LocalAiPanel(
     fun send() {
         val text = input.trim()
         if (text.isEmpty() || sending) return
+        showContextPopover = false
         // 使用者的訊息優先：壓縮做到一半就取消，下一輪回覆完會重新評估。
         compactionJob?.cancel()
         input = ""
@@ -582,6 +583,7 @@ internal fun LocalAiPanel(
         hiddenProposal = null
         status = null
         showConversations = false
+        showContextPopover = false
         onNewConversation()
     }
     val proposalBlocks = remember(proposal?.editsJson) {
@@ -603,7 +605,7 @@ internal fun LocalAiPanel(
             .imePadding()
     ) {
         // 版面收斂（專業 AI 版式）：控制只剩上下各一條 36dp 瘦列，中間整塊給回覆。
-        // 上列＝目前對話（點了開浮層清單）＋新對話；下列＝上下文開關 chips（單行可橫捲）。
+        // 上列＝目前對話（點了從左側滑出歷史）＋新對話；輸入區的「帶入內容」鈕開小浮層（不常駐）。
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -754,6 +756,79 @@ internal fun LocalAiPanel(
                     }
                 }
             }
+
+            // 帶入內容浮層：貼在輸入區上方的小方框（不是全螢幕對話框）。
+            if (showContextPopover) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable { showContextPopover = false }
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(8.dp)
+                            .fillMaxWidth(0.78f)
+                            .widthIn(max = 300.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.98f))
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                                RoundedCornerShape(16.dp)
+                            )
+                            .clickable { }
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = "這輪給 AI 看什麼",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        ContextSwitchRow(
+                            title = "目前文件",
+                            desc = if (includeFullDoc && fullDocExcerpt) {
+                                "你正在寫的這份文件；太長只附前後段（共 ${fullDocChars} 字）。"
+                            } else {
+                                "你正在寫的這份文件內文（改稿、續寫時用）。"
+                            },
+                            checked = includeFullDoc,
+                            onCheckedChange = { includeFullDoc = it }
+                        )
+                        if (projectFolderId != null && (chipProjectBlock?.sourceCount ?: 0) > 0) {
+                            ContextSwitchRow(
+                                title = "專案講義",
+                                desc = "這個資料夾的上傳講義（${chipProjectBlock!!.sourceCount} 份）。"
+                                ,
+                                checked = includeProject,
+                                onCheckedChange = { includeProject = it }
+                            )
+                            ContextSwitchRow(
+                                title = "AI 自己搜尋",
+                                desc = "開：AI 自己多步搜尋再回答；關：只用概覽一次注入。",
+                                checked = useAgent,
+                                enabled = includeProject,
+                                onCheckedChange = { useAgent = it }
+                            )
+                            if (!includeProject && useAgent) {
+                                Text(
+                                    text = "專案講義關閉中，AI 自己搜尋不生效。",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(bottom = 4.dp)
+                                )
+                            }
+                        }
+                        if (selection.isNotBlank()) {
+                            GlassTextButton(
+                                text = "清除引用選取（${selection.length} 字）",
+                                onClick = { selection = "" },
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         if (proposalVisible) {
@@ -854,7 +929,7 @@ internal fun LocalAiPanel(
             }
         }
 
-        // 輸入區：有框的盒子，和逐字稿明顯分開。左邊「上下文」鈕收納三個開關（很少動的設定不常駐）。
+        // 輸入區：有框的盒子，和逐字稿明顯分開。左邊「帶入內容」鈕開小浮層收三個開關（不常駐、不全螢幕）。
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -870,9 +945,13 @@ internal fun LocalAiPanel(
             verticalAlignment = Alignment.Bottom
         ) {
             GlassTextButton(
-                text = "上下文",
-                onClick = { showContextSheet = true },
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                text = "帶入內容",
+                onClick = { showContextPopover = !showContextPopover },
+                color = if (showContextPopover) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
             )
             androidx.compose.material3.TextField(
                 value = input,
@@ -913,68 +992,6 @@ internal fun LocalAiPanel(
                 )
             }
         }
-    }
-
-    // 上下文設定表：三個很少動的開關收在這裡（不再常駐版面）。
-    // 語意：帶入目前文件＝你正在寫的這份；查專案講義＝資料夾裡的上傳講義；
-    // AI 自己搜尋在專案講義關閉時失效（灰顯說明），不再兩個燈各亮各的。
-    AnimatedDialog(visible = showContextSheet) {
-        GlassDialogCustom(
-            onDismissRequest = { showContextSheet = false },
-            isDark = isDarkTheme,
-            title = { Text("上下文") },
-            text = {
-                Column {
-                    ContextSwitchRow(
-                        title = "帶入目前文件",
-                        desc = if (includeFullDoc && fullDocExcerpt) {
-                            "把你正在寫的這份文件給 AI 看。文件很長（${fullDocChars} 字），只附前後段。"
-                        } else {
-                            "把你正在寫的這份文件內文給 AI 看（改稿、續寫時用）。太長只附前後段。"
-                        },
-                        checked = includeFullDoc,
-                        onCheckedChange = { includeFullDoc = it }
-                    )
-                    if (projectFolderId != null && (chipProjectBlock?.sourceCount ?: 0) > 0) {
-                        ContextSwitchRow(
-                            title = "查專案講義",
-                            desc = "回答時去查這個資料夾的上傳講義（${chipProjectBlock!!.sourceCount} 份）。",
-                            checked = includeProject,
-                            onCheckedChange = { includeProject = it }
-                        )
-                        ContextSwitchRow(
-                            title = "AI 自己搜尋",
-                            desc = "開：AI 自己多步搜尋、讀取講義再回答；關：只用概覽一次注入。",
-                            checked = useAgent,
-                            enabled = includeProject,
-                            onCheckedChange = { useAgent = it }
-                        )
-                        if (!includeProject && useAgent) {
-                            Text(
-                                text = "專案講義關閉中，AI 自己搜尋不生效。",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(bottom = 4.dp)
-                            )
-                        }
-                    }
-                    if (selection.isNotBlank()) {
-                        GlassTextButton(
-                            text = "清除引用選取（${selection.length} 字）",
-                            onClick = { selection = "" },
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-            },
-            buttons = {
-                GlassTextButton(
-                    text = "完成",
-                    onClick = { showContextSheet = false },
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-        )
     }
 
     // 訊息選單（右側 ⋯ 或長按）：動作全收在這裡，訊息下方不再常駐按鈕列。
@@ -1178,7 +1195,7 @@ internal fun buildEditPrompt(doc: String, instruction: String): String = buildSt
     append("只輸出取代區塊；SEARCH 必須逐字複製上面文件裡的原文。")
 }
 
-/** 上下文設定表的一列開關：標題＋一句話說明＋Switch；關掉時整列灰顯。 */
+/** 「帶入內容」浮層裡的一列開關：標題短名＋一句話說明＋Switch；失效時整列灰顯。 */
 @Composable
 private fun ContextSwitchRow(
     title: String,
