@@ -478,8 +478,8 @@ class AgentLoop(
                 userPrompt = request.userPrompt +
                     "\n\nYour previous answer was rejected: $problem.\n" +
                     "Answer again with one JSON object and nothing else.",
-                // 空回覆多半是額度被思考吃光：重試直接加倍（封頂 8192），別用同樣大小再撞一次。
-                maxTokens = ((current.maxTokens ?: 1600) * 2).coerceAtMost(8192)
+                // 空回覆多半是額度被思考吃光：重試直接加倍（封頂 16384），別用同樣大小再撞一次。
+                maxTokens = ((current.maxTokens ?: 1600) * 2).coerceAtMost(16384)
             )
         }
     }
@@ -804,8 +804,10 @@ class AgentLoop(
     )
 
     private companion object {
-        /** Compose 的輸出額度：思考型模型要先扣思考 tokens，預設 1600 常會回空。 */
-        const val COMPOSE_MAX_TOKENS = 4096
+        /** Compose 的輸出額度：思考型模型要先扣思考 tokens，預設 1600 常會回空。
+         *  直接給 8192：非思考模型是上限不是目標（EOS 就停），思考型能一輪完成、
+         *  不必先失敗一輪再重試（實測 4096 時 reasoning 約 7.8k 字直接截斷）。 */
+        const val COMPOSE_MAX_TOKENS = 8192
 
         /** One tool observation (a search result set, a read range) may be this long. */
         const val MAX_OBSERVATION_CHARS = 1_500

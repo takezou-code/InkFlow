@@ -20,7 +20,8 @@ body {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 10px 12px 18px;
+  /* 頂部留白：原生浮動徽章（對話名）壓在左上角，第一則訊息要讓出位置不互遮。 */
+  padding: 56px 12px 18px;
 }
 
 .ai-empty {
@@ -157,9 +158,45 @@ body {
 .ai-reasoning-body {
   margin-top: 4px;
   white-space: pre-wrap;
-  max-height: 160px;
+  max-height: 320px;
   overflow-y: auto;
-  opacity: 0.86;
+  opacity: 0.92;
+}
+
+/* 工具步驟列（照 OpenCode 的呈現）：呼叫一行、結果一行縮排，執行中即時長出來。 */
+.ai-step {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  padding: 5px 8px;
+  margin: 4px 0;
+  border-radius: 8px;
+  border-left: 3px solid rgba(88, 166, 255, 0.65);
+  background: rgba(127, 127, 127, 0.12);
+  overflow-wrap: anywhere;
+}
+
+.ai-step-result {
+  font-size: 12px;
+  padding: 2px 8px 2px 14px;
+  opacity: 0.85;
+  overflow-wrap: anywhere;
+}
+
+.ai-step-result.fail {
+  color: #cf222e;
+}
+
+:root[data-theme='dark'] .ai-step-result.fail {
+  color: #f85149;
+}
+
+.ai-step-warn {
+  font-size: 12px;
+  padding: 4px 8px;
+  margin: 4px 0;
+  border-radius: 8px;
+  background: rgba(210, 153, 34, 0.16);
+  overflow-wrap: anywhere;
 }
 
 .ai-error {

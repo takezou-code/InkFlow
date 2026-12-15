@@ -11,6 +11,7 @@ import com.vic.inkflow.data.ProjectChunkEntity
 import com.vic.inkflow.data.ProjectSourceEntity
 import com.vic.inkflow.data.repository.InkFlowRepositories
 import com.vic.inkflow.json.asArray
+import com.vic.inkflow.json.asNumber
 import com.vic.inkflow.json.asString
 import com.vic.inkflow.json.field
 import com.vic.inkflow.json.stringField
@@ -195,29 +196,43 @@ class RoomProjectCorpus(
 }
 
 /**
- * Agent 步驟 → 狀態列文字（短）。
+ * Agent 步驟 → 逐字稿步驟列文字（▸ 呼叫／✓✗ 結果／⚠ 警告；webui 依前綴分行渲染）。
  *
- * 狀態列只有兩行高，所以只取首行/關鍵欄位；完整結果在工具的 ToolOutcome summary 裡，
- * 迴圈會把它餵回模型，畫面不需要全印。
+ * 使用者在逐字稿裡直接看到每一步工具呼叫與結果（照 OpenCode 的呈現），
+ * 不再只靠頂上一行狀態小字「讀筆記中…」。AnswerProduced 回空字串（整理中不是動作）。
  */
 internal fun agentStepLabel(step: AgentStep): String = when (step) {
     is AgentStep.Thought -> step.text.lineSequence().firstOrNull()?.take(60).orEmpty()
     is AgentStep.ToolCall -> when (step.tool) {
-        "project_list" -> "查看講義清單"
-        "project_search" ->
-            "搜尋講義「" + (
-                step.input.stringField("query")?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: step.input.field("queries")?.asArray?.firstOrNull()?.asString?.trim()
-                    ?: ""
-                ).take(24) + "」"
-        "project_read" -> "讀取講義片段"
-        "read_current_document" -> "翻閱目前文件"
-        "propose_edit" -> "提出修改"
-        "create_flow_doc" -> "草擬新文件"
-        else -> "使用 ${step.tool}"
+        "project_list" -> "▸ 查看講義清單"
+        "project_search" -> {
+            val queries = buildList {
+                step.input.stringField("query")?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+                step.input.field("queries")?.asArray?.forEach { item ->
+                    item.asString?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+                }
+            }
+            "▸ 搜尋「${queries.joinToString("／").take(48)}」"
+        }
+        "project_read" -> {
+            val sourceId = step.input.field("source_id")?.asNumber?.toInt()
+            val from = step.input.field("from_chunk")?.asNumber?.toInt() ?: 0
+            "▸ 讀取來源 #${sourceId ?: "?"}（第 $from 段起）"
+        }
+        "read_current_document" -> {
+            val offset = step.input.field("offset")?.asNumber?.toInt() ?: 0
+            "▸ 翻閱目前文件（第 $offset 字起）"
+        }
+        "propose_edit" -> "▸ 提出修改（${step.input.field("edits")?.asArray?.size ?: "?"} 處）"
+        "create_flow_doc" ->
+            "▸ 草擬新文件《${step.input.stringField("title")?.trim()?.take(20).orEmpty()}》"
+        else -> "▸ 使用 ${step.tool}"
     }
-    is AgentStep.ToolOutcome -> step.summary.lineSequence().firstOrNull()?.take(70).orEmpty()
-    is AgentStep.Warning -> step.message.take(80)
-    is AgentStep.AnswerProduced -> "整理回答中…"
-    is AgentStep.NoteProduced -> "整理回答中…"
+    is AgentStep.ToolOutcome -> {
+        val first = step.summary.lineSequence().firstOrNull()?.take(90).orEmpty()
+        if (step.ok) "✓ $first" else "✗ $first"
+    }
+    is AgentStep.Warning -> "⚠ ${step.message.take(90)}"
+    is AgentStep.AnswerProduced -> ""
+    is AgentStep.NoteProduced -> ""
 }

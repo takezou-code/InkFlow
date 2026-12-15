@@ -70,12 +70,24 @@ function messageElement(m: AiMessage): HTMLElement {
   if (m.role === 'assistant' && m.reasoning) {
     const details = document.createElement('details');
     details.className = 'ai-reasoning';
-    if (m.streaming && !m.content) details.open = true;
+    // 工具步驟常駐可見（像 OpenCode）：有步驟列就預設展開，跑完也看得到每一步做了什麼。
+    const hasSteps = m.reasoning.includes('▸');
+    if ((m.streaming && !m.content) || hasSteps) details.open = true;
     const summary = document.createElement('summary');
     summary.textContent = m.streaming && !m.content ? '思考中…' : '思考過程';
     const reasoning = document.createElement('div');
     reasoning.className = 'ai-reasoning-body';
-    reasoning.textContent = m.reasoning;
+    // 逐行渲染：▸ 呼叫、✓/✗ 結果、⚠ 警告各自成行（原生 agentStepLabel 的前綴契約）。
+    for (const line of m.reasoning.split('\n')) {
+      if (!line.trim()) continue;
+      const row = document.createElement('div');
+      if (line.startsWith('▸')) row.className = 'ai-step';
+      else if (line.startsWith('✓')) row.className = 'ai-step-result';
+      else if (line.startsWith('✗')) row.className = 'ai-step-result fail';
+      else if (line.startsWith('⚠')) row.className = 'ai-step-warn';
+      row.textContent = line;
+      reasoning.appendChild(row);
+    }
     details.append(summary, reasoning);
     bubble.appendChild(details);
   }

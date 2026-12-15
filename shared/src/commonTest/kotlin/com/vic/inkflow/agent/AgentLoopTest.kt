@@ -556,8 +556,8 @@ class AgentLoopTest {
 
         val composes = provider.requests.filter { it.responseSchema != null }
         assertEquals(2, composes.size)
-        assertEquals(4096, composes[0].maxTokens)
-        assertEquals(8192, composes[1].maxTokens)
+        assertEquals(8192, composes[0].maxTokens)
+        assertEquals(16384, composes[1].maxTokens)
     }
 
     /** Basalt's way of saying "nothing more to look at". */

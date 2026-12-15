@@ -666,6 +666,9 @@ fun FlowEditorScreen(
     var aiConversationId by remember(docId) { mutableLongStateOf(0L) }
     var aiFallbackTitle by remember(docId) { mutableStateOf("") }
     var aiNeedsAutoName by remember(docId) { mutableStateOf(false) }
+    // 畫面已載入的對話 id：persist 剛建立的對話不重載——重載會把進行中 run 的
+    // placeholder 洗掉、index 對不上，整輪回覆被默默丟棄（2026-12-16 實測）。
+    var loadedConversationId by remember(docId) { mutableLongStateOf(-1L) }
     val aiCustomUrl = prefs.getString(aiCustomUrlKey(aiProvider), null)
     val aiHost = aiProvider.effectiveHost(aiCustomUrl)
     val aiInitialUrl = remember(docId, aiProvider, aiCustomUrl, showAi) {
@@ -853,7 +856,11 @@ fun FlowEditorScreen(
                 // M6：還沒有對話列（新對話後的第一則訊息）就先建，暫名＝第一則訊息開頭。
                 if (aiConversationId == 0L) {
                     val fallback = conversationTitleFallback(message.content)
-                    aiConversationId = repos.flowAiConversations.create(docId, fallback)
+                    val newId = repos.flowAiConversations.create(docId, fallback)
+                    // 先記已載入，再換 aiConversationId：LaunchedEffect 看到相等會跳過重載，
+                    // 畫面上進行中的訊息（尤其併行跑著的 agent placeholder）才不會被洗掉。
+                    loadedConversationId = newId
+                    aiConversationId = newId
                     aiFallbackTitle = fallback
                     // 只有跟著使用者開新話題建立的第一輪才值得 AI 命名。
                     aiNeedsAutoName = message.role == "user"
@@ -872,6 +879,9 @@ fun FlowEditorScreen(
                 if (index >= 0 && localAiMessages[index].dbId == 0L) {
                     localAiMessages[index] = localAiMessages[index].copy(dbId = id)
                 }
+            }.onFailure { error ->
+                // 以前 runCatching 全吞：存失敗（=回覆遺失）畫面和 log 都無聲。
+                Log.w("FlowAi", "persistAiMessage failed role=${message.role} kind=${message.kind}", error)
             }
         }
     }
@@ -954,7 +964,11 @@ fun FlowEditorScreen(
     }
 
     // M6：逐字稿跟著 aiConversationId 走——初始載入與切換對話共用同一條路。
+    // 但「剛建立的對話」不走這條（loadedConversationId 已先記好）：畫面上的訊息就是最新，
+    // 重載會清掉進行中 run 的 placeholder，導致回覆被 index 守衛整段丟棄。
     LaunchedEffect(aiConversationId) {
+        if (aiConversationId == loadedConversationId) return@LaunchedEffect
+        loadedConversationId = aiConversationId
         localAiMessages.clear()
         if (aiConversationId > 0L) {
             val stored = runCatching {

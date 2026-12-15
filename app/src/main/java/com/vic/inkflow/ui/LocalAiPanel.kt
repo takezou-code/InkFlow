@@ -264,12 +264,10 @@ internal fun LocalAiPanel(
             return
         }
         val assistantIndex = messages.size
-        messages.add(
-            LocalChatMessage(
-                role = "assistant",
-                streaming = true
-            )
-        )
+        val placeholder = LocalChatMessage(role = "assistant", streaming = true)
+        messages.add(placeholder)
+        // 用 id 找 placeholder，而不是靠位置：期間清單若被重排/重載，位置會錯、id 不會。
+        fun placeholderIndex(): Int = messages.indexOfFirst { it.id == placeholder.id }
         sending = true
         status = null
         job = scope.launch {
@@ -280,8 +278,9 @@ internal fun LocalAiPanel(
                 val now = System.currentTimeMillis()
                 if (!force && now - lastUi < 70) return
                 lastUi = now
-                if (assistantIndex >= messages.size) return
-                messages[assistantIndex] = messages[assistantIndex].copy(
+                val idx = placeholderIndex()
+                if (idx < 0) return
+                messages[idx] = messages[idx].copy(
                     content = content.toString(),
                     reasoning = reasoning.toString()
                 )
@@ -293,7 +292,6 @@ internal fun LocalAiPanel(
                 if (useAgent && includeProject && projectFolderId != null &&
                     agentRunner != null && (chipProjectBlock?.sourceCount ?: 0) > 0
                 ) {
-                    status = "讀筆記中…"
                     // M5b-2：agent 現在看得到「你正在寫的這份文件」與前幾輪對話。
                     // 文件跟 chip 的開關走；歷史每輪自己帶（agent 不保存狀態）。
                     val docForAgent = if (includeFullDoc) {
@@ -312,15 +310,16 @@ internal fun LocalAiPanel(
                         docForAgent,
                         historyForAgent
                     ) { label ->
+                        // 進度不再寫狀態小字：每一步直接進逐字稿的步驟列，使用者看得到真實動作。
                         reasoning.appendLine(label)
-                        status = "讀筆記中… $label"
                         push(force = true)
                     }
-                    if (assistantIndex < messages.size) {
+                    val doneIndex = placeholderIndex()
+                    if (doneIndex >= 0) {
                         if (result.failure != null || result.markdown.isBlank()) {
                             val failure =
                                 result.failure ?: "AI 沒有產生回答（模型沒有回傳可用內容）"
-                            messages[assistantIndex] = messages[assistantIndex].copy(
+                            messages[doneIndex] = messages[doneIndex].copy(
                                 streaming = false,
                                 reasoning = reasoning.toString(),
                                 error = failure
@@ -336,7 +335,7 @@ internal fun LocalAiPanel(
                             } else {
                                 answerMd
                             }
-                            val done = messages[assistantIndex].copy(
+                            val done = messages[doneIndex].copy(
                                 content = content,
                                 // M6b：過程明細本來就在 reasoning（可展開），這裡把 trace 數字
                                 // 接在尾端，重進 app 也看得到；結構化 JSON 另存 agentTrace 欄。
@@ -349,7 +348,7 @@ internal fun LocalAiPanel(
                                 kind = "chat",
                                 agentTrace = result.traceJson
                             )
-                            messages[assistantIndex] = done
+                            messages[doneIndex] = done
                             persist(done)
                             status = null
                         }
