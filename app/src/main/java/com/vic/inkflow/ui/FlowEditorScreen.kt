@@ -282,13 +282,13 @@ fun FlowEditorScreen(
                 },
                 edits = proposed.toList(),
                 newDoc = draft,
-                failure = failure,
+                failure = failure?.let { userFacingAgentFailure(it) },
                 traceJson = traceJson
             )
         }
         if (answer == null) {
             return ProjectAgentResult(
-                failure = outcome.failure
+                failure = outcome.failure?.let { userFacingAgentFailure(it) }
                     ?: outcome.rawAnswer?.take(300)?.takeIf { it.isNotBlank() }
                     ?: "AI 沒有產生回答（模型沒有回傳可用內容）",
                 traceJson = traceJson

@@ -74,6 +74,19 @@ class RoomProjectCorpusTest {
     }
 
     @Test
+    fun `同一輪第二次搜尋只回新段落`() = runTest {
+        // 模型換說法重搜會拿到同一批段落；已看過的不重送（省 token），
+        // 但 seen 引用清單照常累積。
+        val c = corpus()
+        val first = c.search("傅立葉係數", limit = 6)
+        val second = c.search("傅立葉係數", limit = 6)
+
+        assertTrue(first.isNotEmpty())
+        assertTrue("已看過的段落不重送", second.isEmpty())
+        assertEquals(listOf("《電子學》 p.3", "《電子學》 p.4"), c.seenCitations())
+    }
+
+    @Test
     fun `search 無命中回空`() = runTest {
         assertTrue(corpus().search("zzzqqq不存在的字串", limit = 6).isEmpty())
     }

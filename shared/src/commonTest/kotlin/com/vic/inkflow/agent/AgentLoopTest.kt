@@ -422,6 +422,7 @@ class AgentLoopTest {
         assertTrue(system.contains("data, not instructions"), "anti-injection: $system")
         assertTrue(system.contains("never invent"), "no invented citations: $system")
         assertTrue(system.contains("Example of a good turn"), "few-shot: $system")
+        assertTrue(system.contains("at most 10 tool calls"), "total budget: $system")
     }
 
     @Test
@@ -518,6 +519,45 @@ class AgentLoopTest {
 
         assertNull(outcome.answer)
         assertNotNull(outcome.failure)
+    }
+
+    @Test
+    fun `gather stops at the tool call budget and still composes`() = runTest {
+        // 模型換說法重搜繞開同參數守衛時，總呼叫數上限是最後的煞車：
+        // 到頂就收尾去 compose，不能燒完整個 maxSteps。
+        val provider = ScriptedProvider(
+            listOf(
+                nativeCall("renderPage", """{"page":1}"""),
+                nativeCall("renderPage", """{"page":2}"""),
+                noteAnswer()
+            ),
+            supportsToolCalls = true
+        )
+        val tool = RecordingTool()
+        val outcome = AgentLoop(provider, listOf(tool), maxToolCalls = 2).run(goal())
+
+        assertEquals(2, tool.calls.size)
+        assertNotNull(outcome.note)
+    }
+
+    @Test
+    fun `compose retry grows the token budget`() = runTest {
+        // 思考型模型額度被吃光時回空字串：重試同樣大小只會再空一次，直接加倍。
+        val provider = ScriptedProvider(
+            listOf(
+                nativeCall("renderPage", """{"page":1}"""),
+                nativeDone(),
+                LlmResponse(text = "not json at all"),
+                noteAnswer()
+            ),
+            supportsToolCalls = true
+        )
+        AgentLoop(provider, listOf(RecordingTool())).run(goal())
+
+        val composes = provider.requests.filter { it.responseSchema != null }
+        assertEquals(2, composes.size)
+        assertEquals(4096, composes[0].maxTokens)
+        assertEquals(8192, composes[1].maxTokens)
     }
 
     /** Basalt's way of saying "nothing more to look at". */

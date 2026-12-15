@@ -269,6 +269,20 @@ internal fun parseAgentResponse(text: String): LlmResponse {
         ?.let { runCatching { it.asString }.getOrNull() }
         .orEmpty()
 
+    // 診斷埋點：思考型模型（NVIDIA qwen4）在額度耗盡時 content 回空、思考全在
+    // reasoning_content——只看 content 長度分不出「模型壞了」還是「額度不夠」。
+    runCatching {
+        val finishReason = root.getAsJsonArray("choices")?.firstOrNull()?.asJsonObject
+            ?.get("finish_reason")?.takeIf { it.isJsonPrimitive }?.asString
+        val reasoningChars = message.get("reasoning_content")
+            ?.takeIf { it.isJsonPrimitive }
+            ?.let { runCatching { it.asString.length }.getOrNull() } ?: 0
+        Log.i(
+            "LocalAiAgent",
+            "parse finish=$finishReason reasoningChars=$reasoningChars contentChars=${content.length}"
+        )
+    }
+
     val toolCalls = runCatching {
         message.getAsJsonArray("tool_calls")?.mapNotNull { el ->
             val call = el.asJsonObject

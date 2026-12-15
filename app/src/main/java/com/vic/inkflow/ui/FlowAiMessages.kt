@@ -138,6 +138,22 @@ private fun com.google.gson.JsonObject.getLong(name: String, default: Long): Lon
 private fun com.google.gson.JsonObject.getString(name: String): String =
     (get(name) as? com.google.gson.JsonPrimitive)?.takeIf { it.isString }?.asString ?: ""
 
+/**
+ * AgentLoop 的英文失敗字串 → 給使用者看的中文說明。
+ *
+ * 迴圈內部字串保持英文（單測釘著、logcat 好搜），但它們不該原樣貼到畫面上——
+ * 使用者看到 `the model did not answer in the expected shape` 只會一頭霧水。
+ */
+fun userFacingAgentFailure(raw: String): String = when {
+    raw.contains("expected shape") ->
+        "AI 的回覆格式不正確（資料已收集好，換個模型或再試一次）"
+    raw.contains("usable answer") -> "AI 沒有產生可用回答"
+    raw.contains("usable edit plan") -> "AI 沒有產生可用的修改計畫"
+    raw.contains("usable note") -> "AI 沒有產生可用摘要"
+    raw.contains("no JSON value") -> "AI 沒有回覆內容"
+    else -> raw
+}
+
 /** 文件快照指紋（FNV-1a，32-bit）：只用來提示「文件在 AI 思考期間被改過」。 */
 fun flowDocHash(text: String): String {
     var h = 0x811c9dc5.toInt()

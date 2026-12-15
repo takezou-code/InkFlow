@@ -99,6 +99,18 @@ class FlowAiConversationsTest {
         assertEquals("""{"steps":3}""", back.agentTrace)
     }
 
+    // ── 失敗訊息中文化 ────────────────────────────────────────────────────
+
+    @Test
+    fun `shape 錯誤翻成白話不貼英文`() {
+        assertEquals(
+            "AI 的回覆格式不正確（資料已收集好，換個模型或再試一次）",
+            userFacingAgentFailure("the model did not answer in the expected shape (the answer was not valid JSON)")
+        )
+        assertEquals("AI 沒有產生可用回答", userFacingAgentFailure("the model did not return a usable answer"))
+        assertEquals("伺服器壞了", userFacingAgentFailure("伺服器壞了"))
+    }
+
     @Test
     fun `預設欄位是0與null（相容舊路徑）`() {
         val back = LocalChatMessage(role = "user", content = "hi")
