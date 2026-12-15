@@ -70,14 +70,19 @@ internal fun LocalAiPanel(
     projectFolderId: String? = null,
     projectFolderName: String? = null,
     readProjectBlock: suspend (query: String) -> ProjectBlock = { ProjectBlock() },
-    /** M5b-1：agent 自己讀筆記回答；null = 不提供（退回 M3 單次注入）。 */
-    runProjectAgent: (suspend (instruction: String, onProgress: (String) -> Unit) -> ProjectAgentResult)? = null,
+    /** M5b-1：agent 自己讀筆記回答；null = 不提供（退回 M3 單次注入）。config 跟著面板目前的 API 站走。 */
+    runProjectAgent: (suspend (instruction: String, config: LocalAiConfig, onProgress: (String) -> Unit) -> ProjectAgentResult)? = null,
+    /** 目前 API 站的設定（本地 Basalt 或 NVIDIA）；null = 自己讀本地槽（舊呼叫端相容）。 */
+    apiConfig: LocalAiConfig? = null,
+    /** 模型選單選了模型要寫回哪個 pref key（跟著站走，兩站互不覆蓋）。 */
+    apiModelKey: String = KEY_LOCAL_AI_MODEL,
     onClear: () -> Unit,
     scope: kotlinx.coroutines.CoroutineScope,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var config by remember { mutableStateOf(LocalAiConfig.read(prefs)) }
+    // 切站（apiConfig 換值）就換設定：模型選單會對新端點重拉（見下方 LaunchedEffect(config.baseUrl)）。
+    var config by remember(apiConfig) { mutableStateOf(apiConfig ?: LocalAiConfig.read(prefs)) }
     var models by remember { mutableStateOf<List<String>>(emptyList()) }
     var modelMenu by remember { mutableStateOf(false) }
     var input by remember { mutableStateOf("") }
@@ -153,7 +158,7 @@ internal fun LocalAiPanel(
 
     fun chooseModel(model: String) {
         config = config.copy(model = model)
-        prefs.edit().putString(KEY_LOCAL_AI_MODEL, model).apply()
+        prefs.edit().putString(apiModelKey, model).apply()
     }
 
     fun stop() {
@@ -258,7 +263,7 @@ internal fun LocalAiPanel(
                     agentRunner != null && (chipProjectBlock?.sourceCount ?: 0) > 0
                 ) {
                     status = "讀筆記中…"
-                    val result = agentRunner(instruction) { label ->
+                    val result = agentRunner(instruction, config) { label ->
                         reasoning.appendLine(label)
                         status = "讀筆記中… $label"
                         push(force = true)

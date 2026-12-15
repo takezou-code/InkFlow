@@ -203,6 +203,15 @@ fun GlobalSettingsScreen(
     var localAiKeyInput by remember {
         mutableStateOf(prefs.getString(KEY_LOCAL_AI_API_KEY, "").orEmpty())
     }
+    // NVIDIA 站（雲端 OpenAI 相容，自己的 key/模型槽；key 留白就沒有這一站）。
+    var nvidiaModelInput by remember {
+        mutableStateOf(
+            prefs.getString(KEY_NVIDIA_MODEL, DEFAULT_NVIDIA_MODEL) ?: DEFAULT_NVIDIA_MODEL
+        )
+    }
+    var nvidiaKeyInput by remember {
+        mutableStateOf(prefs.getString(KEY_NVIDIA_API_KEY, "").orEmpty())
+    }
     var localAiEffort by remember {
         mutableStateOf(
             prefs.getString(KEY_LOCAL_AI_EFFORT, DEFAULT_LOCAL_AI_EFFORT)
@@ -714,7 +723,7 @@ fun GlobalSettingsScreen(
 
                 // ===== 本地模型（OpenAI 相容 API）===========================
                 SettingsSection("本地模型（OpenAI 相容）", isDarkSettings) {
-                    SettingsHint("OpenAI 相容的 /v1 端點（Basalt／LM Studio／Ollama）。Flow 編輯器的「本地」面板會用它；平板要連得到這個位址（Tailscale 或區網）。")
+                    SettingsHint("OpenAI 相容的 /v1 端點（Basalt／LM Studio／Ollama）。Flow 編輯器的「本地」面板會用它；平板要連得到這個位址（Tailscale 或區網）。NVIDIA 在同一個設定對話框下半部：填 nvapi key 後，抽屜來源循環會多 NVIDIA 一站可切換。")
                     SettingsValueRow(
                         title = localAiSavedModel.ifBlank { "尚未設定模型" },
                         subtitle = localAiSavedBase.ifBlank { "尚未設定伺服器" },
@@ -723,6 +732,10 @@ fun GlobalSettingsScreen(
                             localAiBaseInput = localAiSavedBase
                             localAiModelInput = localAiSavedModel
                             localAiKeyInput = prefs.getString(KEY_LOCAL_AI_API_KEY, "").orEmpty()
+                            nvidiaModelInput =
+                                prefs.getString(KEY_NVIDIA_MODEL, DEFAULT_NVIDIA_MODEL)
+                                    ?: DEFAULT_NVIDIA_MODEL
+                            nvidiaKeyInput = prefs.getString(KEY_NVIDIA_API_KEY, "").orEmpty()
                             localAiTest = null
                             localAiEditing = true
                         }
@@ -1263,6 +1276,29 @@ fun GlobalSettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Text(
+                        text = "NVIDIA（雲端，選填）：填了 nvapi key，Flow 抽屜的來源循環就會多一站可切換",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    androidx.compose.material3.OutlinedTextField(
+                        value = nvidiaModelInput,
+                        onValueChange = { nvidiaModelInput = it },
+                        singleLine = true,
+                        label = { Text("NVIDIA 模型 ID（例如 meta/llama-3.3-70b-instruct）") },
+                        colors = glassFieldColors(isDarkSettings),
+                        shape = ShapeLg,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    androidx.compose.material3.OutlinedTextField(
+                        value = nvidiaKeyInput,
+                        onValueChange = { nvidiaKeyInput = it },
+                        singleLine = true,
+                        label = { Text("NVIDIA API Key（nvapi-…，留白 = 不啟用）") },
+                        colors = glassFieldColors(isDarkSettings),
+                        shape = ShapeLg,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
                         text = "思考強度（越低越快；文件寫作建議「快速」）",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1343,6 +1379,11 @@ fun GlobalSettingsScreen(
                             .putString(KEY_LOCAL_AI_MODEL, model)
                             .putString(KEY_LOCAL_AI_API_KEY, localAiKeyInput.trim())
                             .putString(KEY_LOCAL_AI_EFFORT, localAiEffort)
+                            .putString(
+                                KEY_NVIDIA_MODEL,
+                                nvidiaModelInput.trim().ifBlank { DEFAULT_NVIDIA_MODEL }
+                            )
+                            .putString(KEY_NVIDIA_API_KEY, nvidiaKeyInput.trim())
                             .apply()
                         localAiSavedBase = base
                         localAiSavedModel = model

@@ -1,10 +1,13 @@
 package com.vic.inkflow.ui
 
+import android.content.SharedPreferences
 import com.google.gson.JsonParser
 import com.vic.inkflow.agent.LlmErrorKind
 import com.vic.inkflow.agent.LlmRequest
 import com.vic.inkflow.agent.LlmSchema
 import com.vic.inkflow.agent.LlmToolSpec
+import io.mockk.every
+import io.mockk.mockk
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -134,5 +137,34 @@ class OpenAiAgentProviderTest {
     fun `缺少 choices 時回 MalformedResponse`() {
         val response = parseAgentResponse("""{"error":{"message":"boom"}}""")
         assertEquals(LlmErrorKind.MalformedResponse, response.error?.kind)
+    }
+
+    // ── NVIDIA 站 ──────────────────────────────────────────────────────────
+
+    @Test
+    fun `NVIDIA 設定組裝不送 reasoning_effort 並帶 Authorization 用的 key`() {
+        val prefs = mockk<SharedPreferences>()
+        every { prefs.getString(KEY_NVIDIA_MODEL, any()) } returns "meta/llama-3.3-70b-instruct"
+        every { prefs.getString(KEY_NVIDIA_API_KEY, any()) } returns " nvapi-test "
+        val cfg = nvidiaLocalAiConfig(prefs)
+        assertEquals(NVIDIA_BASE_URL, cfg.baseUrl)
+        assertEquals("meta/llama-3.3-70b-instruct", cfg.model)
+        assertEquals("nvapi-test", cfg.apiKey)
+        assertEquals("", cfg.reasoningEffort)
+        assertTrue(cfg.ready)
+        assertTrue(nvidiaStationConfigured(prefs))
+
+        val body = JsonParser.parseString(
+            buildAgentRequestBody(cfg, LlmRequest(systemPrompt = "s", userPrompt = "hi"))
+        ).asJsonObject
+        assertFalse(body.has("reasoning_effort"))
+        assertEquals("meta/llama-3.3-70b-instruct", body.get("model").asString)
+    }
+
+    @Test
+    fun `NVIDIA key 留白時這一站不存在`() {
+        val prefs = mockk<SharedPreferences>()
+        every { prefs.getString(KEY_NVIDIA_API_KEY, any()) } returns "  "
+        assertFalse(nvidiaStationConfigured(prefs))
     }
 }

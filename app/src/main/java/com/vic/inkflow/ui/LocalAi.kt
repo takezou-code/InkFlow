@@ -67,6 +67,14 @@ val LEGACY_DEFAULT_LOCAL_AI_MODELS: Set<String> = setOf(
 const val LEGACY_DEFAULT_LOCAL_AI_BASE_URL =
     "https://gigabyte-vic.tail766876.ts.net:8443/v1"
 
+/** NVIDIA NIM 雲端端點（OpenAI 相容、Bearer `nvapi-` key）：與本地 Basalt 走同一條客戶端，設定存自己一格。 */
+const val KEY_NVIDIA_API_KEY = "nvidia_api_key"
+const val KEY_NVIDIA_MODEL = "nvidia_model"
+const val NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
+
+/** NVIDIA 站預設模型：支援 function calling 與結構化輸出（agent 讀筆記 compose 階段需要後者）。 */
+const val DEFAULT_NVIDIA_MODEL = "meta/llama-3.3-70b-instruct"
+
 /** 思考強度：速度與品質的取捨（LM Studio 會轉給模型的 reasoning_effort）。 */
 val LOCAL_AI_EFFORT_OPTIONS: List<Pair<String, String>> = listOf(
     "none" to "關閉思考",
@@ -234,6 +242,23 @@ data class LocalAiConfig(
         }
     }
 }
+
+/**
+ * NVIDIA 站的設定：endpoint 固定、思考強度永遠空白（不送）。
+ *
+ * `reasoning_effort` 不送是刻意的：Basalt 會忽略它，但 NVIDIA 的後端（vLLM）對不認得的
+ * 參數可能直接 400，送了沒有好處。要思考就選支援思考的模型，在面板的模型選單裡切。
+ */
+fun nvidiaLocalAiConfig(prefs: SharedPreferences): LocalAiConfig = LocalAiConfig(
+    baseUrl = NVIDIA_BASE_URL,
+    model = prefs.getString(KEY_NVIDIA_MODEL, DEFAULT_NVIDIA_MODEL)?.trim().orEmpty(),
+    apiKey = prefs.getString(KEY_NVIDIA_API_KEY, "").orEmpty().trim(),
+    reasoningEffort = ""
+)
+
+/** 抽屜循環裡 NVIDIA 這一站存不存在：以 key 為準（模型有預設值，填了 key 就有這一站）。 */
+fun nvidiaStationConfigured(prefs: SharedPreferences): Boolean =
+    prefs.getString(KEY_NVIDIA_API_KEY, "").orEmpty().isNotBlank()
 
 /**
  * 網頁 AI 沒有「系統訊息」這一層，格式說明必須直接塞進 prompt。

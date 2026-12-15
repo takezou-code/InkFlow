@@ -31,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -88,7 +89,7 @@ internal fun FlowAiDrawer(
     projectFolderName: String? = null,
     readProjectBlock: suspend (query: String) -> ProjectBlock = { ProjectBlock() },
     /** M5b-1：agent 讀筆記回答；null 代表這條通道不提供（本地面板會退回單次注入）。 */
-    runProjectAgent: (suspend (instruction: String, onProgress: (String) -> Unit) -> ProjectAgentResult)? = null,
+    runProjectAgent: (suspend (instruction: String, config: LocalAiConfig, onProgress: (String) -> Unit) -> ProjectAgentResult)? = null,
     onClearHistory: () -> Unit,
     aiProvider: AiProvider,
     onCycleProvider: () -> Unit,
@@ -119,31 +120,47 @@ internal fun FlowAiDrawer(
         val maxDrawerDp = maxWidth.value * 0.8f
 
         var tab by remember { mutableIntStateOf(0) } // 0=對話 1=編輯
-        var source by remember { mutableIntStateOf(initialSource.coerceIn(0, 1)) } // 0=本地 1=網頁
+        var source by remember { mutableIntStateOf(initialSource.coerceIn(0, 2)) } // 0=本地 1=網頁 2=NVIDIA
 
-        // AI 來源切換（統一規格，與 PDF 編輯器同一顆 24dp 小圓鈕）：點一下換下一個來源。
-        // 順序：本地模型（有設定才算數）→ 啟用的網頁 AI 依序輪替 → 回本地。本地未設定時
-        // 網頁只剩一家就無處可去，給 Toast 而不是默默無反應（比照 PDF 的 switchAiProvider）。
+        // AI 來源循環（統一規格，與 PDF 編輯器同一顆 24dp 小圓鈕）：點一下換下一個來源。
+        // 順序：本地(Basalt) → NVIDIA(有填 key 才有這站) → 網頁各家依序 → 回本地。
+        // 網頁那段若只停在「換下一家」會永遠繞不回本地，所以以「目前是不是清單最後一家」
+        // 判斷：是最後一家才往下一個站走，否則先在網頁裡輪替。
         val drawerContext = LocalContext.current
         val enabledProviders = parseEnabledProviders(prefs.getString(KEY_AI_ENABLED_PROVIDERS, null))
         val localReady = LocalAiConfig.read(prefs).ready
-        val nextSourceLabel = when {
-            source == 0 -> aiProvider.label
-            enabledProviders.size > 1 -> nextEnabledProvider(aiProvider, enabledProviders).label
-            localReady -> "本地模型"
-            else -> aiProvider.label
+        val nvidiaConfigured = nvidiaStationConfigured(prefs)
+        val webIndex = enabledProviders.indexOf(aiProvider)
+        val isLastWeb = webIndex < 0 || webIndex == enabledProviders.lastIndex
+        val nextSourceLabel = when (source) {
+            0 -> if (nvidiaConfigured) "NVIDIA" else aiProvider.label
+            2 -> nextEnabledProvider(aiProvider, enabledProviders).label
+            else -> when {
+                !isLastWeb -> nextEnabledProvider(aiProvider, enabledProviders).label
+                localReady -> "本地模型"
+                nvidiaConfigured -> "NVIDIA"
+                else -> aiProvider.label
+            }
         }
 
         fun cycleSource() {
-            when {
-                source == 0 -> source = 1
-                enabledProviders.size > 1 -> onCycleProvider()
-                localReady -> source = 0
-                else -> Toast.makeText(
-                    drawerContext,
-                    "只有一個 AI 可用，請到設定開啟更多",
-                    Toast.LENGTH_SHORT
-                ).show()
+            when (source) {
+                0 -> source = if (nvidiaConfigured) 2 else 1
+                2 -> {
+                    source = 1
+                    // 進站時若目前的網頁 AI 已是清單最後一家，順勢圈回第一家，循環才看得到每一家。
+                    if (isLastWeb && enabledProviders.size > 1) onCycleProvider()
+                }
+                else -> when {
+                    !isLastWeb -> onCycleProvider()
+                    localReady -> source = 0
+                    nvidiaConfigured -> source = 2
+                    else -> Toast.makeText(
+                        drawerContext,
+                        "只有一個 AI 可用，請到設定開啟更多",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             }
         }
         val editMode = tab == 1
@@ -216,9 +233,13 @@ internal fun FlowAiDrawer(
                             modifier = Modifier.width(112.dp)
                         )
                         Spacer(Modifier.weight(1f))
-                        val cycleGlyph = if (source == 0) Icons.Outlined.Psychology else when (aiProvider.glyph) {
-                            AiGlyph.SPARK -> Icons.Outlined.AutoAwesome
-                            AiGlyph.CHAT -> Icons.Filled.ChatBubble
+                        val cycleGlyph = when (source) {
+                            0 -> Icons.Outlined.Psychology
+                            2 -> Icons.Outlined.Bolt
+                            else -> when (aiProvider.glyph) {
+                                AiGlyph.SPARK -> Icons.Outlined.AutoAwesome
+                                AiGlyph.CHAT -> Icons.Filled.ChatBubble
+                            }
                         }
                         Box(
                             modifier = Modifier
@@ -303,7 +324,7 @@ internal fun FlowAiDrawer(
                         )
                     }
 
-                    if (source == 0) {
+                    if (source == 0 || source == 2) {
                         LocalAiPanel(
                             prefs = prefs,
                             isDarkTheme = isDarkTheme,
@@ -324,6 +345,9 @@ internal fun FlowAiDrawer(
                             projectFolderName = projectFolderName,
                             readProjectBlock = readProjectBlock,
                             runProjectAgent = runProjectAgent,
+                            // API 站跟著來源走：本地=Basalt 槽、NVIDIA=它自己的槽（模型選擇寫回各站的 key）。
+                            apiConfig = if (source == 2) nvidiaLocalAiConfig(prefs) else LocalAiConfig.read(prefs),
+                            apiModelKey = if (source == 2) KEY_NVIDIA_MODEL else KEY_LOCAL_AI_MODEL,
                             onClear = onClearHistory,
                             scope = aiScope,
                             modifier = Modifier.weight(1f)

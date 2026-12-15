@@ -174,12 +174,14 @@ fun FlowEditorScreen(
      */
     suspend fun runProjectAgent(
         instruction: String,
+        config: LocalAiConfig,
         onProgress: (String) -> Unit
     ): ProjectAgentResult {
         val fid = docFolderId ?: repos.flowDocuments.getById(docId)?.folderId
             ?: return ProjectAgentResult(failure = "這份文件不在資料夾裡，無法讀筆記（把文件移到有講義的資料夾再試）")
         val corpus = RoomProjectCorpus(repos, fid)
-        val provider = OpenAiAgentProvider(LocalAiConfig.read(prefs))
+        // provider 跟著面板目前的 API 站走（本地 Basalt 或 NVIDIA），不再寫死本地槽。
+        val provider = OpenAiAgentProvider(config)
         val hint = runCatching { buildProjectBlock("").text }.getOrDefault("").take(6_000)
         val outcome = AgentLoop(
             provider = provider,
@@ -875,8 +877,8 @@ fun FlowEditorScreen(
                 projectFolderId = docFolderId,
                 projectFolderName = docFolderName,
                 readProjectBlock = { q -> buildProjectBlock(q) },
-                runProjectAgent = { instruction, onProgress ->
-                    runProjectAgent(instruction, onProgress)
+                runProjectAgent = { instruction, config, onProgress ->
+                    runProjectAgent(instruction, config, onProgress)
                 },
                 onClearHistory = {
                     scope.launch {
