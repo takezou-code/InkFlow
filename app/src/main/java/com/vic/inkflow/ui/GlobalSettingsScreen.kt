@@ -29,10 +29,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.ArrowDropUp
 import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -238,6 +241,16 @@ fun GlobalSettingsScreen(
 
     LaunchedEffect(Unit) {
         if (prefs.getString(KEY_NVIDIA_API_KEY, "").orEmpty().isNotBlank()) loadNvidiaModels()
+    }
+
+    /** 點模型下拉箭頭：還沒拉到清單就先拉（選單開著會顯示「載入中」那項），拉到就直接選。 */
+    fun openNvidiaModelMenu() {
+        if (nvidiaKeyInput.isBlank()) {
+            nvidiaModelsError = "先填上面的 API Key"
+            return
+        }
+        if (nvidiaModels.isEmpty()) loadNvidiaModels()
+        nvidiaModelMenu = true
     }
     var localAiEffort by remember {
         mutableStateOf(
@@ -770,28 +783,13 @@ fun GlobalSettingsScreen(
                 SettingsSection("NVIDIA（雲端 API）", isDarkSettings) {
                     SettingsHint("build.nvidia.com 的免費額度（約 40 RPM）。填了 nvapi key 這一站就存在：Flow 抽屜右上角小圓鈕循環會多 NVIDIA（閃電圖示），聊天與 agent 讀筆記都會跟著用它。端點固定 integrate.api.nvidia.com/v1。")
                     androidx.compose.material3.OutlinedTextField(
-                        value = nvidiaModelInput,
-                        onValueChange = { value ->
-                            nvidiaModelInput = value
-                            prefs.edit()
-                                .putString(
-                                    KEY_NVIDIA_MODEL,
-                                    value.trim().ifBlank { DEFAULT_NVIDIA_MODEL }
-                                )
-                                .apply()
-                        },
-                        singleLine = true,
-                        label = { Text("模型 ID") },
-                        supportingText = { Text("預設 meta/llama-3.3-70b-instruct（支援工具呼叫）；切到 NVIDIA 後可在面板頂部換模型") },
-                        colors = glassFieldColors(isDarkSettings),
-                        shape = ShapeLg,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)
-                    )
-                    androidx.compose.material3.OutlinedTextField(
                         value = nvidiaKeyInput,
                         onValueChange = { value ->
                             nvidiaKeyInput = value
                             prefs.edit().putString(KEY_NVIDIA_API_KEY, value.trim()).apply()
+                            // key 換了，之前拉的模型清單是舊 key 拿的，先清掉等重新拉。
+                            nvidiaModels = emptyList()
+                            nvidiaModelsError = null
                         },
                         singleLine = true,
                         label = { Text("API Key（nvapi-…）") },
@@ -805,31 +803,63 @@ fun GlobalSettingsScreen(
                         shape = ShapeLg,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)
                     )
-                    Row(
+                    // 模型 ID 下拉：唯讀欄位顯示目前模型，點右邊箭頭從拉到的清單裡選（打勾的是目前那顆）。
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(horizontal = 20.dp, vertical = 4.dp)
                     ) {
-                        Box {
-                            GlassTextButton(
-                                text = when {
-                                    nvidiaModelsLoading -> "載入中…"
-                                    nvidiaModels.isNotEmpty() -> "選擇模型"
-                                    else -> "自動判斷可用模型"
-                                },
-                                enabled = !nvidiaModelsLoading && nvidiaKeyInput.isNotBlank(),
-                                onClick = {
-                                    if (nvidiaModels.isEmpty()) loadNvidiaModels()
-                                    else nvidiaModelMenu = true
-                                },
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            GlassMenu(
-                                expanded = nvidiaModelMenu,
-                                onDismissRequest = { nvidiaModelMenu = false },
-                                isDark = isDarkSettings
-                            ) {
+                        androidx.compose.material3.OutlinedTextField(
+                            value = nvidiaModelInput.ifBlank { "尚未選擇模型" },
+                            onValueChange = {},
+                            readOnly = true,
+                            singleLine = true,
+                            label = { Text("模型 ID") },
+                            supportingText = {
+                                Text(
+                                    when {
+                                        nvidiaModelsLoading -> "連線中，拉取可用模型…"
+                                        nvidiaModelsError != null -> nvidiaModelsError!!
+                                        nvidiaModels.isNotEmpty() ->
+                                            "已連線：${nvidiaModels.size} 個可用模型，點箭頭選擇"
+                                        nvidiaKeyInput.isBlank() -> "先填上面的 API Key"
+                                        else -> "點箭頭自動判斷可用模型"
+                                    }
+                                )
+                            },
+                            trailingIcon = {
+                                IconButton(onClick = { openNvidiaModelMenu() }) {
+                                    Icon(
+                                        imageVector = if (nvidiaModelMenu) {
+                                            Icons.Filled.ArrowDropUp
+                                        } else {
+                                            Icons.Filled.ArrowDropDown
+                                        },
+                                        contentDescription = "選擇模型",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            },
+                            colors = glassFieldColors(isDarkSettings),
+                            shape = ShapeLg,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        GlassMenu(
+                            expanded = nvidiaModelMenu,
+                            onDismissRequest = { nvidiaModelMenu = false },
+                            isDark = isDarkSettings
+                        ) {
+                            if (nvidiaModels.isEmpty()) {
+                                GlassMenuItem(
+                                    text = when {
+                                        nvidiaModelsLoading -> "載入中…"
+                                        nvidiaModelsError != null -> "載入失敗，點此重試"
+                                        else -> "尚未載入，點此自動判斷"
+                                    },
+                                    isDark = isDarkSettings,
+                                    onClick = { loadNvidiaModels() }
+                                )
+                            } else {
                                 nvidiaModels.forEach { model ->
                                     GlassMenuItem(
                                         text = if (model == nvidiaModelInput.trim()) "✓ $model" else model,
@@ -843,34 +873,6 @@ fun GlobalSettingsScreen(
                                 }
                             }
                         }
-                        if (nvidiaModels.isNotEmpty()) {
-                            Spacer(Modifier.width(4.dp))
-                            GlassTextButton(
-                                text = "重新載入",
-                                enabled = !nvidiaModelsLoading,
-                                onClick = { loadNvidiaModels() },
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = when {
-                                nvidiaModelsLoading -> "連線中…"
-                                nvidiaModelsError != null -> nvidiaModelsError!!
-                                nvidiaModels.isNotEmpty() ->
-                                    "已連線：${nvidiaModels.size} 個模型，點「選擇模型」換"
-                                nvidiaKeyInput.isBlank() -> "先填上面的 key"
-                                else -> "點「自動判斷可用模型」拉清單"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (nvidiaModelsError != null) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            maxLines = 2,
-                            modifier = Modifier.weight(1f)
-                        )
                     }
                 }
 
