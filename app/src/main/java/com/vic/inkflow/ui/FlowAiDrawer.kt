@@ -31,7 +31,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -62,10 +61,9 @@ import com.vic.inkflow.ui.theme.ShapeLg
 const val KEY_FLOW_AI_DRAWER_WIDTH = "flow_ai_drawer_width"
 
 /**
- * Flow 編輯器的左側 AI 抽屜（覆蓋式、無遮罩）。
- *
- * 本輪只做 Android：抽屜殼、來源切換、對話／編輯切換、拖寬都在這裡；
- * 逐字稿與網頁 AI 各自沿用 [LocalAiPanel]／[AiWebPanel]，不重寫引擎。
+ * Flow 編輯器的左側 AI 抽屜（覆蓋式、無遮罩），外殼抄 PDF 編輯器的 AI 側邊欄：
+ * 左滑入大卡片（寬度比例制）、卡片頂部細條左邊是對話/編輯、右上角 24dp 小圓鈕切換來源、
+ * 關閉靠頂欄入口鈕與系統返回。逐字稿與網頁 AI 沿用 [LocalAiPanel]／[AiWebPanel]。
  */
 @Composable
 internal fun FlowAiDrawer(
@@ -107,8 +105,18 @@ internal fun FlowAiDrawer(
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val density = LocalDensity.current
         val narrow = maxWidth < 900.dp
-        var widthDp by remember { mutableFloatStateOf(prefs.getFloat(KEY_FLOW_AI_DRAWER_WIDTH, 420f)) }
-        val drawerWidth = if (narrow) maxWidth * 0.92f else widthDp.dp.coerceIn(320.dp, 560.dp)
+        // 寬度照 PDF 的 AI 抽屜：以可用寬度比例為準（預設 42%、上限 80%、下限 320dp），
+        // 不再是 320-560dp 的窄卡；拖曳結果仍存 dp 進 prefs（舊值 <320 會被下限鉗住）。
+        var widthDp by remember { mutableFloatStateOf(prefs.getFloat(KEY_FLOW_AI_DRAWER_WIDTH, 0f)) }
+        val drawerWidth = if (narrow) {
+            maxWidth * 0.92f
+        } else {
+            (if (widthDp > 0f) widthDp.dp else maxWidth * 0.42f)
+                .coerceIn(320.dp, maxWidth * 0.8f)
+        }
+        // 拖曳 lambda 在手勢 scope 裡，maxWidth 會被遮蔽；先把數字存成一般變數。
+        val defaultDrawerDp = maxWidth.value * 0.42f
+        val maxDrawerDp = maxWidth.value * 0.8f
 
         var tab by remember { mutableIntStateOf(0) } // 0=對話 1=編輯
         var source by remember { mutableIntStateOf(initialSource.coerceIn(0, 1)) } // 0=本地 1=網頁
@@ -190,22 +198,16 @@ internal fun FlowAiDrawer(
                         )
                         .padding(6.dp)
                 ) {
-                    // 標頭第一列：標題／對話-編輯／來源小圓鈕／關閉
-                    // 來源切換與 PDF 編輯器統一：右上角 24dp 小圓鈕循環（本地→網頁各家），
-                    // 不再用「本地｜網頁」分段條；「對話｜編輯」是 Flow 專屬模式，保留分段條。
+                    // 卡片頂部細條（抄 PDF AI 抽屜的構成）：左＝對話/編輯分段條、右上角＝切換來源的小圓鈕。
+                    // PDF 那邊沒有標頭列，內容貼齊卡片、切換鈕浮在右上角；Flow 的本地面板頂列有
+                    // 模型/重新整理按鈕，所以保留這一條細條讓小圓鈕有位置、不去壓面板自己的按鈕。
+                    // 標題與關閉鈕拿掉：與 PDF 相同，開關靠頂欄 AI 入口鈕再按一次／系統返回。
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 4.dp),
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "AI 討論",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1
-                        )
-                        Spacer(Modifier.width(6.dp))
                         GlassSegmentedBar(
                             options = listOf("對話", "編輯"),
                             selectedIndex = tab,
@@ -237,13 +239,6 @@ internal fun FlowAiDrawer(
                                 tint = glassContentColor(isDarkTheme)
                             )
                         }
-                        Spacer(Modifier.width(2.dp))
-                        EditorIconButton(
-                            onClick = onClose,
-                            isActive = false,
-                            icon = Icons.Outlined.Close,
-                            contentDescription = "關閉 AI"
-                        )
                     }
 
                     // 標頭第二列（只有網頁模式需要；本地模式由面板自己顯示模型）
@@ -254,10 +249,14 @@ internal fun FlowAiDrawer(
                                 .padding(horizontal = 6.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            GlassTextButton(
+                            // 現在是哪家只用文字顯示；切換一律走右上角小圓鈕（本地→各家循環），
+                            // 不再讓這個標籤自己兼任切換（它只能在網頁之間輪替，會讓「回本地」按不到）。
+                            Text(
                                 text = aiProvider.label,
-                                onClick = onCycleProvider,
-                                color = MaterialTheme.colorScheme.primary
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 6.dp)
                             )
                             GlassTextButton(
                                 text = when {
@@ -475,7 +474,9 @@ internal fun FlowAiDrawer(
                                 ) { change, dragAmount ->
                                     change.consume()
                                     val delta = with(density) { dragAmount.toDp().value }
-                                    widthDp = (widthDp + delta).coerceIn(320f, 560f)
+                                    val current = if (widthDp > 0f) widthDp else defaultDrawerDp
+                                    widthDp = (current + delta)
+                                        .coerceIn(320f, maxDrawerDp)
                                 }
                             },
                         contentAlignment = Alignment.Center
