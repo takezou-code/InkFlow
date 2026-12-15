@@ -56,6 +56,9 @@ val GlassVeilDark = Color(0x660F172A) // 40%（45% → 40%，黑玻璃調淡一�
 /** faux 玻璃底（無 blur，濃度略高於真玻璃保可讀）。 */
 val GlassTintLight = Color(0x4DFFFFFF) // 30%
 val GlassTintDark = Color(0x800F172A) // 50%
+/** 實底選單底（SolidGlassMenu 專用）：近實心，浮在忙碌背景上也不會透出鬼影。 */
+val GlassMenuTintLight = Color(0xF2FFFFFF) // 95% 白
+val GlassMenuTintDark = Color(0xE60F172A) // 90%
 /** 壓在淺玻璃上的內容色（圖標/字）：iOS 亮欄配深內容。 */
 val PaperInkColor = Color(0xFF1E293B)
 

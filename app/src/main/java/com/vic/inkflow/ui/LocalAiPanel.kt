@@ -533,7 +533,7 @@ internal fun LocalAiPanel(
                     text = config.model.ifBlank { "選擇模型" },
                     onClick = { modelMenu = true }
                 )
-                GlassMenu(
+                SolidGlassMenu(
                     expanded = modelMenu,
                     onDismissRequest = { modelMenu = false },
                     isDark = isDarkTheme

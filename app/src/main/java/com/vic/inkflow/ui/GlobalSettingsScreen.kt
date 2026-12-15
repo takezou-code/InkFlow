@@ -844,7 +844,7 @@ fun GlobalSettingsScreen(
                             shape = ShapeLg,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        GlassMenu(
+                        SolidGlassMenu(
                             expanded = nvidiaModelMenu,
                             onDismissRequest = { nvidiaModelMenu = false },
                             isDark = isDarkSettings

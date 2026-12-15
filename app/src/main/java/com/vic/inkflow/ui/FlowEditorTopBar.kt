@@ -268,7 +268,7 @@ internal fun FlowEditorTopBar(
                             contentDescription = "畫筆",
                             size = 34.dp
                         )
-                        GlassMenu(
+                        SolidGlassMenu(
                             expanded = showWidth,
                             onDismissRequest = { showWidth = false },
                             isDark = isDarkTheme
@@ -387,7 +387,7 @@ internal fun FlowEditorTopBar(
                     contentDescription = "更多操作",
                     size = 34.dp
                 )
-                GlassMenu(
+                SolidGlassMenu(
                     expanded = showMenu,
                     onDismissRequest = { showMenu = false },
                     isDark = isDarkTheme

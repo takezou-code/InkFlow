@@ -45,6 +45,8 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.vic.inkflow.ui.theme.GlassMenuTintDark
+import com.vic.inkflow.ui.theme.GlassMenuTintLight
 import com.vic.inkflow.ui.theme.GlassVeilDark
 import com.vic.inkflow.ui.theme.GlassVeilLight
 import com.vic.inkflow.ui.theme.ShapeLg
@@ -429,13 +431,57 @@ fun GlassMenu(
     hazeState: HazeState? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    GlassMenuImpl(expanded, onDismissRequest, shape, isDark, hazeState, solid = false, content)
+}
+
+/**
+ * 實底玻璃下拉：與 [GlassMenu] 共用同一份外殼，底色換成近實心的選單色票。
+ *
+ * 選單浮在忙碌背景上（正亮的文件、設定頁的文字）時，半透明假玻璃會讓底下的字透上來變鬼影；
+ * 這一類只用在「看不清」的地方（模型選擇、欄位下拉、頂欄浮層），其餘選單維持虛的那一種。
+ * 帶真模糊（[hazeState] 非空）時與虛的那一種完全相同——模糊過的背景本來就沒鬼影問題。
+ */
+@Composable
+fun SolidGlassMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    shape: Shape = ShapeMd,
+    isDark: Boolean = MaterialTheme.colorScheme.background.luminance() < 0.5f,
+    hazeState: HazeState? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    GlassMenuImpl(expanded, onDismissRequest, shape, isDark, hazeState, solid = true, content)
+}
+
+@Composable
+private fun GlassMenuImpl(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    shape: Shape,
+    isDark: Boolean,
+    hazeState: HazeState?,
+    solid: Boolean,
+    content: @Composable ColumnScope.() -> Unit
+) {
     androidx.compose.material3.DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
         containerColor = Color.Transparent,
         shadowElevation = 0.dp,
         shape = shape,
-        modifier = Modifier.glassCardSurface(isDark, shape, hazeState)
+        modifier = Modifier
+            // 實底墊在玻璃面下層：上層的玻璃面與高光照常畫，不會被實色蓋掉。
+            .then(
+                if (solid && hazeState == null) {
+                    Modifier.background(
+                        if (isDark) GlassMenuTintDark else GlassMenuTintLight,
+                        shape
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .glassCardSurface(isDark, shape, hazeState)
     ) { content() }
 }
 
