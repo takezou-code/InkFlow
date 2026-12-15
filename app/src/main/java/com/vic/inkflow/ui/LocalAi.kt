@@ -110,6 +110,57 @@ internal const val AUTO_DOC_TAIL = 8_000
 /** 送給模型的歷史則數上限（配合對話摘要，只看最近幾輪）。 */
 internal const val CHAT_HISTORY_KEEP = 12
 
+/**
+ * Agent 看「目前文件」的上限：比單輪聊天（48,000）小很多，因為同一輪還要塞
+ * 概覽＋檢索到的筆記段落，Basalt 的 32k context 撐不住兩個長文件。
+ * 超過就附前後段並標示省略字數（不假裝讀過全文）。
+ */
+internal const val AGENT_DOC_MAX_CHARS = 12_000
+internal const val AGENT_DOC_HEAD = 9_000
+internal const val AGENT_DOC_TAIL = 3_000
+
+/** Agent 帶進去的對話歷史上限（字元；追問靠它，不能無限長）。 */
+internal const val AGENT_HISTORY_MAX_CHARS = 4_000
+internal const val AGENT_HISTORY_MSG_CAP = 800
+
+/** 給 agent 的文件本體：上限內原樣，超過附前後段並標示省略。 */
+internal fun agentDocExcerpt(doc: String): String {
+    if (doc.isBlank()) return ""
+    if (doc.length <= AGENT_DOC_MAX_CHARS) return doc
+    val omitted = doc.length - AGENT_DOC_HEAD - AGENT_DOC_TAIL
+    return doc.take(AGENT_DOC_HEAD) +
+        "\n\n…（中間省略 $omitted 字，需要時請使用者貼上或分段問）…\n\n" +
+        doc.takeLast(AGENT_DOC_TAIL)
+}
+
+/**
+ * 把最近幾輪對話排成一行一則的文字（舊→新），超過 [cap] 時從最舊的開始丟。
+ *
+ * agent 每輪是獨立的請求，沒有這個它看不到「那第三點呢」指的是什麼。
+ */
+internal fun agentHistoryText(
+    items: List<LocalChatMessage>,
+    cap: Int = AGENT_HISTORY_MAX_CHARS
+): String {
+    val usable = recentChatHistory(
+        items.filter { it.error == null && it.content.isNotBlank() && (it.kind == "chat" || it.kind == "edit") }
+    )
+    if (usable.isEmpty()) return ""
+    val kept = ArrayDeque<String>()
+    var used = 0
+    for (message in usable.asReversed()) {
+        val role = if (message.role == "user") "使用者" else "助理"
+        val body = message.content.trim().let {
+            if (it.length <= AGENT_HISTORY_MSG_CAP) it else it.take(AGENT_HISTORY_MSG_CAP) + "…"
+        }
+        val line = "$role：$body"
+        if (used + line.length > cap && kept.isNotEmpty()) break
+        kept.addFirst(line)
+        used += line.length + 1
+    }
+    return kept.joinToString("\n")
+}
+
 /** 自動讀文件：上限內全文；超過附前後段並標示省略。回 null 代表沒有可附的內容。 */
 internal fun buildAutoDocContext(doc: String): String? {
     if (doc.isBlank()) return null

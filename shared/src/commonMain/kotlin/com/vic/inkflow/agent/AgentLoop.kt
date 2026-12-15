@@ -18,7 +18,21 @@ data class AgentGoal(
     /** Optional hint about what is being worked on (a page, a selection). */
     val pageHint: String = "",
     /** The document being edited, when the agent works on a whole document. */
-    val documentUri: String = ""
+    val documentUri: String = "",
+    /** Title of the document currently open in the editor. */
+    val documentName: String = "",
+    /**
+     * Text of the document currently open, already excerpted by the caller
+     * (a long document is cut with the omission marked, never silently
+     * shortened). Empty when the user turned the document attachment off.
+     */
+    val documentText: String = "",
+    /**
+     * Recent conversation, oldest first, one turn per line
+     * (`使用者：…` / `助理：…`). The agent keeps no state of its own, so a
+     * follow-up question only makes sense if the earlier turns travel with it.
+     */
+    val history: String = ""
 )
 
 /**
@@ -409,7 +423,18 @@ class AgentLoop(
 
     private fun gatherUserPrompt(goal: AgentGoal, observations: List<String>): String = buildString {
         appendLine("Task: ${goal.instruction}")
+        if (goal.documentName.isNotBlank()) appendLine("Current document: ${goal.documentName}")
         if (goal.pageHint.isNotBlank()) appendLine("Material: ${goal.pageHint}")
+        if (goal.history.isNotBlank()) {
+            appendLine()
+            appendLine("Earlier in this conversation:")
+            appendLine(goal.history)
+        }
+        if (goal.documentText.isNotBlank()) {
+            appendLine()
+            appendLine("Current document text (quote from this when the task changes the document):")
+            appendLine(goal.documentText)
+        }
         if (observations.isEmpty()) {
             appendLine("You have not looked at anything yet.")
         } else {
@@ -498,6 +523,8 @@ class AgentLoop(
         appendLine("- Answer in the language of the material.")
         appendLine("- Every factual claim needs a citation copied from the passage headers (the 《》 p. part).")
         appendLine("- Never cite a source or page you did not see.")
+        appendLine("- The user's current document is supplied with the question; when they say \"this document\", that is what they mean.")
+        appendLine("- Do not repeat the whole document back; short quotations only.")
         appendLine("- If the gathered material does not contain the answer, say so plainly and say what to search for.")
         appendLine("- Keep it short enough to read on a tablet.")
     }
@@ -505,8 +532,18 @@ class AgentLoop(
     /** User prompt for answer mode. */
     private fun composeAnswerUserPrompt(goal: AgentGoal, observations: List<String>): String = buildString {
         appendLine("Question: ${goal.instruction}")
-        if (goal.documentUri.isNotBlank()) appendLine("Current document: ${goal.documentUri}")
+        if (goal.documentName.isNotBlank()) appendLine("Current document: ${goal.documentName}")
         if (goal.pageHint.isNotBlank()) appendLine("Context: ${goal.pageHint}")
+        if (goal.history.isNotBlank()) {
+            appendLine()
+            appendLine("Earlier in this conversation (for follow-ups):")
+            appendLine(goal.history)
+        }
+        if (goal.documentText.isNotBlank()) {
+            appendLine()
+            appendLine("Current document text:")
+            appendLine(goal.documentText)
+        }
         appendLine()
         if (observations.isEmpty()) {
             appendLine("You did not look at any material. Say that you need the lecture notes, and do not invent an answer.")

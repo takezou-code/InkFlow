@@ -2,6 +2,7 @@ package com.vic.inkflow.ui
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -119,5 +120,60 @@ class LocalAiTest {
         val kept = recentChatHistory(items, keep = 12)
         assertEquals("user", kept.first().role)
         assertEquals(items.drop(8), kept)
+    }
+
+    // ── M5b-2：agent 的文件節錄與歷史 ──────────────────────────────────
+
+    @Test
+    fun `agent文件節錄上限內原樣`() {
+        val doc = "內容".repeat(10)
+        assertEquals(doc, agentDocExcerpt(doc))
+        assertEquals("", agentDocExcerpt("  \n "))
+    }
+
+    @Test
+    fun `agent文件節錄超上限留前後並標示省略`() {
+        val doc = "H".repeat(AGENT_DOC_HEAD) + "M".repeat(20_000) + "T".repeat(AGENT_DOC_TAIL)
+        val excerpt = agentDocExcerpt(doc)
+        assertTrue(excerpt.startsWith("H".repeat(AGENT_DOC_HEAD)))
+        assertTrue(excerpt.endsWith("T".repeat(AGENT_DOC_TAIL)))
+        assertTrue(excerpt.take(200), excerpt.contains("中間省略 20000 字"))
+    }
+
+    @Test
+    fun `agent歷史標上角色且舊到新`() {
+        val items = listOf(
+            LocalChatMessage(role = "user", content = "第一問"),
+            LocalChatMessage(role = "assistant", content = "第一答"),
+            LocalChatMessage(role = "user", content = "第二問")
+        )
+        assertEquals(
+            "使用者：第一問\n助理：第一答\n使用者：第二問",
+            agentHistoryText(items)
+        )
+    }
+
+    @Test
+    fun `agent歷史超過上限時丟掉最舊的`() {
+        val items = (1..8).map {
+            LocalChatMessage(
+                role = if (it % 2 == 1) "user" else "assistant",
+                content = "第${it}則".repeat(100)
+            )
+        }
+        val text = agentHistoryText(items, cap = 1_000)
+        assertTrue("長度 ${text.length}", text.length <= 1_000 + AGENT_HISTORY_MSG_CAP)
+        assertTrue("最新一則必須在", text.endsWith("第8則".repeat(100)))
+        assertTrue("最舊的應該被丟掉", !text.contains("第1則"))
+    }
+
+    @Test
+    fun `agent歷史忽略錯誤與空白訊息`() {
+        val items = listOf(
+            LocalChatMessage(role = "user", content = "問題"),
+            LocalChatMessage(role = "assistant", content = "", error = "壞了"),
+            LocalChatMessage(role = "assistant", content = "答案")
+        )
+        assertEquals("使用者：問題\n助理：答案", agentHistoryText(items))
     }
 }

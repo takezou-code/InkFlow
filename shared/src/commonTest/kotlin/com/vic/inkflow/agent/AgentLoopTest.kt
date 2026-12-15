@@ -100,8 +100,7 @@ class AgentLoopTest {
     }
 
     @Test
-    fun aMalformedAnswerIsRetriedWithTheReason() = runTest {
-        val provider = ScriptedProvider(
+    fun aMalformedAnswerIsRetriedWithTheReason() = runTest {        val provider = ScriptedProvider(
             listOf(LlmResponse(text = "Sure! Here is the note:"), stepGathered(), noteAnswer())
         )
         val outcome = AgentLoop(provider, emptyList()).run(goal())
@@ -227,6 +226,30 @@ class AgentLoopTest {
         assertNull(outcome.failure)
         assertTrue(outcome.steps.any { it is AgentStep.AnswerProduced })
         assertEquals("agent_answer", provider.requests.last().responseSchema?.name)
+    }
+
+    @Test
+    fun answerModeCarriesTheOpenDocumentAndEarlierTurns() = runTest {
+        val provider = ScriptedProvider(listOf(stepGathered(), citedAnswer()))
+        val outcome = AgentLoop(provider, emptyList(), answerMode = true).run(
+            AgentGoal(
+                instruction = "把第二段改短",
+                documentName = "第二章筆記",
+                documentText = "## 第二章\n\n電容儲存電荷。",
+                history = "使用者：這章在講什麼？\n助理：電容與電感。"
+            )
+        )
+
+        assertNotNull(outcome.answer)
+        // Gather knows what is open and what was said before, not only the task.
+        val gather = provider.requests.first().userPrompt
+        assertTrue(gather.contains("第二章筆記"), gather)
+        assertTrue(gather.contains("電容儲存電荷"), gather)
+        assertTrue(gather.contains("這章在講什麼"), gather)
+        // Compose keeps the same context: it is where the answer is written.
+        val compose = provider.requests.last().userPrompt
+        assertTrue(compose.contains("電容儲存電荷"), compose)
+        assertTrue(compose.contains("把第二段改短"), compose)
     }
 
     @Test

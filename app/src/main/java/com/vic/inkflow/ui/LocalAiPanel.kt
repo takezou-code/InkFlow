@@ -69,8 +69,14 @@ internal fun LocalAiPanel(
     projectFolderId: String? = null,
     projectFolderName: String? = null,
     readProjectBlock: suspend (query: String) -> ProjectBlock = { ProjectBlock() },
-    /** M5b-1：agent 自己讀筆記回答；null = 不提供（退回 M3 單次注入）。config 跟著面板目前的 API 站走。 */
-    runProjectAgent: (suspend (instruction: String, config: LocalAiConfig, onProgress: (String) -> Unit) -> ProjectAgentResult)? = null,
+    /** M5b-1／M5b-2：agent 自己讀筆記回答；document／history 讓它看得到目前文件與追問上下文。 */
+    runProjectAgent: (suspend (
+        instruction: String,
+        config: LocalAiConfig,
+        document: String,
+        history: String,
+        onProgress: (String) -> Unit
+    ) -> ProjectAgentResult)? = null,
     /** 目前 API 站的設定（本地 Basalt 或 NVIDIA，由編輯器層持有；模型選擇在頂欄，面板只管聊天）。 */
     apiConfig: LocalAiConfig? = null,
     onClear: () -> Unit,
@@ -253,7 +259,24 @@ internal fun LocalAiPanel(
                     agentRunner != null && (chipProjectBlock?.sourceCount ?: 0) > 0
                 ) {
                     status = "讀筆記中…"
-                    val result = agentRunner(instruction, config) { label ->
+                    // M5b-2：agent 現在看得到「你正在寫的這份文件」與前幾輪對話。
+                    // 文件跟 chip 的開關走；歷史每輪自己帶（agent 不保存狀態）。
+                    val docForAgent = if (includeFullDoc) {
+                        runCatching { readDoc() }.getOrDefault("")
+                    } else {
+                        ""
+                    }
+                    val historyForAgent = runCatching {
+                        val recent = agentHistoryText(messages.take(assistantIndex))
+                        val summary = summaryText?.takeIf { it.isNotBlank() }
+                        if (summary == null) recent else "（較早對話的摘要）\n$summary\n$recent"
+                    }.getOrDefault("")
+                    val result = agentRunner(
+                        instruction,
+                        config,
+                        docForAgent,
+                        historyForAgent
+                    ) { label ->
                         reasoning.appendLine(label)
                         status = "讀筆記中… $label"
                         push(force = true)

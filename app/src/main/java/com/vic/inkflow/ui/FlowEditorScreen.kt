@@ -175,6 +175,8 @@ fun FlowEditorScreen(
     suspend fun runProjectAgent(
         instruction: String,
         config: LocalAiConfig,
+        document: String,
+        history: String,
         onProgress: (String) -> Unit
     ): ProjectAgentResult {
         val fid = docFolderId ?: repos.flowDocuments.getById(docId)?.folderId
@@ -182,7 +184,8 @@ fun FlowEditorScreen(
         val corpus = RoomProjectCorpus(repos, fid)
         // provider 跟著面板目前的 API 站走（本地 Basalt 或 NVIDIA），不再寫死本地槽。
         val provider = OpenAiAgentProvider(config)
-        val hint = runCatching { buildProjectBlock("").text }.getOrDefault("").take(6_000)
+        val hint = runCatching { buildProjectBlock("").text }.getOrDefault("").take(4_000)
+        val docTitle = runCatching { repos.flowDocuments.getById(docId)?.title }.getOrNull().orEmpty()
         val outcome = AgentLoop(
             provider = provider,
             tools = projectReadTools(corpus),
@@ -192,7 +195,11 @@ fun FlowEditorScreen(
             AgentGoal(
                 instruction = instruction,
                 pageHint = hint,
-                documentUri = docFolderName.orEmpty()
+                documentUri = docFolderName.orEmpty(),
+                documentName = docTitle,
+                // 使用者正在寫的文件與前幾輪對話：沒有它們，agent 只能泛泛回答。
+                documentText = agentDocExcerpt(document),
+                history = history
             )
         ) { step ->
             agentStepLabel(step).takeIf { it.isNotBlank() }?.let(onProgress)
@@ -1007,8 +1014,8 @@ fun FlowEditorScreen(
                 projectFolderId = docFolderId,
                 projectFolderName = docFolderName,
                 readProjectBlock = { q -> buildProjectBlock(q) },
-                runProjectAgent = { instruction, config, onProgress ->
-                    runProjectAgent(instruction, config, onProgress)
+                runProjectAgent = { instruction, config, document, history, onProgress ->
+                    runProjectAgent(instruction, config, document, history, onProgress)
                 },
                 onClearHistory = {
                     scope.launch {

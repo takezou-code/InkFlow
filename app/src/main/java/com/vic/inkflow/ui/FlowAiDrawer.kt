@@ -93,7 +93,8 @@ internal fun FlowAiDrawer(
     projectFolderName: String? = null,
     readProjectBlock: suspend (query: String) -> ProjectBlock = { ProjectBlock() },
     /** M5b-1：agent 讀筆記回答；null 代表這條通道不提供（本地面板會退回單次注入）。 */
-    runProjectAgent: (suspend (instruction: String, config: LocalAiConfig, onProgress: (String) -> Unit) -> ProjectAgentResult)? = null,
+    /** M5b-1：agent 自己讀筆記回答；M5b-2 起也帶目前文件與前幾輪對話。 */
+    runProjectAgent: (suspend (instruction: String, config: LocalAiConfig, document: String, history: String, onProgress: (String) -> Unit) -> ProjectAgentResult)? = null,
     onClearHistory: () -> Unit,
     aiProvider: AiProvider,
     onCycleProvider: () -> Unit,
