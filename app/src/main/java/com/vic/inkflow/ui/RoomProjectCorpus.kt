@@ -1,5 +1,6 @@
 package com.vic.inkflow.ui
 
+import android.util.Log
 import com.vic.inkflow.agent.AgentStep
 import com.vic.inkflow.agent.NewFlowDoc
 import com.vic.inkflow.agent.ProjectCorpus
@@ -34,6 +35,16 @@ data class ProjectAgentResult(
 )
 
 /**
+ * Corpus 埋點 tag（agent workflow 診斷）：搜尋命中、讀取範圍、引用集合各一行。
+ *
+ * 為什麼每個工具呼叫都記一行：agent 答錯時最常見的不是模型不會答，
+ * 是「根本沒搜到／讀錯段落／引用對不上」。provider 的 HTTP log 只看得到
+ * 「有呼叫」，看不到「這次搜尋實際回了什麼」——這三行把工具層變成可查的。
+ * 用 `ink agent-log` 彙整（LocalAiAgent＋AgentCorpus＋InkFlowDiag）。
+ */
+private const val AGENT_CORPUS_TAG = "AgentCorpus"
+
+/**
  * [ProjectCorpus] 的 Room 實作（M5b）：資料夾（= Project，含子資料夾）裡的 ready 講義。
  *
  * 與 M3 的差別在「誰決定讀什麼」：M3 是 app 先用使用者原句搜一次塞進 system；
@@ -57,7 +68,15 @@ class RoomProjectCorpus(
         get() = synchronized(seen) { seen.toList() }
 
     /** 實際讀到的來源引用（去重保序），形如 `《電子學》 p.3-4`。 */
-    fun seenCitations(): List<String> = seenPassages.map { it.citation() }.distinct()
+    fun seenCitations(): List<String> {
+        val citations = seenPassages.map { it.citation() }.distinct()
+        Log.i(
+            AGENT_CORPUS_TAG,
+            "citations seen=${seenPassages.size} distinct=${citations.size} " +
+                citations.joinToString(";", prefix = "[", postfix = "]") { it.take(40) }
+        )
+        return citations
+    }
 
     private suspend fun folderIds(): List<String> {
         folderIdsCache?.let { return it }
@@ -70,8 +89,14 @@ class RoomProjectCorpus(
         repos.projectSources.listForFolders(folderIds())
             .filter { it.status == ProjectSourceEntity.STATUS_READY }
 
-    override suspend fun sources(): List<ProjectSourceInfo> =
-        readySources().map { source ->
+    override suspend fun sources(): List<ProjectSourceInfo> {
+        val ready = readySources()
+        Log.i(
+            AGENT_CORPUS_TAG,
+            "sources ready=${ready.size} " +
+                ready.joinToString(";", prefix = "[", postfix = "]") { it.title.take(24) }
+        )
+        return ready.map { source ->
             ProjectSourceInfo(
                 id = source.id,
                 title = source.title,
@@ -80,14 +105,22 @@ class RoomProjectCorpus(
                 charCount = source.charCount
             )
         }
+    }
 
     override suspend fun search(query: String, limit: Int): List<ProjectPassage> {
+        val started = System.nanoTime()
         val sources = readySources()
-        if (sources.isEmpty()) return emptyList()
+        if (sources.isEmpty()) {
+            Log.i(AGENT_CORPUS_TAG, "search q=\"${query.take(60)}\" hits=0 (no ready sources)")
+            return emptyList()
+        }
         val titleById = sources.associate { it.id to it.title }
         val chunks = repos.projectSources.chunksForFolders(folderIds())
             .filter { it.sourceId in titleById }
-        if (chunks.isEmpty()) return emptyList()
+        if (chunks.isEmpty()) {
+            Log.i(AGENT_CORPUS_TAG, "search q=\"${query.take(60)}\" hits=0 (no chunks)")
+            return emptyList()
+        }
 
         // 與 M3 同一條搜尋路（bigram BM25）；差別只在 query 由模型決定、可多輪。
         val hits = ProjectSearch.search(
@@ -102,11 +135,22 @@ class RoomProjectCorpus(
             }
         }
         synchronized(seen) { seen.addAll(passages) }
+        val ms = (System.nanoTime() - started) / 1_000_000
+        Log.i(
+            AGENT_CORPUS_TAG,
+            "search q=\"${query.take(60)}\" limit=$limit hits=${passages.size} ms=$ms top=" +
+                passages.take(3).joinToString(";", prefix = "[", postfix = "]") {
+                    "《${it.title.take(20)}》c${it.chunkIndex}@${"%.2f".format(it.score)}"
+                }
+        )
         return passages
     }
 
     override suspend fun read(sourceId: Long, fromChunk: Int, count: Int): List<ProjectPassage> {
-        val source = readySources().firstOrNull { it.id == sourceId } ?: return emptyList()
+        val source = readySources().firstOrNull { it.id == sourceId } ?: run {
+            Log.i(AGENT_CORPUS_TAG, "read sourceId=$sourceId not-ready (from=$fromChunk count=$count)")
+            return emptyList()
+        }
         // chunksForSource 已依 chunk_index 排序；fromChunk 是 entity 的 chunk_index 欄位
         // （搜尋結果 labeled() 給模型的就是這個欄位），必須以欄位過濾起點，
         // 不能用清單位置 drop() — 欄位不從 0 起編號或有缺口時會讀錯段落。
@@ -115,6 +159,11 @@ class RoomProjectCorpus(
             .take(count.coerceAtLeast(1))
             .map { it.toPassage(source.title) }
         synchronized(seen) { seen.addAll(passages) }
+        Log.i(
+            AGENT_CORPUS_TAG,
+            "read 《${source.title.take(24)}》 from=$fromChunk count=$count got=${passages.size} " +
+                "chunks=" + passages.joinToString(",", prefix = "[", postfix = "]") { "${it.chunkIndex}" }
+        )
         return passages
     }
 
