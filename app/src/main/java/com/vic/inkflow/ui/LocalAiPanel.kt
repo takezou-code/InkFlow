@@ -77,6 +77,8 @@ internal fun LocalAiPanel(
         history: String,
         onProgress: (String) -> Unit
     ) -> ProjectAgentResult)? = null,
+    /** M5b-2：建立 agent 草擬的新文件（回傳錯誤訊息；null＝成功）。 */
+    onCreateDoc: (suspend (title: String, markdown: String) -> String?)? = null,
     /** 目前 API 站的設定（本地 Basalt 或 NVIDIA，由編輯器層持有；模型選擇在頂欄，面板只管聊天）。 */
     apiConfig: LocalAiConfig? = null,
     onClear: () -> Unit,
@@ -311,6 +313,36 @@ internal fun LocalAiPanel(
                             messages[assistantIndex] = done
                             persist(done)
                             status = null
+                        }
+                    }
+                    // 提案另外掛一則訊息：回答保持乾淨，diff 卡／新文件卡各認自己的 kind。
+                    if (result.failure == null && result.edits.isNotEmpty()) {
+                        val editMessage = LocalChatMessage(
+                            role = "assistant",
+                            content = "編輯提案：${result.edits.size} 處",
+                            kind = "edit",
+                            editsJson = FlowEditBlocks.encode(
+                                result.edits.map { FlowEditBlock(it.search, it.replace) }
+                            )
+                        )
+                        messages += editMessage
+                        persist(editMessage)
+                        status = "已建立編輯提案，請在下方逐段確認"
+                    }
+                    if (result.failure == null) {
+                        result.newDoc?.let { draft ->
+                            val docMessage = LocalChatMessage(
+                                role = "assistant",
+                                content = "新文件提案：《${draft.title}》",
+                                kind = "newdoc",
+                                editsJson = com.google.gson.JsonObject().apply {
+                                    addProperty("title", draft.title)
+                                    addProperty("markdown", draft.markdown)
+                                }.toString()
+                            )
+                            messages += docMessage
+                            persist(docMessage)
+                            status = "已提出新文件，請在下方確認後建立"
                         }
                     }
                     return@launch
@@ -608,6 +640,61 @@ internal fun LocalAiPanel(
                         }
                     )
                 }
+            }
+        }
+
+        // ── 新文件提案卡（agent 草擬；按「建立」才真的寫進目前資料夾）──────────
+        val newDocMessage = messages.lastOrNull { it.kind == "newdoc" && !it.applied }
+        val newDocDraft = remember(newDocMessage?.id) { parseNewDocDraft(newDocMessage?.editsJson) }
+        if (newDocMessage != null && newDocDraft != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "新文件：《${newDocDraft.title}》",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    GlassTextButton(
+                        text = "不要",
+                        onClick = { onMarkApplied(newDocMessage) },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    GlassTextButton(
+                        text = "建立",
+                        onClick = {
+                            scope.launch {
+                                val error = onCreateDoc?.invoke(newDocDraft.title, newDocDraft.markdown)
+                                if (error == null) {
+                                    onMarkApplied(newDocMessage)
+                                    status = "已建立《${newDocDraft.title}》"
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "已建立《${newDocDraft.title}》，放在目前資料夾",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                } else {
+                                    status = "建立失敗：$error"
+                                }
+                            }
+                        },
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Text(
+                    text = newDocPreview(newDocDraft.markdown),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 5,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
 

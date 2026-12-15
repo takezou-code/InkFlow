@@ -176,4 +176,29 @@ class LocalAiTest {
         )
         assertEquals("使用者：問題\n助理：答案", agentHistoryText(items))
     }
+
+    // ── M5b-2：新文件提案卡 ─────────────────────────────────────────────
+
+    @Test
+    fun `新文件草稿解析標題與內容`() {
+        val draft = parseNewDocDraft("""{"title":" 電容 ","markdown":"# 電容"}""")
+        assertEquals(NewDocDraft("電容", "# 電容"), draft)
+    }
+
+    @Test
+    fun `壞掉或空白的新文件草稿回null`() {
+        assertNull(parseNewDocDraft(null))
+        assertNull(parseNewDocDraft("not json"))
+        assertNull(parseNewDocDraft("""{"title":"  ","markdown":"x"}"""))
+        assertNull(parseNewDocDraft("""{"title":"t","markdown":" "}"""))
+    }
+
+    @Test
+    fun `新文件預覽太長時截斷並標省略`() {
+        val short = newDocPreview("# 標題\n\n內容")
+        assertEquals("# 標題\n\n內容", short)
+        val long = newDocPreview("行\n".repeat(300))
+        assertTrue(long.endsWith("…"))
+        assertTrue(long.length <= 241)
+    }
 }

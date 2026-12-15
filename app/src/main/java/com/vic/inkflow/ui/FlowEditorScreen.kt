@@ -67,7 +67,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.navigation.NavController
 import com.vic.inkflow.agent.AgentGoal
 import com.vic.inkflow.agent.AgentLoop
+import com.vic.inkflow.agent.NewFlowDoc
+import com.vic.inkflow.agent.ProposedEdit
 import com.vic.inkflow.agent.projectReadTools
+import com.vic.inkflow.agent.projectWriteTools
 import com.vic.inkflow.data.AppDatabase
 import com.vic.inkflow.data.repository.InkFlowRepositories
 import com.vic.inkflow.ui.theme.ShapeLg
@@ -184,11 +187,46 @@ fun FlowEditorScreen(
         val corpus = RoomProjectCorpus(repos, fid)
         // provider 跟著面板目前的 API 站走（本地 Basalt 或 NVIDIA），不再寫死本地槽。
         val provider = OpenAiAgentProvider(config)
+        // M5b-2：這一輪 agent 提出的東西（只記錄，等使用者確認才寫入）。
+        val proposed = mutableListOf<ProposedEdit>()
+        var newDoc: NewFlowDoc? = null
+        val writeTools = if (document.isNotBlank()) {
+            projectWriteTools(
+                editSink = { edits ->
+                    // 先對原文驗一次：等使用者看到卡片才發現「找不到原文」是最差的體驗。
+                    val problems = edits.mapIndexedNotNull { index, edit ->
+                        when (FlowEditBlocks.resolveMatch(document, edit.search).kind) {
+                            FlowEditBlocks.MatchKind.MATCH -> null
+                            FlowEditBlocks.MatchKind.AMBIGUOUS ->
+                                "第 ${index + 1} 處的 SEARCH 在文件裡出現多次，請加上前後文讓它唯一"
+                            FlowEditBlocks.MatchKind.MISSING ->
+                                "第 ${index + 1} 處的 SEARCH 在目前文件裡找不到，請逐字複製（含標點與換行）"
+                        }
+                    }
+                    val duplicate = edits.groupBy { it.search.trim() }
+                        .entries.firstOrNull { it.value.size > 1 }
+                    if (problems.isNotEmpty()) {
+                        problems.joinToString("；")
+                    } else if (duplicate != null) {
+                        "同一個 SEARCH 被提出兩次（${duplicate.key.take(40)}…）；請合併成一處"
+                    } else {
+                        proposed += edits
+                        null
+                    }
+                },
+                docSink = { draft ->
+                    newDoc = draft
+                    null
+                }
+            )
+        } else {
+            emptyList()
+        }
         val hint = runCatching { buildProjectBlock("").text }.getOrDefault("").take(4_000)
         val docTitle = runCatching { repos.flowDocuments.getById(docId)?.title }.getOrNull().orEmpty()
         val outcome = AgentLoop(
             provider = provider,
-            tools = projectReadTools(corpus),
+            tools = projectReadTools(corpus) + writeTools,
             maxSteps = 8,
             answerMode = true
         ).run(
@@ -205,15 +243,37 @@ fun FlowEditorScreen(
             agentStepLabel(step).takeIf { it.isNotBlank() }?.let(onProgress)
         }
         val answer = outcome.answer
-            ?: return ProjectAgentResult(
+        val draft = newDoc
+        // 只提出提案、回答沒寫成：仍然把提案交出去（那是使用者要的東西），
+        // 用一句中性說明代替回答，不把整輪當失敗。
+        if (answer == null && (proposed.isNotEmpty() || draft != null)) {
+            val failure = outcome.failure
+            return ProjectAgentResult(
+                markdown = buildString {
+                    append("已提出")
+                    if (proposed.isNotEmpty()) append(" ${proposed.size} 處修改")
+                    if (proposed.isNotEmpty() && draft != null) append("與")
+                    if (draft != null) append("新文件《${draft.title}》")
+                    append("，請在下方確認後套用。")
+                },
+                edits = proposed.toList(),
+                newDoc = draft,
+                failure = failure
+            )
+        }
+        if (answer == null) {
+            return ProjectAgentResult(
                 failure = outcome.failure
                     ?: outcome.rawAnswer?.take(300)?.takeIf { it.isNotBlank() }
                     ?: "AI 沒有產生回答（模型沒有回傳可用內容）"
             )
+        }
         val actualCitations = corpus.seenCitations()
         return ProjectAgentResult(
             markdown = answer.markdown,
-            citations = if (actualCitations.isNotEmpty()) actualCitations else answer.citations
+            citations = if (actualCitations.isNotEmpty()) actualCitations else answer.citations,
+            edits = proposed.toList(),
+            newDoc = draft
         )
     }
     // AI 寫入：先預覽再寫入；真正的存檔結果由 webui 的 `appendResult` 通知（見 FlowBridge）。
@@ -1016,6 +1076,15 @@ fun FlowEditorScreen(
                 readProjectBlock = { q -> buildProjectBlock(q) },
                 runProjectAgent = { instruction, config, document, history, onProgress ->
                     runProjectAgent(instruction, config, document, history, onProgress)
+                },
+                onCreateDoc = { title, markdown ->
+                    // 使用者按「建立」才走到這裡；存檔結果直接回報（成功＝null）。
+                    runCatching {
+                        val created = repos.flowDocuments.create(title)
+                        repos.flowDocuments.save(created.id, markdown)
+                        val folder = docFolderId ?: repos.flowDocuments.getById(docId)?.folderId
+                        if (folder != null) repos.flowDocuments.moveToFolder(created.id, folder)
+                    }.exceptionOrNull()?.message
                 },
                 onClearHistory = {
                     scope.launch {

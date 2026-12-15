@@ -161,6 +161,30 @@ internal fun agentHistoryText(
     return kept.joinToString("\n")
 }
 
+/** agent 草擬的新文件（面板顯示確認卡用）。 */
+internal data class NewDocDraft(val title: String, val markdown: String)
+
+/**
+ * 解析 `kind = "newdoc"` 訊息裡的新文件草稿；壞掉或空白回 null（卡不顯示，不留半截）。
+ *
+ * 用 Gson 而不是 org.json：JVM 單測把 org.json 設成空殼（isReturnDefaultValues），
+ * 解析器在測試裡會一律回 null，等於這條路沒辦法被釘住（同 FlowAiImport 的教訓）。
+ */
+internal fun parseNewDocDraft(payloadJson: String?): NewDocDraft? = runCatching {
+    val obj = com.google.gson.JsonParser.parseString(payloadJson).asJsonObject
+    val title = obj.get("title")?.asString.orEmpty().trim()
+    val markdown = obj.get("markdown")?.asString.orEmpty()
+    if (title.isBlank() || markdown.isBlank()) null else NewDocDraft(title, markdown)
+}.getOrNull()
+
+/** 新文件卡的內容預覽：前幾行，太長截斷（完整內容在建立後才進編輯器）。 */
+internal fun newDocPreview(markdown: String, maxChars: Int = 240): String {
+    val flat = markdown.trim()
+    if (flat.length <= maxChars) return flat
+    val cut = flat.take(maxChars)
+    return cut.substringBeforeLast('\n', cut).trimEnd() + "…"
+}
+
 /** 自動讀文件：上限內全文；超過附前後段並標示省略。回 null 代表沒有可附的內容。 */
 internal fun buildAutoDocContext(doc: String): String? {
     if (doc.isBlank()) return null

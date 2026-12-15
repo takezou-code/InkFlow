@@ -1,9 +1,11 @@
 package com.vic.inkflow.ui
 
 import com.vic.inkflow.agent.AgentStep
+import com.vic.inkflow.agent.NewFlowDoc
 import com.vic.inkflow.agent.ProjectCorpus
 import com.vic.inkflow.agent.ProjectPassage
 import com.vic.inkflow.agent.ProjectSourceInfo
+import com.vic.inkflow.agent.ProposedEdit
 import com.vic.inkflow.data.ProjectChunkEntity
 import com.vic.inkflow.data.ProjectSourceEntity
 import com.vic.inkflow.data.repository.InkFlowRepositories
@@ -14,11 +16,15 @@ import com.vic.inkflow.json.stringField
  *
  * @property markdown 回答本體（還沒正規化 LaTeX，面板顯示前處理）。
  * @property citations 來源清單 — 以 corpus 實際讀到的段落為準，不是模型自己寫的。
+ * @property edits 這一輪提出的編輯提案（M5b-2；已對過文件原文、可直接進 diff 卡）。
+ * @property newDoc 這一輪提出的新文件草稿（M5b-2；使用者確認後才建立）。
  * @property failure 失敗原因（給使用者看的一句話）；null 代表成功。
  */
 data class ProjectAgentResult(
     val markdown: String = "",
     val citations: List<String> = emptyList(),
+    val edits: List<ProposedEdit> = emptyList(),
+    val newDoc: NewFlowDoc? = null,
     val failure: String? = null
 )
 

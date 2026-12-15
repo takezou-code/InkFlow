@@ -92,9 +92,10 @@ internal fun FlowAiDrawer(
     projectFolderId: String? = null,
     projectFolderName: String? = null,
     readProjectBlock: suspend (query: String) -> ProjectBlock = { ProjectBlock() },
-    /** M5b-1：agent 讀筆記回答；null 代表這條通道不提供（本地面板會退回單次注入）。 */
     /** M5b-1：agent 自己讀筆記回答；M5b-2 起也帶目前文件與前幾輪對話。 */
     runProjectAgent: (suspend (instruction: String, config: LocalAiConfig, document: String, history: String, onProgress: (String) -> Unit) -> ProjectAgentResult)? = null,
+    /** M5b-2：建立 agent 草擬的新文件（回傳錯誤訊息；null＝成功）。 */
+    onCreateDoc: (suspend (title: String, markdown: String) -> String?)? = null,
     onClearHistory: () -> Unit,
     aiProvider: AiProvider,
     onCycleProvider: () -> Unit,
@@ -237,6 +238,7 @@ internal fun FlowAiDrawer(
                             projectFolderName = projectFolderName,
                             readProjectBlock = readProjectBlock,
                             runProjectAgent = runProjectAgent,
+                            onCreateDoc = onCreateDoc,
                             // API 站設定由編輯器層持有（頂欄模型選單選完即時換），面板只管聊天。
                             apiConfig = apiConfig,
                             onClear = onClearHistory,
