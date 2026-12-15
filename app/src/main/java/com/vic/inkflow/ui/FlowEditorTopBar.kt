@@ -26,7 +26,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.BackHand
 import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.Check
@@ -372,9 +372,11 @@ internal fun FlowEditorTopBar(
             EditorIconButton(
                 onClick = onAi,
                 isActive = aiOpen,
-                icon = Icons.Outlined.AutoAwesome,
+                // AI 入口鈕與 PDF 編輯器統一：Psychology 圖示＋32dp（EditorChrome toolButtonSize），
+                // 不隨 provider 變；開啟時 isActive 亮起同一個狀態。
+                icon = Icons.Outlined.Psychology,
                 contentDescription = "AI 助手",
-                size = 34.dp
+                size = 32.dp
             )
             Spacer(Modifier.width(2.dp))
             Box {

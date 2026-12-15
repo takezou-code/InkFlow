@@ -1,6 +1,7 @@
 package com.vic.inkflow.ui
 
 import android.content.SharedPreferences
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -8,6 +9,8 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -19,12 +22,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChatBubble
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -43,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -102,6 +112,32 @@ internal fun FlowAiDrawer(
 
         var tab by remember { mutableIntStateOf(0) } // 0=對話 1=編輯
         var source by remember { mutableIntStateOf(initialSource.coerceIn(0, 1)) } // 0=本地 1=網頁
+
+        // AI 來源切換（統一規格，與 PDF 編輯器同一顆 24dp 小圓鈕）：點一下換下一個來源。
+        // 順序：本地模型（有設定才算數）→ 啟用的網頁 AI 依序輪替 → 回本地。本地未設定時
+        // 網頁只剩一家就無處可去，給 Toast 而不是默默無反應（比照 PDF 的 switchAiProvider）。
+        val drawerContext = LocalContext.current
+        val enabledProviders = parseEnabledProviders(prefs.getString(KEY_AI_ENABLED_PROVIDERS, null))
+        val localReady = LocalAiConfig.read(prefs).ready
+        val nextSourceLabel = when {
+            source == 0 -> aiProvider.label
+            enabledProviders.size > 1 -> nextEnabledProvider(aiProvider, enabledProviders).label
+            localReady -> "本地模型"
+            else -> aiProvider.label
+        }
+
+        fun cycleSource() {
+            when {
+                source == 0 -> source = 1
+                enabledProviders.size > 1 -> onCycleProvider()
+                localReady -> source = 0
+                else -> Toast.makeText(
+                    drawerContext,
+                    "只有一個 AI 可用，請到設定開啟更多",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
         val editMode = tab == 1
 
         var webInput by remember { mutableStateOf("") }
@@ -154,7 +190,9 @@ internal fun FlowAiDrawer(
                         )
                         .padding(6.dp)
                 ) {
-                    // 標頭第一列：標題／對話-編輯／本地-網頁／關閉
+                    // 標頭第一列：標題／對話-編輯／來源小圓鈕／關閉
+                    // 來源切換與 PDF 編輯器統一：右上角 24dp 小圓鈕循環（本地→網頁各家），
+                    // 不再用「本地｜網頁」分段條；「對話｜編輯」是 Flow 專屬模式，保留分段條。
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -176,13 +214,30 @@ internal fun FlowAiDrawer(
                             modifier = Modifier.width(112.dp)
                         )
                         Spacer(Modifier.weight(1f))
-                        GlassSegmentedBar(
-                            options = listOf("本地", "網頁"),
-                            selectedIndex = source,
-                            onSelect = { source = it },
-                            isDark = isDarkTheme,
-                            modifier = Modifier.width(104.dp)
-                        )
+                        val cycleGlyph = if (source == 0) Icons.Outlined.Psychology else when (aiProvider.glyph) {
+                            AiGlyph.SPARK -> Icons.Outlined.AutoAwesome
+                            AiGlyph.CHAT -> Icons.Filled.ChatBubble
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .pressableGlass(
+                                    interactionSource = remember { MutableInteractionSource() }
+                                )
+                                .pointerInput(Unit) {
+                                    detectTapGestures { cycleSource() }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = cycleGlyph,
+                                contentDescription = "切換 AI 到 $nextSourceLabel",
+                                modifier = Modifier.size(14.dp),
+                                tint = glassContentColor(isDarkTheme)
+                            )
+                        }
+                        Spacer(Modifier.width(2.dp))
                         EditorIconButton(
                             onClick = onClose,
                             isActive = false,
