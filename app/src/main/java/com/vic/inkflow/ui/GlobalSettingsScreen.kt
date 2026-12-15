@@ -212,6 +212,33 @@ fun GlobalSettingsScreen(
     var nvidiaKeyInput by remember {
         mutableStateOf(prefs.getString(KEY_NVIDIA_API_KEY, "").orEmpty())
     }
+    // NVIDIA 模型清單：連上 endpoint 後自動判斷有哪些模型可選（進頁面時 key 已存就拉一次；
+    // 打字填 key 時不逐字拉——會撞 40 RPM 上限，改由按鈕手動拉）。
+    var nvidiaModels by remember { mutableStateOf<List<String>>(emptyList()) }
+    var nvidiaModelsLoading by remember { mutableStateOf(false) }
+    var nvidiaModelsError by remember { mutableStateOf<String?>(null) }
+    var nvidiaModelMenu by remember { mutableStateOf(false) }
+
+    fun loadNvidiaModels() {
+        if (nvidiaModelsLoading) return
+        nvidiaModelsLoading = true
+        nvidiaModelsError = null
+        coroutineScope.launch {
+            val result = LocalAiClient.listModels(nvidiaLocalAiConfig(prefs))
+            nvidiaModelsLoading = false
+            result.fold(
+                onSuccess = { list ->
+                    nvidiaModels = list
+                    if (list.isEmpty()) nvidiaModelsError = "連上了，但沒有可用模型"
+                },
+                onFailure = { nvidiaModelsError = "連線失敗：${it.message}" }
+            )
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (prefs.getString(KEY_NVIDIA_API_KEY, "").orEmpty().isNotBlank()) loadNvidiaModels()
+    }
     var localAiEffort by remember {
         mutableStateOf(
             prefs.getString(KEY_LOCAL_AI_EFFORT, DEFAULT_LOCAL_AI_EFFORT)
@@ -778,6 +805,73 @@ fun GlobalSettingsScreen(
                         shape = ShapeLg,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)
                     )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box {
+                            GlassTextButton(
+                                text = when {
+                                    nvidiaModelsLoading -> "載入中…"
+                                    nvidiaModels.isNotEmpty() -> "選擇模型"
+                                    else -> "自動判斷可用模型"
+                                },
+                                enabled = !nvidiaModelsLoading && nvidiaKeyInput.isNotBlank(),
+                                onClick = {
+                                    if (nvidiaModels.isEmpty()) loadNvidiaModels()
+                                    else nvidiaModelMenu = true
+                                },
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            GlassMenu(
+                                expanded = nvidiaModelMenu,
+                                onDismissRequest = { nvidiaModelMenu = false },
+                                isDark = isDarkSettings
+                            ) {
+                                nvidiaModels.forEach { model ->
+                                    GlassMenuItem(
+                                        text = if (model == nvidiaModelInput.trim()) "✓ $model" else model,
+                                        isDark = isDarkSettings,
+                                        onClick = {
+                                            nvidiaModelInput = model
+                                            prefs.edit().putString(KEY_NVIDIA_MODEL, model).apply()
+                                            nvidiaModelMenu = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        if (nvidiaModels.isNotEmpty()) {
+                            Spacer(Modifier.width(4.dp))
+                            GlassTextButton(
+                                text = "重新載入",
+                                enabled = !nvidiaModelsLoading,
+                                onClick = { loadNvidiaModels() },
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = when {
+                                nvidiaModelsLoading -> "連線中…"
+                                nvidiaModelsError != null -> nvidiaModelsError!!
+                                nvidiaModels.isNotEmpty() ->
+                                    "已連線：${nvidiaModels.size} 個模型，點「選擇模型」換"
+                                nvidiaKeyInput.isBlank() -> "先填上面的 key"
+                                else -> "點「自動判斷可用模型」拉清單"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (nvidiaModelsError != null) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 2,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
 
                 // ===== 自訂 AI（你的 AI）=====================================
