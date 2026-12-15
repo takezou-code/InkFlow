@@ -356,7 +356,9 @@ data class LocalChatMessage(
     val kind: String = "chat",
     /** 編輯提案的原始搜尋／取代 JSON（kind=edit 時才有）。 */
     val editsJson: String? = null,
-    val applied: Boolean = false
+    val applied: Boolean = false,
+    /** agent run 的過程紀錄 JSON（M6b；`agentTraceLine()` 讀成一行小字）。 */
+    val agentTrace: String? = null
 )
 
 data class LocalAiMessage(val role: String, val content: String)

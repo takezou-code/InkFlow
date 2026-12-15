@@ -87,6 +87,13 @@ internal fun FlowAiDrawer(
     onDeleteAssistantAfter: (Long) -> Unit,
     onDeleteMessages: (List<LocalChatMessage>) -> Unit,
     onUndoApplied: (LocalChatMessage) -> Unit,
+    /** M6：目前對話 id 與清單操作（面板不碰 Room，全由編輯器層執行）。 */
+    conversationId: Long,
+    readConversations: suspend () -> List<com.vic.inkflow.data.FlowAiConversationEntity>,
+    onSwitchConversation: (Long) -> Unit,
+    onRenameConversation: suspend (id: Long, title: String) -> Unit,
+    onDeleteConversation: suspend (id: Long) -> Unit,
+    onNewConversation: () -> Unit,
     readSummary: suspend () -> String?,
     saveSummary: suspend (summary: String, coveredUptoId: Long, removedDbIds: List<Long>) -> Unit,
     projectFolderId: String? = null,
@@ -96,7 +103,6 @@ internal fun FlowAiDrawer(
     runProjectAgent: (suspend (instruction: String, config: LocalAiConfig, document: String, history: String, onProgress: (String) -> Unit) -> ProjectAgentResult)? = null,
     /** M5b-2：建立 agent 草擬的新文件（回傳錯誤訊息；null＝成功）。 */
     onCreateDoc: (suspend (title: String, markdown: String) -> String?)? = null,
-    onClearHistory: () -> Unit,
     aiProvider: AiProvider,
     onCycleProvider: () -> Unit,
     aiHost: String?,
@@ -232,6 +238,12 @@ internal fun FlowAiDrawer(
                             onDeleteAssistantAfter = onDeleteAssistantAfter,
                             onDeleteMessages = onDeleteMessages,
                             onUndoApplied = onUndoApplied,
+                            conversationId = conversationId,
+                            readConversations = readConversations,
+                            onSwitchConversation = onSwitchConversation,
+                            onRenameConversation = onRenameConversation,
+                            onDeleteConversation = onDeleteConversation,
+                            onNewConversation = onNewConversation,
                             readSummary = readSummary,
                             saveSummary = saveSummary,
                             projectFolderId = projectFolderId,
@@ -241,7 +253,6 @@ internal fun FlowAiDrawer(
                             onCreateDoc = onCreateDoc,
                             // API 站設定由編輯器層持有（頂欄模型選單選完即時換），面板只管聊天。
                             apiConfig = apiConfig,
-                            onClear = onClearHistory,
                             scope = aiScope,
                             modifier = Modifier.fillMaxSize()
                         )

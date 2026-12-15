@@ -28,7 +28,9 @@ data class ProjectAgentResult(
     val citations: List<String> = emptyList(),
     val edits: List<ProposedEdit> = emptyList(),
     val newDoc: NewFlowDoc? = null,
-    val failure: String? = null
+    val failure: String? = null,
+    /** M6b：這輪 agent 的過程紀錄 JSON（`buildAgentTraceJson`），存進訊息列供回查。 */
+    val traceJson: String? = null
 )
 
 /**

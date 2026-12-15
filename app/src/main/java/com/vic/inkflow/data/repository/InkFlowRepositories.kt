@@ -32,6 +32,11 @@ class InkFlowRepositories(private val db: AppDatabase) {
     val flowStrokes = RoomFlowStrokeRepository(db, db.flowStrokeDao())
     val flowAiMessages = RoomFlowAiMessageRepository(db.flowAiMessageDao())
     val flowAiSummaries = RoomFlowAiSummaryRepository(db.flowAiSummaryDao())
+    val flowAiConversations = RoomFlowAiConversationRepository(
+        db.flowAiConversationDao(),
+        flowAiMessages,
+        flowAiSummaries
+    )
     val projectSources = RoomProjectSourceRepository(db, db.projectSourceDao(), db.projectChunkDao())
     val projectOverviews = RoomProjectOverviewRepository(db.projectOverviewDao())
     val documentPreferences = RoomDocumentPreferenceRepository(db, db.documentPreferenceDao())

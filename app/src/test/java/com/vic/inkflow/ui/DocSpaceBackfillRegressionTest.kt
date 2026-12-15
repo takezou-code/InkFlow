@@ -2,9 +2,13 @@ package com.vic.inkflow.ui
 
 import androidx.compose.ui.graphics.Color
 import com.vic.inkflow.data.repository.InkFlowRepositories
+import com.vic.inkflow.data.repository.RoomImageAnnotationRepository
+import com.vic.inkflow.data.repository.RoomStrokeRepository
+import com.vic.inkflow.data.repository.RoomTextAnnotationRepository
 import io.mockk.mockk
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.every
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -39,13 +43,30 @@ class DocSpaceBackfillRegressionTest {
     @Before fun setUp() = Dispatchers.setMain(testDispatcher)
     @After fun tearDown() = Dispatchers.resetMain()
 
+    // 三張表的子 mock：驗證直接對子 mock 計數。
+    //
+    // 為什麼不直接 `coVerify { repos.strokes.backfill... }`：mockk 會把鏈上的
+    // getter（repos.strokes）也算進 exactly 計數，而 EditorViewModel 的 init 會在
+    // 真 Dispatchers.IO 上起幾條 coroutine，advanceUntilIdle 等不到它們——它們
+    // 在 verify 前後多摸幾次 getter，exactly=1 就偶發變紅（只有整套跑才踩得到）。
+    // 對子 mock 驗證後，getter 幾次都無所謂，只數真正的回填呼叫。
+    private lateinit var strokesRepo: RoomStrokeRepository
+    private lateinit var textsRepo: RoomTextAnnotationRepository
+    private lateinit var imagesRepo: RoomImageAnnotationRepository
+
     /**
      * 寬鬆 mock 的 `transaction` 預設只回傳預設值、**不會執行 lambda 本體**，
      * 那樣回填的呼叫永遠不會發生。這裡手動接上，讓交易真的跑（receiver 給同一個
-     * mock，於是裡面的 repos.strokes.backfillStrokeDocY 會被記錄）。
+     * mock，於是裡面的 strokesRepo.backfillStrokeDocY 會被記錄）。
      */
     private fun mockRepos(): InkFlowRepositories {
         val repos = mockk<InkFlowRepositories>(relaxed = true)
+        strokesRepo = mockk(relaxed = true)
+        textsRepo = mockk(relaxed = true)
+        imagesRepo = mockk(relaxed = true)
+        every { repos.strokes } returns strokesRepo
+        every { repos.texts } returns textsRepo
+        every { repos.images } returns imagesRepo
         coEvery { repos.transaction<Unit>(any()) } coAnswers {
             @Suppress("UNCHECKED_CAST")
             val block = firstArg<suspend InkFlowRepositories.() -> Unit>()
@@ -70,9 +91,9 @@ class DocSpaceBackfillRegressionTest {
         advanceUntilIdle()
 
         // 三張表都要重算，缺一張就會有那類標註留在舊座標上。
-        coVerify(exactly = 1) { repos.strokes.backfillStrokeDocY(any(), 600f) }
-        coVerify(exactly = 1) { repos.texts.backfillTextDocY(any(), 600f) }
-        coVerify(exactly = 1) { repos.images.backfillImageDocY(any(), 600f) }
+        coVerify(exactly = 1) { strokesRepo.backfillStrokeDocY(any(), 600f) }
+        coVerify(exactly = 1) { textsRepo.backfillTextDocY(any(), 600f) }
+        coVerify(exactly = 1) { imagesRepo.backfillImageDocY(any(), 600f) }
     }
 
     @Test
@@ -97,7 +118,7 @@ class DocSpaceBackfillRegressionTest {
         advanceUntilIdle()
 
         // stride 必須是「真實 PDF 尺寸」，0 會讓 docY 全算錯。
-        coVerify(exactly = 0) { repos.strokes.backfillStrokeDocY(any(), any()) }
+        coVerify(exactly = 0) { strokesRepo.backfillStrokeDocY(any(), any()) }
     }
 
     @Test
@@ -112,7 +133,7 @@ class DocSpaceBackfillRegressionTest {
         advanceUntilIdle()
 
         // 冪等旗標在 DocSpaceMigrator 裡，跑第二次應該被擋掉。
-        coVerify(exactly = 1) { repos.strokes.backfillStrokeDocY(any(), any()) }
+        coVerify(exactly = 1) { strokesRepo.backfillStrokeDocY(any(), any()) }
     }
 
     @Test

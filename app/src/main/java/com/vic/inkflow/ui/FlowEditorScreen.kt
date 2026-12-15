@@ -50,6 +50,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,6 +68,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.navigation.NavController
 import com.vic.inkflow.agent.AgentGoal
 import com.vic.inkflow.agent.AgentLoop
+import com.vic.inkflow.agent.LlmRequest
 import com.vic.inkflow.agent.NewFlowDoc
 import com.vic.inkflow.agent.OpenDocument
 import com.vic.inkflow.agent.ProposedEdit
@@ -262,6 +264,8 @@ fun FlowEditorScreen(
                     "ms=${t.durationMs} fail=${t.failure ?: "-"}"
             )
         }
+        // M6b：同一份 trace 落進訊息列（logcat 會被系統沖掉，DB 不會）。
+        val traceJson = outcome.trace?.let { buildAgentTraceJson(config.model, it) }
         val answer = outcome.answer
         val draft = newDoc
         // 只提出提案、回答沒寫成：仍然把提案交出去（那是使用者要的東西），
@@ -278,14 +282,16 @@ fun FlowEditorScreen(
                 },
                 edits = proposed.toList(),
                 newDoc = draft,
-                failure = failure
+                failure = failure,
+                traceJson = traceJson
             )
         }
         if (answer == null) {
             return ProjectAgentResult(
                 failure = outcome.failure
                     ?: outcome.rawAnswer?.take(300)?.takeIf { it.isNotBlank() }
-                    ?: "AI 沒有產生回答（模型沒有回傳可用內容）"
+                    ?: "AI 沒有產生回答（模型沒有回傳可用內容）",
+                traceJson = traceJson
             )
         }
         val actualCitations = corpus.seenCitations()
@@ -293,7 +299,8 @@ fun FlowEditorScreen(
             markdown = answer.markdown,
             citations = if (actualCitations.isNotEmpty()) actualCitations else answer.citations,
             edits = proposed.toList(),
-            newDoc = draft
+            newDoc = draft,
+            traceJson = traceJson
         )
     }
     // AI 寫入：先預覽再寫入；真正的存檔結果由 webui 的 `appendResult` 通知（見 FlowBridge）。
@@ -654,6 +661,11 @@ fun FlowEditorScreen(
     // 本地模型（OpenAI 相容 API）與網頁 AI 並存；有設定就預設用本地。
     // 對話留在 FlowEditorScreen 這一層：AI 面板關掉再開還在（並持久化在 Room）。
     val localAiMessages = remember { mutableStateListOf<LocalChatMessage>() }
+    // M6：目前這段對話（0＝尚未建立；「新對話」歸零，第一則訊息落庫時才建列）。
+    // 對話列不因為開新對話而刪除——刪除是清單裡的明確動作。
+    var aiConversationId by remember(docId) { mutableLongStateOf(0L) }
+    var aiFallbackTitle by remember(docId) { mutableStateOf("") }
+    var aiNeedsAutoName by remember(docId) { mutableStateOf(false) }
     val aiCustomUrl = prefs.getString(aiCustomUrlKey(aiProvider), null)
     val aiHost = aiProvider.effectiveHost(aiCustomUrl)
     val aiInitialUrl = remember(docId, aiProvider, aiCustomUrl, showAi) {
@@ -797,15 +809,70 @@ fun FlowEditorScreen(
     }
 
     // AI 對話持久化：面板只管對話狀態，Room 只在這裡碰。
+
+    /**
+     * M6：AI 自動命名——對話的第一則回覆落庫後，發一個極小的命名請求。
+     *
+     * 不走 agent（多輪、讀筆記，對取標題是浪費）；失敗靜默保留暫名；
+     * 只覆寫「還是暫名」的對話（renameIfUntouched 的 CAS），使用者手動改名永遠贏。
+     */
+    fun autoNameConversation(conversationId: Long, question: String, reply: String) {
+        scope.launch {
+            if (question.isBlank()) return@launch
+            val fallback = aiFallbackTitle
+            if (fallback.isBlank()) return@launch
+            val config = apiConfig
+            if (!config.ready) return@launch
+            runCatching {
+                val response = OpenAiAgentProvider(config).complete(
+                    LlmRequest(
+                        systemPrompt = "你為對話取標題。根據使用者問題的主題，輸出一個不超過 12 個字的短標題。" +
+                            "直接輸出標題本身：不要引號、不要句號、不要「關於」「問題」之類的前綴。",
+                        userPrompt = "使用者：" + question.take(600) +
+                            "\n\nAI：" + reply.take(600),
+                        maxTokens = 32,
+                        temperature = 0.3
+                    )
+                )
+                if (response.error != null) return@runCatching
+                val title = response.text.lineSequence().firstOrNull { it.isNotBlank() }
+                    ?.trim()
+                    ?.trim('"', '\u201c', '\u201d', '「', '」', '。', '.', '，')
+                    ?.take(16)
+                    .orEmpty()
+                if (title.isNotEmpty()) {
+                    repos.flowAiConversations.renameIfUntouched(conversationId, fallback, title)
+                }
+            }
+        }
+    }
+
     fun persistAiMessage(message: LocalChatMessage) {
         scope.launch {
-            runCatching { repos.flowAiMessages.add(message.toEntity(docId)) }
-                .onSuccess { id ->
-                    val index = localAiMessages.indexOfFirst { it.id == message.id }
-                    if (index >= 0 && localAiMessages[index].dbId == 0L) {
-                        localAiMessages[index] = localAiMessages[index].copy(dbId = id)
+            runCatching {
+                // M6：還沒有對話列（新對話後的第一則訊息）就先建，暫名＝第一則訊息開頭。
+                if (aiConversationId == 0L) {
+                    val fallback = conversationTitleFallback(message.content)
+                    aiConversationId = repos.flowAiConversations.create(docId, fallback)
+                    aiFallbackTitle = fallback
+                    // 只有跟著使用者開新話題建立的第一輪才值得 AI 命名。
+                    aiNeedsAutoName = message.role == "user"
+                }
+                repos.flowAiMessages.add(message.toEntity(docId, aiConversationId))
+            }.onSuccess { id ->
+                if (aiConversationId > 0L) {
+                    repos.flowAiConversations.touch(aiConversationId)
+                    if (message.role == "assistant" && aiNeedsAutoName) {
+                        aiNeedsAutoName = false
+                        val question = localAiMessages.lastOrNull { it.role == "user" }?.content.orEmpty()
+                        autoNameConversation(aiConversationId, question, message.content)
                     }
                 }
+                val index = localAiMessages.indexOfFirst { it.id == message.id }
+                if (index >= 0 && localAiMessages[index].dbId == 0L) {
+                    localAiMessages[index] = localAiMessages[index].copy(dbId = id)
+                }
+            }
         }
     }
 
@@ -886,11 +953,21 @@ fun FlowEditorScreen(
         }
     }
 
-    LaunchedEffect(docId) {
-        val stored = runCatching { repos.flowAiMessages.list(docId) }.getOrDefault(emptyList())
-        if (localAiMessages.isEmpty()) {
+    // M6：逐字稿跟著 aiConversationId 走——初始載入與切換對話共用同一條路。
+    LaunchedEffect(aiConversationId) {
+        localAiMessages.clear()
+        if (aiConversationId > 0L) {
+            val stored = runCatching {
+                repos.flowAiMessages.list(aiConversationId)
+            }.getOrDefault(emptyList())
             stored.forEach { localAiMessages.add(it.toChatMessage()) }
         }
+    }
+    // 開文件時回到最近使用的那段對話（沒有就 0＝空的，等第一則訊息再建列）。
+    LaunchedEffect(docId) {
+        aiConversationId = runCatching {
+            repos.flowAiConversations.latestForDoc(docId)?.id
+        }.getOrNull() ?: 0L
     }
 
     val palette = remember(webSettings.paletteHex, isDarkTheme) {
@@ -1072,7 +1149,7 @@ fun FlowEditorScreen(
                 onMarkApplied = { markAiApplied(it) },
                 onDeleteAssistantAfter = { id ->
                     scope.launch {
-                        runCatching { repos.flowAiMessages.deleteAssistantAfter(docId, id) }
+                        runCatching { repos.flowAiMessages.deleteAssistantAfter(aiConversationId, id) }
                     }
                 },
                 onDeleteMessages = { removed ->
@@ -1084,11 +1161,42 @@ fun FlowEditorScreen(
                     }
                 },
                 onUndoApplied = { message -> undoAiEdit(message) },
-                readSummary = { repos.flowAiSummaries.get(docId)?.summary },
+                conversationId = aiConversationId,
+                readConversations = { repos.flowAiConversations.list(docId) },
+                onSwitchConversation = { id ->
+                    // 清單點選＝切換；逐字稿由 LaunchedEffect(aiConversationId) 統一重載。
+                    aiConversationId = id
+                },
+                onRenameConversation = { id, title ->
+                    scope.launch {
+                        runCatching { repos.flowAiConversations.rename(id, title) }
+                        if (id == aiConversationId) aiFallbackTitle = title
+                    }
+                },
+                onDeleteConversation = { id ->
+                    scope.launch {
+                        runCatching { repos.flowAiConversations.delete(id) }
+                        if (id == aiConversationId) aiConversationId = 0L
+                    }
+                },
+                onNewConversation = {
+                    aiConversationId = 0L
+                    aiFallbackTitle = ""
+                    aiNeedsAutoName = false
+                },
+                readSummary = {
+                    if (aiConversationId > 0L) {
+                        repos.flowAiSummaries.get(aiConversationId)?.summary
+                    } else {
+                        null
+                    }
+                },
                 saveSummary = { summary, coveredUptoId, removedDbIds ->
-                    repos.flowAiSummaries.upsert(docId, summary, coveredUptoId)
-                    if (removedDbIds.isNotEmpty()) {
-                        repos.flowAiMessages.deleteByIds(removedDbIds)
+                    if (aiConversationId > 0L) {
+                        repos.flowAiSummaries.upsert(aiConversationId, summary, coveredUptoId)
+                        if (removedDbIds.isNotEmpty()) {
+                            repos.flowAiMessages.deleteByIds(removedDbIds)
+                        }
                     }
                 },
                 projectFolderId = docFolderId,
@@ -1105,12 +1213,6 @@ fun FlowEditorScreen(
                         val folder = docFolderId ?: repos.flowDocuments.getById(docId)?.folderId
                         if (folder != null) repos.flowDocuments.moveToFolder(created.id, folder)
                     }.exceptionOrNull()?.message
-                },
-                onClearHistory = {
-                    scope.launch {
-                        runCatching { repos.flowAiMessages.deleteForDoc(docId) }
-                        runCatching { repos.flowAiSummaries.delete(docId) }
-                    }
                 },
                 aiProvider = aiProvider,
                 onCycleProvider = { cycleAiProvider() },
@@ -1290,8 +1392,8 @@ fun FlowEditorScreen(
                     runCatching {
                         repos.flowDocuments.remove(docId)
                         repos.flowStrokes.deleteForDoc(docId)
-                        repos.flowAiMessages.deleteForDoc(docId)
-                        repos.flowAiSummaries.delete(docId)
+                        // M6：對話列＋其下訊息＋摘要一起清（repo 內收斂成三表同刪）。
+                        repos.flowAiConversations.deleteForDoc(docId)
                     }.onSuccess { exitToLibrary() }
                         .onFailure {
                             android.widget.Toast.makeText(

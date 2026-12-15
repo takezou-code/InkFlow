@@ -46,7 +46,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 // v40: 新增 flow_ai_summaries 表（對話自動壓縮的前情提要）。
 // v41: 新增 project_sources / project_chunks（資料夾 = AI Project 的上傳講義與切塊）。
 // v42: 新增 project_overviews（資料夾層級的概覽）。
-// v40: 新增 flow_ai_summaries 表（對話自動壓縮的前情提要，每份文件一列）。
+// v43: AI 對話 session 化（見 MIGRATION_42_43）：新增 flow_ai_conversations；
+//      flow_ai_messages 加 conversation_id（既有訊息 backfill 進各文件的「先前的對話」）
+//      與 agent_trace；flow_ai_summaries 的 PK 從 doc_id 改成 conversation_id（摘要跟著對話走）。
 //
 // ⚠️ v28～v32 這幾條 migration **不可以拿掉**。beta 曾在 2026-10-16 reset 回 1.6.1
 // （拿掉蠟筆；文字框後來又加回來，但 boxWidth 欄位從 v30 就在），而平板上既有的
@@ -61,9 +63,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
                 DocumentPreferenceEntity::class, BookmarkEntity::class,
                 MathSourceEntity::class, FlowDocumentEntity::class,
                 FlowStrokeEntity::class, FlowAiMessageEntity::class,
+                FlowAiConversationEntity::class,
                 FlowAiSummaryEntity::class, ProjectSourceEntity::class,
                 ProjectChunkEntity::class, ProjectOverviewEntity::class],
-    version = 42
+    version = 43
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun strokeDao(): StrokeDao
@@ -78,6 +81,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun flowStrokeDao(): FlowStrokeDao
 
     abstract fun flowAiMessageDao(): FlowAiMessageDao
+
+    abstract fun flowAiConversationDao(): FlowAiConversationDao
 
     abstract fun flowAiSummaryDao(): FlowAiSummaryDao
 
@@ -1024,6 +1029,60 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_42_43 = object : Migration(42, 43) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // 1) 對話表：一段對話一列；既有訊息歸進各文件的「先前的對話」。
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `flow_ai_conversations` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`doc_id` TEXT NOT NULL, " +
+                        "`title` TEXT NOT NULL, " +
+                        "`created_at` INTEGER NOT NULL, " +
+                        "`updated_at` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_flow_ai_conversations_doc_id` " +
+                        "ON `flow_ai_conversations` (`doc_id`)"
+                )
+                // 2) 訊息掛到對話＋agent 過程欄。0 只出現在 backfill 之前的舊列。
+                db.execSQL(
+                    "ALTER TABLE `flow_ai_messages` ADD COLUMN `conversation_id` " +
+                        "INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL("ALTER TABLE `flow_ai_messages` ADD COLUMN `agent_trace` TEXT")
+                // 3) Backfill：每個出現過訊息的文件建一列對話（時間範圍照抄逐字稿）。
+                db.execSQL(
+                    "INSERT INTO `flow_ai_conversations` " +
+                        "(`doc_id`, `title`, `created_at`, `updated_at`) " +
+                        "SELECT `doc_id`, '先前的對話', MIN(`created_at`), MAX(`created_at`) " +
+                        "FROM `flow_ai_messages` GROUP BY `doc_id`"
+                )
+                db.execSQL(
+                    "UPDATE `flow_ai_messages` SET `conversation_id` = " +
+                        "(SELECT `id` FROM `flow_ai_conversations` " +
+                        "WHERE `flow_ai_conversations`.`doc_id` = `flow_ai_messages`.`doc_id`)"
+                )
+                // 4) 摘要改 per-conversation（SQLite 不能改 PK，重建表搬資料；不丟任何列）。
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `flow_ai_summaries_new` (" +
+                        "`conversation_id` INTEGER NOT NULL PRIMARY KEY, " +
+                        "`summary` TEXT NOT NULL, " +
+                        "`covered_upto_id` INTEGER NOT NULL, " +
+                        "`updated_at` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "INSERT INTO `flow_ai_summaries_new` " +
+                        "(`conversation_id`, `summary`, `covered_upto_id`, `updated_at`) " +
+                        "SELECT " +
+                        "(SELECT `id` FROM `flow_ai_conversations` " +
+                        "WHERE `flow_ai_conversations`.`doc_id` = `flow_ai_summaries`.`doc_id`), " +
+                        "`summary`, `covered_upto_id`, `updated_at` FROM `flow_ai_summaries`"
+                )
+                db.execSQL("DROP TABLE `flow_ai_summaries`")
+                db.execSQL("ALTER TABLE `flow_ai_summaries_new` RENAME TO `flow_ai_summaries`")
+            }
+        }
+
         private val MIGRATION_34_35 = object : Migration(34, 35) {            override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
                     "CREATE TABLE IF NOT EXISTS `flow_documents` (" +
@@ -1111,7 +1170,8 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRATION_38_39,
                     MIGRATION_39_40,
                     MIGRATION_40_41,
-                    MIGRATION_41_42
+                    MIGRATION_41_42,
+                    MIGRATION_42_43
                 )
                 // Only allow destructive migration on downgrade (e.g. user reverts to an
                 // older APK). Unknown *upgrade* paths surface as a hard crash rather than
