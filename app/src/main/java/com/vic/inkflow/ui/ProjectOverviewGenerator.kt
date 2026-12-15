@@ -6,6 +6,7 @@ import com.vic.inkflow.data.ProjectSourceEntity
 import com.vic.inkflow.data.repository.InkFlowRepositories
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
@@ -32,10 +33,14 @@ data class OverviewResult(val failedTitles: List<String> = emptyList())
 
 private const val TAG = "ProjectOverview"
 
+/** 快篩每包最多嘗試幾次（含首次）；退避同 agent（1.5s→3s），走 [retryDelayMs]。 */
+private const val MAX_ATTEMPTS = 3
+
 /**
  * Project 概覽生成：逐份摘要（map-reduce）→ 資料夾概覽合成。
  *
- * 全部走既有本地模型通道（Basalt/Qwen4）：單份文件切成 ≤7000 字 packs 逐包摘要，
+ * 站台走設定頁的快篩選擇（[overviewStationConfig]：預設 NVIDIA 有 key 時、否則本地）：
+ * 單份文件切成 ≤7000 字 packs 逐包摘要，
  * 再合成為該份的 summary_md；資料夾概覽由所有 ready 來源的摘要合成。
  *
  * 單份摘要失敗不會讓整輪放棄（記進 [OverviewResult.failedTitles] 讓 UI 顯示並可重試）；
@@ -90,8 +95,11 @@ class ProjectOverviewGenerator(
         folderId: String,
         onProgress: (OverviewProgress) -> Unit
     ): OverviewResult = withContext(Dispatchers.IO) {
-        val config = LocalAiConfig.read(prefs)
-        check(config.ready) { "本地模型尚未設定（位址/模型）" }
+        // 快篩站台跟設定頁的選擇走（預設 NVIDIA 有 key 時、否則本地）；key 沒填自動退本地。
+        val config = overviewStationConfig(prefs)
+        check(config.ready) {
+            if (overviewUsesNvidia(prefs)) "NVIDIA 尚未設定（key/模型）" else "本地模型尚未設定（位址/模型）"
+        }
         val sources = readySources(folderId)
         if (sources.isEmpty()) {
             repos.projectOverviews.delete(folderId)
@@ -194,17 +202,33 @@ class ProjectOverviewGenerator(
         messages: List<LocalAiMessage>,
         maxTokens: Int
     ): String {
-        var full = ""
-        LocalAiClient.chat(config, messages, temperature = 0.2, maxTokens = maxTokens).collect { event ->
-            when (event) {
-                is LocalAiEvent.Done -> full = event.full
-                is LocalAiEvent.Failed -> throw IllegalStateException(event.message)
-                else -> Unit
+        // NVIDIA 免費額度約 40 RPM；快篩是整批循序呼叫，踩限流就退避重試（同 agent 的節奏），
+        // 不要一份講義失敗就整批放棄。取消一定往外抛（批次可停）。
+        var attempt = 0
+        while (true) {
+            attempt++
+            try {
+                var full = ""
+                LocalAiClient.chat(config, messages, temperature = 0.2, maxTokens = maxTokens)
+                    .collect { event ->
+                        when (event) {
+                            is LocalAiEvent.Done -> full = event.full
+                            is LocalAiEvent.Failed -> throw IllegalStateException(event.message)
+                            else -> Unit
+                        }
+                    }
+                val text = full.trim()
+                check(text.isNotBlank()) { "模型回覆為空（生成被截斷）" }
+                return text
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (attempt >= MAX_ATTEMPTS) throw e
+                val waitMs = retryDelayMs(attempt, null)
+                Log.w(TAG, "collect failed attempt=$attempt (${e.message}), retry in ${waitMs}ms")
+                delay(waitMs)
             }
         }
-        val text = full.trim()
-        check(text.isNotBlank()) { "模型回覆為空（生成被截斷），請重試" }
-        return text
     }
 }
 

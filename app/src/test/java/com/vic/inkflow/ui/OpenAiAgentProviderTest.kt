@@ -175,4 +175,43 @@ class OpenAiAgentProviderTest {
         assertEquals(1_500L, retryDelayMs(1, null))
         assertEquals(3_000L, retryDelayMs(2, null))
     }
+
+    // ── 概覽快篩站台 ──────────────────────────────────────────────────────
+
+    private fun overviewPrefs(station: String?, nvidiaKey: String): SharedPreferences {
+        val prefs = mockk<SharedPreferences>(relaxed = true)
+        every { prefs.getString(KEY_OVERVIEW_STATION, any()) } returns station
+        every { prefs.getString(KEY_NVIDIA_API_KEY, any()) } returns nvidiaKey
+        every { prefs.getString(KEY_NVIDIA_MODEL, any()) } returns "meta/llama-3.3-70b-instruct"
+        every { prefs.getString(KEY_LOCAL_AI_BASE_URL, any()) } returns DEFAULT_LOCAL_AI_BASE_URL
+        every { prefs.getString(KEY_LOCAL_AI_MODEL, any()) } returns DEFAULT_LOCAL_AI_MODEL
+        every { prefs.getString(KEY_LOCAL_AI_API_KEY, any()) } returns ""
+        every { prefs.getString(KEY_LOCAL_AI_EFFORT, any()) } returns "none"
+        return prefs
+    }
+
+    @Test
+    fun `快篩預設走 NVIDIA 有 key 時`() {
+        // 沒選過（station=null）預設就是 NVIDIA 那一側。
+        assertTrue(overviewUsesNvidia(overviewPrefs(station = null, nvidiaKey = "nvapi-x")))
+        assertEquals(
+            NVIDIA_BASE_URL,
+            overviewStationConfig(overviewPrefs(station = null, nvidiaKey = "nvapi-x")).baseUrl
+        )
+        assertTrue(overviewUsesNvidia(overviewPrefs(station = "nvidia", nvidiaKey = "nvapi-x")))
+    }
+
+    @Test
+    fun `快篩選本地就走本地不碰 NVIDIA`() {
+        val prefs = overviewPrefs(station = "local", nvidiaKey = "nvapi-x")
+        assertFalse(overviewUsesNvidia(prefs))
+        assertEquals(DEFAULT_LOCAL_AI_BASE_URL, overviewStationConfig(prefs).baseUrl)
+    }
+
+    @Test
+    fun `快篩選 NVIDIA 但沒 key 退回本地不整批失敗`() {
+        val prefs = overviewPrefs(station = "nvidia", nvidiaKey = "  ")
+        assertFalse(overviewUsesNvidia(prefs))
+        assertEquals(DEFAULT_LOCAL_AI_BASE_URL, overviewStationConfig(prefs).baseUrl)
+    }
 }

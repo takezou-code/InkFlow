@@ -335,6 +335,24 @@ fun nvidiaLocalAiConfig(prefs: SharedPreferences): LocalAiConfig = LocalAiConfig
 fun nvidiaStationConfigured(prefs: SharedPreferences): Boolean =
     prefs.getString(KEY_NVIDIA_API_KEY, "").orEmpty().isNotBlank()
 
+/** 講義概覽快篩（ProjectOverviewGenerator）走哪一站：設定頁可選 NVIDIA／本地。 */
+const val KEY_OVERVIEW_STATION = "overview_station"
+const val OVERVIEW_STATION_NVIDIA = "nvidia"
+const val OVERVIEW_STATION_LOCAL = "local"
+
+/**
+ * 概覽快篩實際用 NVIDIA 嗎：設定選 NVIDIA（或未設定，預設 NVIDIA）**且** key 已填。
+ *
+ * key 沒填就退回本地——快篩是整批背景工作，「選了 NVIDIA 卻沒 key」不該讓整批失敗。
+ */
+fun overviewUsesNvidia(prefs: SharedPreferences): Boolean =
+    prefs.getString(KEY_OVERVIEW_STATION, OVERVIEW_STATION_NVIDIA) != OVERVIEW_STATION_LOCAL &&
+        nvidiaStationConfigured(prefs)
+
+/** 概覽快篩的設定：跟 [overviewUsesNvidia] 同一條規則解析。 */
+fun overviewStationConfig(prefs: SharedPreferences): LocalAiConfig =
+    if (overviewUsesNvidia(prefs)) nvidiaLocalAiConfig(prefs) else LocalAiConfig.read(prefs)
+
 /**
  * 網頁 AI 沒有「系統訊息」這一層，格式說明必須直接塞進 prompt。
  * 文件不截斷（與本地一致）；過長時模型可能失敗，UI 另行提示。

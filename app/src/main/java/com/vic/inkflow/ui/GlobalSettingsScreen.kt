@@ -221,6 +221,13 @@ fun GlobalSettingsScreen(
     var nvidiaModelsLoading by remember { mutableStateOf(false) }
     var nvidiaModelsError by remember { mutableStateOf<String?>(null) }
     var nvidiaModelMenu by remember { mutableStateOf(false) }
+    // 講義概覽快篩（逐份摘要＋資料夾概覽）走哪一站；預設 NVIDIA（沒填 key 自動退本地）。
+    var overviewStation by remember {
+        mutableStateOf(
+            prefs.getString(KEY_OVERVIEW_STATION, OVERVIEW_STATION_NVIDIA)
+                ?: OVERVIEW_STATION_NVIDIA
+        )
+    }
 
     fun loadNvidiaModels() {
         if (nvidiaModelsLoading) return
@@ -874,6 +881,51 @@ fun GlobalSettingsScreen(
                             }
                         }
                     }
+                    // 講義概覽快篩站台：整批分類/摘要（逐份摘要＋概覽合成）走哪一站。
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "講義概覽快篩",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        GlassTextButton(
+                            text = "NVIDIA",
+                            onClick = {
+                                overviewStation = OVERVIEW_STATION_NVIDIA
+                                prefs.edit().putString(KEY_OVERVIEW_STATION, OVERVIEW_STATION_NVIDIA).apply()
+                            },
+                            color = if (overviewStation != OVERVIEW_STATION_LOCAL) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                        GlassTextButton(
+                            text = "本地",
+                            onClick = {
+                                overviewStation = OVERVIEW_STATION_LOCAL
+                                prefs.edit().putString(KEY_OVERVIEW_STATION, OVERVIEW_STATION_LOCAL).apply()
+                            },
+                            color = if (overviewStation == OVERVIEW_STATION_LOCAL) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                    Text(
+                        text = when {
+                            overviewStation == OVERVIEW_STATION_LOCAL -> "快篩走本地模型（Basalt）"
+                            nvidiaKeyInput.isBlank() -> "尚未填上面的 NVIDIA key，快篩會自動退回本地"
+                            else -> "快篩走 NVIDIA：逐份摘要與概覽合成都用它（會消耗額度，約 40 RPM）"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp)
+                    )
                 }
 
                 // ===== 自訂 AI（你的 AI）=====================================
