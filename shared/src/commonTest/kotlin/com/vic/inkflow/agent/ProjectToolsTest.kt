@@ -295,6 +295,31 @@ class ProjectToolsTest {
     }
 
     @Test
+    fun `search 接受 q keyword 與字串形式的 queries`() = runTest {
+        val corpus = FakeCorpus(hits = listOf(capacitance))
+        val tool = ProjectSearchTool(corpus)
+
+        tool.run(input("""{"q":"電容"}"""))
+        tool.run(input("""{"keyword":"電容"}"""))
+        tool.run(input("""{"queries":"電容"}"""))
+        tool.run(input("""{"query":["電容","capacitor"]}"""))
+
+        assertEquals(listOf("電容" to 6, "電容" to 6, "電容" to 6), corpus.searchCalls.take(3))
+        assertEquals(listOf("電容" to 6, "capacitor" to 6), corpus.searchCalls.drop(3))
+    }
+
+    @Test
+    fun `read 接受 source start 這些別名`() = runTest {
+        val corpus = FakeCorpus(chunks = listOf(capacitance))
+        val tool = ProjectReadTool(corpus)
+
+        val result = tool.run(input("""{"source":7,"start":0,"count":2}"""))
+
+        assertTrue(result.ok, result.summary)
+        assertEquals(listOf(Triple(7L, 0, 2)), corpus.readCalls)
+    }
+
+    @Test
     fun `cleanProjectTitle 去掉檔名尾巴的 hash 與 unlocked`() {
         assertEquals("115_3.1", cleanProjectTitle("115_3.1_b49a4aea0f3d9ebe09e5db5001670adb"))
         assertEquals(

@@ -53,11 +53,21 @@ class ReadCurrentDocumentTool(
         )
     )
 
+    /** start / from / count 這些別名收斂到 offset／length。 */
+    override fun normalizeInput(input: JsonValue): JsonValue = normalizeArgs(
+        input,
+        mapOf(
+            "offset" to listOf("start", "from", "position", "at"),
+            "length" to listOf("count", "size", "limit", "chars", "len")
+        )
+    )
+
     override suspend fun run(input: JsonValue): ToolResult {
         if (document.length <= 0) {
             return ToolResult(false, "目前文件是空的（沒有內容可讀）")
         }
-        val offset = (input.field("offset")?.asNumber?.toInt() ?: 0)
+        val args = normalizeInput(input)
+        val offset = (args.field("offset")?.asNumber?.toInt() ?: 0)
             .coerceIn(0, document.length)
         if (offset >= document.length) {
             return ToolResult(
@@ -65,7 +75,7 @@ class ReadCurrentDocumentTool(
                 "offset $offset 超出文件長度 ${document.length}；最後一個字元在 ${document.length - 1}"
             )
         }
-        val length = (input.field("length")?.asNumber?.toInt() ?: defaultLength)
+        val length = (args.field("length")?.asNumber?.toInt() ?: defaultLength)
             .coerceIn(1, maxLength)
         val text = try {
             document.read(offset, length)

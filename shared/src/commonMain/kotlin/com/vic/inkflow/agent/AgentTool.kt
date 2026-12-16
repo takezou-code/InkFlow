@@ -1,6 +1,10 @@
 package com.vic.inkflow.agent
 
 import com.vic.inkflow.json.JsonValue
+import com.vic.inkflow.json.asArray
+import com.vic.inkflow.json.asNumber
+import com.vic.inkflow.json.asObject
+import com.vic.inkflow.json.asString
 import com.vic.inkflow.schema.SchemaNode
 
 /**
@@ -45,6 +49,45 @@ interface AgentTool {
 
     /** Runs the tool. Must not throw for an ordinary failure; return a failed [ToolResult]. */
     suspend fun run(input: JsonValue): ToolResult
+}
+
+/**
+ * Renames the arguments a model actually sent into the canonical field names.
+ *
+ * Models are consistent about *what* they mean and inconsistent about *how*
+ * they name it: `source_id` / `source` / `id`, `offset` / `start` / `from`,
+ * `query` / `q` / `keyword`. Every rejected shape costs a turn and a chunk of
+ * the tool budget, so the obvious aliases are repaired here.
+ *
+ * Fields the schema does not know are dropped (the schema forbids extras),
+ * and numbers written as strings become numbers.
+ */
+internal fun normalizeArgs(
+    input: JsonValue,
+    canonical: Map<String, List<String>>
+): JsonValue {
+    val obj = input.asObject ?: return input
+    val out = LinkedHashMap<String, JsonValue>()
+    for ((name, aliases) in canonical) {
+        val raw = obj[name] ?: aliases.firstNotNullOfOrNull { obj[it] } ?: continue
+        val value = when (raw) {
+            is JsonValue.Str -> {
+                val number = raw.asString?.trim()?.toDoubleOrNull()
+                if (number != null) JsonValue.Num(number) else raw
+            }
+            else -> raw
+        }
+        out[name] = value
+    }
+    return JsonValue.Obj(out)
+}
+
+/** A string field that may have been sent as an array of strings. */
+internal fun JsonValue.firstStringOrNull(): String? {
+    val direct = asString
+    if (direct != null) return direct
+    val list = asArray?.mapNotNull { it.asString }
+    return list?.firstOrNull { it.isNotBlank() }
 }
 
 /**

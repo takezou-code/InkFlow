@@ -161,8 +161,9 @@ class ProposeEditTool(
     }
 
     override suspend fun run(input: JsonValue): ToolResult {
-        val raw = input.field("edits")?.asArray
-            ?: return ToolResult(false, "propose_edit 需要 edits 陣列")
+        val args = normalizeInput(input)
+        val raw = args.field("edits")?.asArray
+            ?: return ToolResult(false, "propose_edit 需要 edits 陣列（呼叫格式：{\"edits\":[{\"search\":…,\"replace\":…}]}）")
         val edits = raw.mapNotNull { item ->
             val obj = item.asObject ?: return@mapNotNull null
             val search = obj["search"]?.asString.orEmpty()
@@ -220,9 +221,19 @@ class CreateFlowDocTool(
         )
     )
 
+    /** name / content / text 這些別名收斂到 title／markdown。 */
+    override fun normalizeInput(input: JsonValue): JsonValue = normalizeArgs(
+        input,
+        mapOf(
+            "title" to listOf("name", "document_title", "doc_title"),
+            "markdown" to listOf("content", "text", "body", "md")
+        )
+    )
+
     override suspend fun run(input: JsonValue): ToolResult {
-        val title = input.stringField("title")?.trim().orEmpty()
-        val markdown = input.stringField("markdown").orEmpty()
+        val args = normalizeInput(input)
+        val title = args.stringField("title")?.trim().orEmpty()
+        val markdown = args.stringField("markdown").orEmpty()
         if (title.isEmpty()) return ToolResult(false, "create_flow_doc 需要非空的 title")
         if (title.length > maxTitleChars) {
             return ToolResult(false, "title 太長（${title.length} 字，上限 $maxTitleChars）")

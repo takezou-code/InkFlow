@@ -3,6 +3,7 @@ package com.vic.inkflow.agent
 import com.vic.inkflow.json.JsonValue
 import com.vic.inkflow.json.asArray
 import com.vic.inkflow.json.asNumber
+import com.vic.inkflow.json.asObject
 import com.vic.inkflow.json.asString
 import com.vic.inkflow.json.field
 import com.vic.inkflow.json.stringField
@@ -280,17 +281,42 @@ class ProjectSearchTool(
         )
     )
 
+    /** 模型常把 query 叫成 q／keyword／text，或把多個說法塞成陣列；都收斂到同一組欄位。 */
+    override fun normalizeInput(input: JsonValue): JsonValue {
+        val obj = input.asObject ?: return input
+        val query = obj["query"] ?: obj["q"] ?: obj["keyword"] ?: obj["keywords"] ?:
+            obj["search"] ?: obj["text"] ?: obj["term"]
+        val queries = obj["queries"] ?: obj["terms"] ?: obj["alternatives"] ?: obj["variants"]
+        val out = LinkedHashMap<String, JsonValue>()
+        // query 送成陣列 → 改成 queries（單一說法）。
+        if (query is JsonValue.Arr) {
+            out["queries"] = query
+        } else if (query != null) {
+            out["query"] = query
+        }
+        when (queries) {
+            is JsonValue.Str -> out["queries"] = JsonValue.Arr(listOf(queries))
+            is JsonValue.Arr -> out["queries"] = queries
+            is JsonValue.Obj -> out["queries"] = JsonValue.Arr(listOf(queries))
+            else -> Unit
+        }
+        val limit = obj["limit"] ?: obj["count"] ?: obj["top_k"] ?: obj["n"]
+        if (limit != null) out["limit"] = limit
+        return JsonValue.Obj(out)
+    }
+
     override suspend fun run(input: JsonValue): ToolResult {
+        val args = normalizeInput(input)
         val queries = buildList {
-            input.stringField("query")?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
-            input.field("queries")?.asArray?.forEach { item ->
+            args.field("query")?.firstStringOrNull()?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+            args.field("queries")?.asArray?.forEach { item ->
                 item.asString?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
             }
         }.distinct().take(MAX_QUERIES)
         if (queries.isEmpty()) {
             return ToolResult(false, "project_search 需要一個非空的 query（或 queries 陣列）")
         }
-        val limit = (input.field("limit")?.asNumber?.toInt() ?: defaultLimit).coerceIn(1, 8)
+        val limit = (args.field("limit")?.asNumber?.toInt() ?: defaultLimit).coerceIn(1, 8)
         // 多個說法各自搜尋，再依 (source, chunk) 合併；同一段只留最高分。
         val merged = LinkedHashMap<Pair<Long, Int>, ProjectPassage>()
         for (query in queries) {
@@ -395,11 +421,22 @@ class ProjectReadTool(
         )
     )
 
+    /** source / id / start / count 這些常見別名都收斂到 schema 的欄位名。 */
+    override fun normalizeInput(input: JsonValue): JsonValue = normalizeArgs(
+        input,
+        mapOf(
+            "source_id" to listOf("source", "id", "sourceId", "source_id"),
+            "from_chunk" to listOf("from", "start", "start_chunk", "chunk", "offset"),
+            "count" to listOf("n", "chunks", "num_chunks", "how_many")
+        )
+    )
+
     override suspend fun run(input: JsonValue): ToolResult {
-        val sourceId = input.field("source_id")?.asNumber?.toLong()
+        val args = normalizeInput(input)
+        val sourceId = args.field("source_id")?.asNumber?.toLong()
             ?: return ToolResult(false, "project_read 需要 source_id（整數）")
-        val from = (input.field("from_chunk")?.asNumber?.toInt() ?: 0).coerceAtLeast(0)
-        val count = (input.field("count")?.asNumber?.toInt() ?: defaultCount)
+        val from = (args.field("from_chunk")?.asNumber?.toInt() ?: 0).coerceAtLeast(0)
+        val count = (args.field("count")?.asNumber?.toInt() ?: defaultCount)
             .coerceIn(1, maxCount)
         val passages = try {
             corpus.read(sourceId, from, count)
