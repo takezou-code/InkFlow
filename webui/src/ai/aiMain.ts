@@ -71,10 +71,17 @@ function messageElement(m: AiMessage): HTMLElement {
     const details = document.createElement('details');
     details.className = 'ai-reasoning';
     // 工具步驟常駐可見（像 OpenCode）：有步驟列就預設展開，跑完也看得到每一步做了什麼。
-    const hasSteps = m.reasoning.includes('▸');
+    const stepCount = m.reasoning.split('\n').filter((l) => l.startsWith('▸')).length;
+    const hasSteps = stepCount > 0;
     if ((m.streaming && !m.content) || hasSteps) details.open = true;
     const summary = document.createElement('summary');
-    summary.textContent = m.streaming && !m.content ? '思考中…' : '思考過程';
+    summary.textContent = hasSteps
+      ? m.streaming && !m.content
+        ? `執行中…（${stepCount} 步）`
+        : `工具步驟（${stepCount}）`
+      : m.streaming && !m.content
+        ? '思考中…'
+        : '思考過程';
     const reasoning = document.createElement('div');
     reasoning.className = 'ai-reasoning-body';
     // 逐行渲染：▸ 呼叫、✓/✗ 結果、⚠ 警告各自成行（原生 agentStepLabel 的前綴契約）。

@@ -80,6 +80,8 @@ import com.vic.inkflow.ui.theme.ShapeLg
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.coroutines.resume
@@ -669,6 +671,8 @@ fun FlowEditorScreen(
     // 畫面已載入的對話 id：persist 剛建立的對話不重載——重載會把進行中 run 的
     // placeholder 洗掉、index 對不上，整輪回覆被默默丟棄（2026-12-16 實測）。
     var loadedConversationId by remember(docId) { mutableLongStateOf(-1L) }
+    // 訊息存檔序列化：問題與回答幾乎同時 persist 時，不能各建出一條對話列。
+    val aiPersistMutex = remember(docId) { Mutex() }
     val aiCustomUrl = prefs.getString(aiCustomUrlKey(aiProvider), null)
     val aiHost = aiProvider.effectiveHost(aiCustomUrl)
     val aiInitialUrl = remember(docId, aiProvider, aiCustomUrl, showAi) {
@@ -852,36 +856,39 @@ fun FlowEditorScreen(
 
     fun persistAiMessage(message: LocalChatMessage) {
         scope.launch {
-            runCatching {
-                // M6：還沒有對話列（新對話後的第一則訊息）就先建，暫名＝第一則訊息開頭。
-                if (aiConversationId == 0L) {
-                    val fallback = conversationTitleFallback(message.content)
-                    val newId = repos.flowAiConversations.create(docId, fallback)
-                    // 先記已載入，再換 aiConversationId：LaunchedEffect 看到相等會跳過重載，
-                    // 畫面上進行中的訊息（尤其併行跑著的 agent placeholder）才不會被洗掉。
-                    loadedConversationId = newId
-                    aiConversationId = newId
-                    aiFallbackTitle = fallback
-                    // 只有跟著使用者開新話題建立的第一輪才值得 AI 命名。
-                    aiNeedsAutoName = message.role == "user"
-                }
-                repos.flowAiMessages.add(message.toEntity(docId, aiConversationId))
-            }.onSuccess { id ->
-                if (aiConversationId > 0L) {
-                    repos.flowAiConversations.touch(aiConversationId)
-                    if (message.role == "assistant" && aiNeedsAutoName) {
-                        aiNeedsAutoName = false
-                        val question = localAiMessages.lastOrNull { it.role == "user" }?.content.orEmpty()
-                        autoNameConversation(aiConversationId, question, message.content)
+            aiPersistMutex.withLock {
+                var savedId = 0L
+                runCatching {
+                    // M6：還沒有對話列（新對話後的第一則訊息）就先建，暫名＝第一則訊息開頭。
+                    if (aiConversationId == 0L) {
+                        val fallback = conversationTitleFallback(message.content)
+                        val newId = repos.flowAiConversations.create(docId, fallback)
+                        // 先記已載入，再換 aiConversationId：LaunchedEffect 看到相等會跳過重載，
+                        // 畫面上進行中的訊息（尤其併行跑著的 agent placeholder）才不會被洗掉。
+                        loadedConversationId = newId
+                        aiConversationId = newId
+                        aiFallbackTitle = fallback
+                        // 只有跟著使用者開新話題建立的第一輪才值得 AI 命名。
+                        aiNeedsAutoName = message.role == "user"
                     }
+                    savedId = repos.flowAiMessages.add(message.toEntity(docId, aiConversationId))
+                }.onSuccess { id ->
+                    if (aiConversationId > 0L) {
+                        repos.flowAiConversations.touch(aiConversationId)
+                        if (message.role == "assistant" && aiNeedsAutoName) {
+                            aiNeedsAutoName = false
+                            val question = localAiMessages.lastOrNull { it.role == "user" }?.content.orEmpty()
+                            autoNameConversation(aiConversationId, question, message.content)
+                        }
+                    }
+                    val index = localAiMessages.indexOfFirst { it.id == message.id }
+                    if (index >= 0 && localAiMessages[index].dbId == 0L) {
+                        localAiMessages[index] = localAiMessages[index].copy(dbId = savedId)
+                    }
+                }.onFailure { error ->
+                    // 以前 runCatching 全吞：存失敗（=回覆遺失）畫面和 log 都無聲。
+                    Log.w("FlowAi", "persistAiMessage failed role=${message.role} kind=${message.kind}", error)
                 }
-                val index = localAiMessages.indexOfFirst { it.id == message.id }
-                if (index >= 0 && localAiMessages[index].dbId == 0L) {
-                    localAiMessages[index] = localAiMessages[index].copy(dbId = id)
-                }
-            }.onFailure { error ->
-                // 以前 runCatching 全吞：存失敗（=回覆遺失）畫面和 log 都無聲。
-                Log.w("FlowAi", "persistAiMessage failed role=${message.role} kind=${message.kind}", error)
             }
         }
     }

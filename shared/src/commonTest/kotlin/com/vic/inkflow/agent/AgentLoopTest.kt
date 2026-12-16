@@ -387,7 +387,30 @@ class AgentLoopTest {
 
         val gather = provider.requests[1].userPrompt
         assertTrue(gather.contains("已截斷"), gather.take(200))
-        assertTrue(gather.length < 2_500, "one observation must stay small: ${gather.length}")
+        // 上限 4,800 字（整份 8 段搜尋結果放得下）；超過才截斷，單筆觀察仍受控。
+        assertTrue(gather.length < 5_500, "one observation must stay small: ${gather.length}")
+    }
+
+    @Test
+    fun `a tool observation replaces its data and summary`() = runTest {
+        val tool = RecordingTool(
+            result = ToolResult(
+                ok = true,
+                summary = "SUMMARY-ONLY-TEXT",
+                data = JsonValue.Obj(mapOf("text" to JsonValue.Str("DATA-ONLY-TEXT"))),
+                observation = "OBSERVATION-ONLY-TEXT"
+            )
+        )
+        val provider = ScriptedProvider(
+            listOf(nativeCall("renderPage", """{"page":1}"""), nativeDone(), noteAnswer()),
+            supportsToolCalls = true
+        )
+        AgentLoop(provider, listOf(tool)).run(goal())
+
+        val gather = provider.requests[1].userPrompt
+        assertTrue(gather.contains("OBSERVATION-ONLY-TEXT"), gather)
+        assertFalse(gather.contains("DATA-ONLY-TEXT"), gather)
+        assertFalse(gather.contains("SUMMARY-ONLY-TEXT"), gather)
     }
 
     @Test
@@ -423,6 +446,7 @@ class AgentLoopTest {
         assertTrue(system.contains("never invent"), "no invented citations: $system")
         assertTrue(system.contains("Example of a good turn"), "few-shot: $system")
         assertTrue(system.contains("at most 10 tool calls"), "total budget: $system")
+        assertTrue(system.contains("already seen"), "no rephrasing re-search loop: $system")
     }
 
     @Test

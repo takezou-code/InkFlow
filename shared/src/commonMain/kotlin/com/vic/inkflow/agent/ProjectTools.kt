@@ -111,10 +111,67 @@ private fun passagesToJson(passages: List<ProjectPassage>): JsonValue = JsonValu
     }))
 )
 
+/** Max characters of one passage's text shown to the model in an observation. */
+private const val OBSERVATION_PASSAGE_TEXT_CHARS = 600
+
+/** Soft budget for one passage list in an observation (not counting the header). */
+private const val OBSERVATION_PASSAGES_BUDGET = 4_200
+
+/** One passage as the compact block the model reads (whole text up to the cap, no JSON escaping). */
+internal fun passageObservationBlock(passage: ProjectPassage): String {
+    val flat = passage.text.replace(Regex("\\s+"), " ").trim()
+    val text = if (flat.length <= OBSERVATION_PASSAGE_TEXT_CHARS) {
+        flat
+    } else {
+        flat.take(OBSERVATION_PASSAGE_TEXT_CHARS).trimEnd() + "…"
+    }
+    return "- ${passage.labeled()}\n  $text\n"
+}
+
+/**
+ * The leading passages that fit the observation budget as whole blocks.
+ *
+ * Cutting the serialized JSON at a fixed character count leaves half an object
+ * in the prompt and hides later hits from the model (measured: 8 passages ≈
+ * 4–5k chars, the old 1.5k cap showed the first two and a broken tail). Keep
+ * whole blocks and report the rest as omitted instead.
+ */
+internal fun passagesThatFit(
+    passages: List<ProjectPassage>,
+    maxChars: Int = OBSERVATION_PASSAGES_BUDGET
+): List<ProjectPassage> {
+    val included = ArrayList<ProjectPassage>()
+    var used = 0
+    for (passage in passages) {
+        val block = passageObservationBlock(passage)
+        if (included.isNotEmpty() && used + block.length > maxChars) break
+        included += passage
+        used += block.length
+    }
+    return included
+}
+
+/** Compact text handed to the model for a passage list; says how many did not fit. */
+internal fun passagesObservation(
+    passages: List<ProjectPassage>,
+    maxChars: Int = OBSERVATION_PASSAGES_BUDGET
+): String {
+    val included = passagesThatFit(passages, maxChars)
+    val sb = StringBuilder()
+    included.forEach { sb.append(passageObservationBlock(it)) }
+    val omitted = passages.size - included.size
+    if (omitted > 0) {
+        sb.append("（另有 $omitted 段未列出；可縮小範圍再讀）\n")
+    }
+    return sb.toString().trimEnd()
+}
+
 /** `project_search(query)`: the top passages for a query. */
 class ProjectSearchTool(
     private val corpus: ProjectCorpus,
-    private val defaultLimit: Int = 6
+    private val defaultLimit: Int = 6,
+    /** Shared across the search/read tools of one run: passages already handed to the model. */
+    private val seenKeys: MutableSet<Pair<Long, Int>> = mutableSetOf()
 ) : AgentTool {
 
     override val name: String = "project_search"
@@ -179,14 +236,44 @@ class ProjectSearchTool(
                 "「${queries.joinToString("／")}」在專案講義裡找不到內容；換個說法或換關鍵字再試"
             )
         }
+        // 跨輪去重留在工具層：模型換說法重搜時，已看過的段落要回「看過了、別重搜」，
+        // 不能回「找不到」（那會叫它再換一個說法，實測就是這樣燒完 10 次工具額度）。
+        val fresh = hits.filter { (it.sourceId to it.chunkIndex) !in seenKeys }
+        if (fresh.isEmpty()) {
+            return ToolResult(
+                ok = true,
+                summary = "「${queries.joinToString("／")}」找到的 ${hits.size} 段都是前面已看過的段落，" +
+                    "沒有新內容；不要換說法重搜，直接用已讀過的段落回答，或改讀別的來源",
+                data = null
+            )
+        }
+        // 只有真的放進 observation 的段落才記成已看過：被預算擠掉的段落下次還搜得到。
+        val included = passagesThatFit(fresh)
+        included.forEach { seenKeys.add(it.sourceId to it.chunkIndex) }
+        val skipped = hits.size - included.size
+        val header = if (skipped > 0) {
+            "「${queries.joinToString("／")}」找到 ${hits.size} 段，列出其中 ${included.size} 段新的："
+        } else {
+            "「${queries.joinToString("／")}」找到 ${included.size} 段："
+        }
         val summary = buildString {
-            appendLine("「${queries.joinToString("／")}」找到 ${hits.size} 段：")
-            hits.forEach { hit ->
+            appendLine(header)
+            included.forEach { hit ->
                 appendLine("- ${hit.labeled()}")
                 appendLine("  ${hit.snippet()}")
             }
         }.trimEnd()
-        return ToolResult(ok = true, summary = summary, data = passagesToJson(hits))
+        // 完整文字以整段為單位送給模型，不把 JSON 從中間截斷。
+        val observation = buildString {
+            appendLine(header)
+            append(passagesObservation(included))
+        }.trimEnd()
+        return ToolResult(
+            ok = true,
+            summary = summary,
+            data = passagesToJson(included),
+            observation = observation
+        )
     }
 
     private companion object {
@@ -199,7 +286,9 @@ class ProjectSearchTool(
 class ProjectReadTool(
     private val corpus: ProjectCorpus,
     private val defaultCount: Int = 3,
-    private val maxCount: Int = 6
+    private val maxCount: Int = 6,
+    /** Shared with [ProjectSearchTool]: chunks shown here count as seen for later searches. */
+    private val seenKeys: MutableSet<Pair<Long, Int>> = mutableSetOf()
 ) : AgentTool {
 
     override val name: String = "project_read"
@@ -246,14 +335,26 @@ class ProjectReadTool(
                 "source $sourceId 找不到內容（可能已刪除，或 from_chunk=$from 超出範圍）"
             )
         }
+        val header = "讀到 ${passages.size} 段："
         val summary = buildString {
-            appendLine("讀到 ${passages.size} 段：")
+            appendLine(header)
             passages.forEach { passage ->
                 appendLine("- ${passage.labeled()}")
                 appendLine("  ${passage.snippet(400)}")
             }
         }.trimEnd()
-        return ToolResult(ok = true, summary = summary, data = passagesToJson(passages))
+        val included = passagesThatFit(passages)
+        included.forEach { seenKeys.add(it.sourceId to it.chunkIndex) }
+        val observation = buildString {
+            appendLine(header)
+            append(passagesObservation(passages))
+        }.trimEnd()
+        return ToolResult(
+            ok = true,
+            summary = summary,
+            data = passagesToJson(passages),
+            observation = observation
+        )
     }
 }
 
@@ -306,8 +407,12 @@ class ProjectListTool(private val corpus: ProjectCorpus) : AgentTool {
  *
  * Order matters only for the prompt: list, then search, then read.
  */
-fun projectReadTools(corpus: ProjectCorpus): List<AgentTool> = listOf(
-    ProjectListTool(corpus),
-    ProjectSearchTool(corpus),
-    ProjectReadTool(corpus)
-)
+fun projectReadTools(corpus: ProjectCorpus): List<AgentTool> {
+    // 搜尋與讀取共用同一份已看過的段落鍵：讀過的片段，之後搜尋不再當新發現重送。
+    val seenKeys = mutableSetOf<Pair<Long, Int>>()
+    return listOf(
+        ProjectListTool(corpus),
+        ProjectSearchTool(corpus, seenKeys = seenKeys),
+        ProjectReadTool(corpus, seenKeys = seenKeys)
+    )
+}

@@ -160,6 +160,57 @@ class ProjectToolsTest {
     }
 
     @Test
+    fun `search 第二次重搜同批段落會說已看過而不是找不到`() = runTest {
+        // 實測模型換說法重搜：舊版去重回空 → 工具說「找不到，換說法再試」→ 再搜，
+        // 把 10 次工具額度燒光。現在要明說已看過、不要重搜。
+        val corpus = FakeCorpus(hits = listOf(capacitance))
+        val tool = ProjectSearchTool(corpus)
+        val first = tool.run(input("""{"query":"電容"}"""))
+        val second = tool.run(input("""{"queries":["capacitor","電容器"]}"""))
+
+        assertTrue(first.ok)
+        assertNotNull(first.data)
+        assertTrue(first.observation.orEmpty().contains("電容的電壓"))
+        assertTrue(second.ok)
+        assertTrue(second.summary.contains("已看過"), second.summary)
+        assertTrue(second.summary.contains("重搜"), second.summary)
+        assertEquals(null, second.data)
+        // 第一次 1 個 query，第二次 2 個 query（每個都真的搜過，才知道都命中已看過的段落）。
+        assertEquals(3, corpus.searchCalls.size)
+    }
+
+    @Test
+    fun `search 觀察包含整批段落而不是被截成半個 JSON`() = runTest {
+        val hits = List(6) { i ->
+            capacitance.copy(
+                chunkIndex = i,
+                pageStart = 10 + i,
+                pageEnd = 10 + i,
+                text = "第${i}段：" + "內容".repeat(40)
+            )
+        }
+        val result = ProjectSearchTool(FakeCorpus(hits = hits))
+            .run(input("""{"query":"內容","limit":6}"""))
+
+        val observation = result.observation.orEmpty()
+        for (i in 0 until 6) {
+            assertTrue(observation.contains("第${i}段："), "passage $i must be present: $observation")
+        }
+        assertFalse(observation.contains("\"results\""), "observation must be plain text, not JSON")
+    }
+
+    @Test
+    fun `觀察超過預算時標明未列出的段數`() {
+        val many = List(20) { i ->
+            capacitance.copy(chunkIndex = i, text = "字".repeat(500))
+        }
+        val observation = passagesObservation(many)
+
+        assertTrue(observation.contains("未列出"), observation.takeLast(120))
+        assertTrue(observation.length < 4_400, "observation budget respected: ${observation.length}")
+    }
+
+    @Test
     fun `corpus 例外變成失敗結果而不是崩掉`() = runTest {
         val failing = FakeCorpus(failing = true)
 

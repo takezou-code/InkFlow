@@ -74,15 +74,15 @@ class RoomProjectCorpusTest {
     }
 
     @Test
-    fun `同一輪第二次搜尋只回新段落`() = runTest {
-        // 模型換說法重搜會拿到同一批段落；已看過的不重送（省 token），
-        // 但 seen 引用清單照常累積。
+    fun `同一輪第二次搜尋仍回相同段落`() = runTest {
+        // 跨輪去重移到工具層（ProjectSearchTool）才能對模型說「已看過、別重搜」；
+        // corpus 一律回全部命中，seen 引用清單照常累積且去重。
         val c = corpus()
         val first = c.search("傅立葉係數", limit = 6)
         val second = c.search("傅立葉係數", limit = 6)
 
         assertTrue(first.isNotEmpty())
-        assertTrue("已看過的段落不重送", second.isEmpty())
+        assertEquals(first.map { it.chunkIndex }, second.map { it.chunkIndex })
         assertEquals(listOf("《電子學》 p.3", "《電子學》 p.4"), c.seenCitations())
     }
 

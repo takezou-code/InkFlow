@@ -299,8 +299,14 @@ internal fun LocalAiPanel(
                     } else {
                         ""
                     }
+                    // 本輪問題已由 instruction 單獨送進 agent；歷史要排除它（與最後的 placeholder），
+                    // 否則同一句使用者的話在 prompt 裡出現兩次。
                     val historyForAgent = runCatching {
-                        val recent = agentHistoryText(messages.take(assistantIndex))
+                        val turnStart = placeholderIndex().takeIf { it >= 0 } ?: assistantIndex
+                        val prior = messages.take(turnStart).let { list ->
+                            if (list.lastOrNull()?.role == "user") list.dropLast(1) else list
+                        }
+                        val recent = agentHistoryText(prior)
                         val summary = summaryText?.takeIf { it.isNotBlank() }
                         if (summary == null) recent else "（較早對話的摘要）\n$summary\n$recent"
                     }.getOrDefault("")
@@ -315,14 +321,20 @@ internal fun LocalAiPanel(
                         push(force = true)
                     }
                     val doneIndex = placeholderIndex()
+                    val hasProposals = result.edits.isNotEmpty() || result.newDoc != null
+                    // 提案成功但回答 compose 失敗時，runProjectAgent 會回中性 markdown＋failure；
+                    // 那是「部分成功」，別把已通過驗證的提案一起丟掉。
+                    val answerUsable = result.markdown.isNotBlank() &&
+                        (result.failure == null || hasProposals)
                     if (doneIndex >= 0) {
-                        if (result.failure != null || result.markdown.isBlank()) {
+                        if (!answerUsable) {
                             val failure =
                                 result.failure ?: "AI 沒有產生回答（模型沒有回傳可用內容）"
                             messages[doneIndex] = messages[doneIndex].copy(
                                 streaming = false,
                                 reasoning = reasoning.toString(),
-                                error = failure
+                                error = failure,
+                                agentTrace = result.traceJson
                             )
                             status = failure
                         } else {
@@ -334,7 +346,7 @@ internal fun LocalAiPanel(
                                     result.citations.joinToString("\n") { "- $it" }
                             } else {
                                 answerMd
-                            }
+                            } + result.failure?.let { "\n\n（回答未完成：$it）" }.orEmpty()
                             val done = messages[doneIndex].copy(
                                 content = content,
                                 // M6b：過程明細本來就在 reasoning（可展開），這裡把 trace 數字
@@ -354,7 +366,7 @@ internal fun LocalAiPanel(
                         }
                     }
                     // 提案另外掛一則訊息：回答保持乾淨，diff 卡／新文件卡各認自己的 kind。
-                    if (result.failure == null && result.edits.isNotEmpty()) {
+                    if (result.edits.isNotEmpty()) {
                         val editMessage = LocalChatMessage(
                             role = "assistant",
                             content = "編輯提案：${result.edits.size} 處",
@@ -367,21 +379,19 @@ internal fun LocalAiPanel(
                         persist(editMessage)
                         status = "已建立編輯提案，請在下方逐段確認"
                     }
-                    if (result.failure == null) {
-                        result.newDoc?.let { draft ->
-                            val docMessage = LocalChatMessage(
-                                role = "assistant",
-                                content = "新文件提案：《${draft.title}》",
-                                kind = "newdoc",
-                                editsJson = com.google.gson.JsonObject().apply {
-                                    addProperty("title", draft.title)
-                                    addProperty("markdown", draft.markdown)
-                                }.toString()
-                            )
-                            messages += docMessage
-                            persist(docMessage)
-                            status = "已提出新文件，請在下方確認後建立"
-                        }
+                    result.newDoc?.let { draft ->
+                        val docMessage = LocalChatMessage(
+                            role = "assistant",
+                            content = "新文件提案：《${draft.title}》",
+                            kind = "newdoc",
+                            editsJson = com.google.gson.JsonObject().apply {
+                                addProperty("title", draft.title)
+                                addProperty("markdown", draft.markdown)
+                            }.toString()
+                        )
+                        messages += docMessage
+                        persist(docMessage)
+                        status = "已提出新文件，請在下方確認後建立"
                     }
                     return@launch
                 }
@@ -420,7 +430,10 @@ internal fun LocalAiPanel(
                             LOCAL_AI_SYSTEM_PROMPT + "\n\n" + context.joinToString("\n\n")
                         }
                         add(LocalAiMessage("system", system))
-                        val usable = messages.take(assistantIndex).filter { m ->
+                        // 以 placeholder 的位置為界取得本輪以前的訊息（含剛送出的使用者訊息，
+                        // 這條非 agent 路是整份 history 一起送，沒有另傳 instruction）。
+                        val historyEnd = placeholderIndex().takeIf { it >= 0 } ?: assistantIndex
+                        val usable = messages.take(historyEnd).filter { m ->
                             m.error == null && m.content.isNotBlank() &&
                                 (m.role == "user" || !m.streaming) &&
                                 (m.kind == "chat" || m.kind == "edit")
@@ -441,10 +454,11 @@ internal fun LocalAiPanel(
                             push()
                         }
                         is LocalAiEvent.Done -> {
-                            if (assistantIndex >= messages.size) return@collect
+                            val idx = placeholderIndex()
+                            if (idx < 0) return@collect
                             // 思考吃滿 max_tokens 時 content 會是空的；假裝成功會留下一則空白訊息。
                             if (event.full.isBlank()) {
-                                messages[assistantIndex] = messages[assistantIndex].copy(
+                                messages[idx] = messages[idx].copy(
                                     streaming = false,
                                     error = "回覆是空的（思考或生成被長度上限截斷）。請重試；或在設定把思考強度調低。"
                                 )
@@ -455,7 +469,7 @@ internal fun LocalAiPanel(
                             val blocks = FlowEditBlocks.parse(event.full)
                             when {
                                 blocks.isNotEmpty() -> {
-                                    val done = messages[assistantIndex].copy(
+                                    val done = messages[idx].copy(
                                         content = event.full,
                                         reasoning = reasoning.toString(),
                                         streaming = false,
@@ -463,7 +477,7 @@ internal fun LocalAiPanel(
                                         kind = "edit",
                                         editsJson = FlowEditBlocks.encode(blocks)
                                     )
-                                    messages[assistantIndex] = done
+                                    messages[idx] = done
                                     persist(done)
                                     status = "已建立編輯提案，請在下方逐段確認"
                                 }
@@ -478,21 +492,22 @@ internal fun LocalAiPanel(
                                     } else {
                                         event.full
                                     }
-                                    val done = messages[assistantIndex].copy(
+                                    val done = messages[idx].copy(
                                         content = chatContent,
                                         reasoning = reasoning.toString(),
                                         streaming = false,
                                         error = null,
                                         kind = "chat"
                                     )
-                                    messages[assistantIndex] = done
+                                    messages[idx] = done
                                     persist(done)
                                 }
                             }
                         }
                         is LocalAiEvent.Failed -> {
-                            if (assistantIndex >= messages.size) return@collect
-                            messages[assistantIndex] = messages[assistantIndex].copy(
+                            val idx = placeholderIndex()
+                            if (idx < 0) return@collect
+                            messages[idx] = messages[idx].copy(
                                 streaming = false,
                                 error = event.message
                             )
@@ -503,13 +518,15 @@ internal fun LocalAiPanel(
                 // 回覆完成後評估要不要壓縮。
                 maybeCompact()
             } catch (t: CancellationException) {
-                if (assistantIndex < messages.size) {
-                    messages[assistantIndex] = messages[assistantIndex].copy(streaming = false)
+                val idx = placeholderIndex()
+                if (idx >= 0) {
+                    messages[idx] = messages[idx].copy(streaming = false)
                 }
                 throw t
             } catch (t: Throwable) {
-                if (assistantIndex < messages.size) {
-                    messages[assistantIndex] = messages[assistantIndex].copy(
+                val idx = placeholderIndex()
+                if (idx >= 0) {
+                    messages[idx] = messages[idx].copy(
                         streaming = false,
                         error = t.message ?: "未知錯誤"
                     )

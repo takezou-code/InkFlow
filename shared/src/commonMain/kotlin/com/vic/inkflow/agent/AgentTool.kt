@@ -32,16 +32,21 @@ interface AgentTool {
  * What a tool did.
  *
  * @property ok whether it worked.
- * @property summary one line, shown to the user in the step list and fed
- *   back to the model as the observation.
+ * @property summary one line, shown to the user in the step list; fed back to
+ *   the model only when there is neither [observation] nor [data].
  * @property data structured output, when there is any.
  * @property images images the tool produced (a rendered page, a crop). They
  *   are handed to the model on the following request, which is how a local
  *   vision model gets to see the material.
+ * @property observation compact text handed to the model instead of the
+ *   serialized [data]. Use it when the JSON form would be cut mid-object by
+ *   the observation budget (search results): the model gets whole passages
+ *   with a marker for anything omitted, never half a JSON document.
  */
 data class ToolResult(
     val ok: Boolean,
     val summary: String,
     val data: JsonValue? = null,
-    val images: List<LlmImage> = emptyList()
+    val images: List<LlmImage> = emptyList(),
+    val observation: String? = null
 )

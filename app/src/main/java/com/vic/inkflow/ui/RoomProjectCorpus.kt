@@ -64,9 +64,6 @@ class RoomProjectCorpus(
 
     private val seen = ArrayList<ProjectPassage>()
 
-    /** 已交給模型看過的段落鍵（sourceId, chunkIndex）：搜尋跨輪去重用（與 [seen] 同步只增不減）。 */
-    private val seenKeys = mutableSetOf<Pair<Long, Int>>()
-
     /** 這一輪實際交給模型看過的段落（保序、可能重複）。 */
     val seenPassages: List<ProjectPassage>
         get() = synchronized(seen) { seen.toList() }
@@ -138,23 +135,18 @@ class RoomProjectCorpus(
                 chunk.toPassage(titleById[chunk.sourceId] ?: "講義", score = hit.score)
             }
         }
-        // 跨輪去重：模型常換說法重搜同一批段落（工具層同參數守衛擋不住不同說法），
-        // 已看過的段落不再重送，只回新段落。seen（引用清單）照常累積全部命中。
-        val fresh: List<ProjectPassage>
-        synchronized(seen) {
-            seen.addAll(passages)
-            fresh = passages.filter { seenKeys.add(it.sourceId to it.chunkIndex) }
-        }
+        // 全部命中都回傳：跨輪去重改在工具層（ProjectSearchTool），因為那裡才能
+        // 對模型說「這些都看過了、別換說法重搜」而不是誤報「找不到」。
+        synchronized(seen) { seen.addAll(passages) }
         val ms = (System.nanoTime() - started) / 1_000_000
         Log.i(
             AGENT_CORPUS_TAG,
-            "search q=\"${query.take(60)}\" limit=$limit hits=${passages.size} " +
-                "returned=${fresh.size} ms=$ms top=" +
-                fresh.take(3).joinToString(";", prefix = "[", postfix = "]") {
+            "search q=\"${query.take(60)}\" limit=$limit hits=${passages.size} ms=$ms top=" +
+                passages.take(3).joinToString(";", prefix = "[", postfix = "]") {
                     "《${it.title.take(20)}》c${it.chunkIndex}@${"%.2f".format(it.score)}"
                 }
         )
-        return fresh
+        return passages
     }
 
     override suspend fun read(sourceId: Long, fromChunk: Int, count: Int): List<ProjectPassage> {
@@ -169,11 +161,7 @@ class RoomProjectCorpus(
             .filter { it.chunkIndex >= fromChunk.coerceAtLeast(0) }
             .take(count.coerceAtLeast(1))
             .map { it.toPassage(source.title) }
-        synchronized(seen) {
-            seen.addAll(passages)
-            // 讀過的段落也記進 seenKeys：之後搜尋不會再把同段當「新發現」重送。
-            passages.forEach { seenKeys.add(it.sourceId to it.chunkIndex) }
-        }
+        synchronized(seen) { seen.addAll(passages) }
         Log.i(
             AGENT_CORPUS_TAG,
             "read 《${source.title.take(24)}》 from=$fromChunk count=$count got=${passages.size} " +
