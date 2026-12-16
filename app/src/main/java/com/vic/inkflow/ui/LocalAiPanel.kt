@@ -100,6 +100,8 @@ internal fun LocalAiPanel(
         instruction: String,
         config: LocalAiConfig,
         document: String,
+        /** true＝目前文件有帶入（可能是空的），agent 才可以對它提案修改。 */
+        documentAttached: Boolean,
         history: String,
         onProgress: (String) -> Unit
     ) -> ProjectAgentResult)? = null,
@@ -303,11 +305,10 @@ internal fun LocalAiPanel(
                 ) {
                     // M5b-2：agent 現在看得到「你正在寫的這份文件」與前幾輪對話。
                     // 文件跟 chip 的開關走；歷史每輪自己帶（agent 不保存狀態）。
-                    val docForAgent = if (includeFullDoc) {
-                        runCatching { readDoc() }.getOrDefault("")
-                    } else {
-                        ""
-                    }
+                    // 空文件也要照樣 attached＝true，agent 才知道可以 propose_edit 整份寫入。
+                    val rawDoc = if (includeFullDoc) runCatching { readDoc() }.getOrNull() else null
+                    val docForAgent = rawDoc.orEmpty()
+                    val docAttached = rawDoc != null
                     // 本輪問題已由 instruction 單獨送進 agent；歷史要排除它（與最後的 placeholder），
                     // 否則同一句使用者的話在 prompt 裡出現兩次。
                     val historyForAgent = runCatching {
@@ -323,6 +324,7 @@ internal fun LocalAiPanel(
                         instruction,
                         config,
                         docForAgent,
+                        docAttached,
                         historyForAgent
                     ) { label ->
                         // 進度不再寫狀態小字：每一步直接進逐字稿的步驟列，使用者看得到真實動作。
@@ -606,7 +608,8 @@ internal fun LocalAiPanel(
         compactionJob?.cancel()
         messages.clear()
         summaryText = null
-        includeFullDoc = false
+        // 新對話仍預設帶入目前文件：關掉的話 agent 看不到文件、也無法對它提出修改。
+        includeFullDoc = true
         selection = ""
         input = ""
         hiddenProposal = null

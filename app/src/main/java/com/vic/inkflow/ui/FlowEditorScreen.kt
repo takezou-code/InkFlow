@@ -100,6 +100,38 @@ import kotlin.coroutines.resume
  * - 列印走 `PrintManager`（WebView 的 `window.print()` 在 Android 不存在）；
  *   匯出 `.md` 走原生分享（blob 下載在 WebView 不會動）。
  */
+/**
+ * 驗證 agent 提出的 SEARCH/REPLACE：使用者看到卡片前先擋掉一定套不上去的提案。
+ * 空文件允許一處 `search=""` 代表整份寫入（與 webui applyEdits 同一契約）。
+ */
+internal fun validateSuggestedEdits(document: String, edits: List<ProposedEdit>): String? {
+    val docEmpty = document.isBlank()
+    val problems = edits.mapIndexedNotNull { index, edit ->
+        if (edit.search.isEmpty()) {
+            if (docEmpty) null
+            else "第 ${index + 1} 處的 SEARCH 是空的，但文件不是空的；請從文件原文逐字複製 SEARCH"
+        } else {
+            when (FlowEditBlocks.resolveMatch(document, edit.search).kind) {
+                FlowEditBlocks.MatchKind.MATCH -> null
+                FlowEditBlocks.MatchKind.AMBIGUOUS ->
+                    "第 ${index + 1} 處的 SEARCH 在文件裡出現多次，請加上前後文讓它唯一"
+                FlowEditBlocks.MatchKind.MISSING ->
+                    "第 ${index + 1} 處的 SEARCH 在目前文件裡找不到，請逐字複製（含標點與換行），可先用 read_current_document 讀原文"
+            }
+        }
+    }
+    val duplicate = edits.groupBy { it.search.trim() }
+        .entries.firstOrNull { it.value.size > 1 }
+    return when {
+        problems.isNotEmpty() -> problems.joinToString("；")
+        duplicate != null && duplicate.key.isEmpty() ->
+            "空文件的整份新增只能放一處（search 留空）"
+        duplicate != null ->
+            "同一個 SEARCH 被提出兩次（${duplicate.key.take(40)}…）；請合併成一處"
+        else -> null
+    }
+}
+
 @Composable
 fun FlowEditorScreen(
     navController: NavController,
@@ -184,6 +216,7 @@ fun FlowEditorScreen(
         instruction: String,
         config: LocalAiConfig,
         document: String,
+        documentAttached: Boolean,
         history: String,
         onProgress: (String) -> Unit
     ): ProjectAgentResult {
@@ -204,25 +237,14 @@ fun FlowEditorScreen(
                 document.substring(offset, (offset + length).coerceAtMost(document.length))
             }
         }
-        val writeTools = if (document.isNotBlank()) {
+        // 空文件也要給寫入工具（整份寫入走 search=""），否則「write md …」只能回在聊天裡。
+        val writeTools = if (documentAttached) {
             projectWriteTools(
                 editSink = { edits ->
                     // 先對原文驗一次：等使用者看到卡片才發現「找不到原文」是最差的體驗。
-                    val problems = edits.mapIndexedNotNull { index, edit ->
-                        when (FlowEditBlocks.resolveMatch(document, edit.search).kind) {
-                            FlowEditBlocks.MatchKind.MATCH -> null
-                            FlowEditBlocks.MatchKind.AMBIGUOUS ->
-                                "第 ${index + 1} 處的 SEARCH 在文件裡出現多次，請加上前後文讓它唯一"
-                            FlowEditBlocks.MatchKind.MISSING ->
-                                "第 ${index + 1} 處的 SEARCH 在目前文件裡找不到，請逐字複製（含標點與換行），可先用 read_current_document 讀原文"
-                        }
-                    }
-                    val duplicate = edits.groupBy { it.search.trim() }
-                        .entries.firstOrNull { it.value.size > 1 }
-                    if (problems.isNotEmpty()) {
-                        problems.joinToString("；")
-                    } else if (duplicate != null) {
-                        "同一個 SEARCH 被提出兩次（${duplicate.key.take(40)}…）；請合併成一處"
+                    val problem = validateSuggestedEdits(document, edits)
+                    if (problem != null) {
+                        problem
                     } else {
                         proposed += edits
                         null
@@ -250,7 +272,8 @@ fun FlowEditorScreen(
                 documentUri = docFolderName.orEmpty(),
                 documentName = docTitle,
                 // 使用者正在寫的文件與前幾輪對話：沒有它們，agent 只能泛泛回答。
-                documentText = agentDocExcerpt(document),
+                documentText = if (documentAttached) agentDocExcerpt(document) else "",
+                documentAttached = documentAttached,
                 history = history
             )
         ) { step ->
@@ -1225,8 +1248,8 @@ fun FlowEditorScreen(
                 projectFolderId = docFolderId,
                 projectFolderName = docFolderName,
                 readProjectBlock = { q -> buildProjectBlock(q) },
-                runProjectAgent = { instruction, config, document, history, onProgress ->
-                    runProjectAgent(instruction, config, document, history, onProgress)
+                runProjectAgent = { instruction, config, document, documentAttached, history, onProgress ->
+                    runProjectAgent(instruction, config, document, documentAttached, history, onProgress)
                 },
                 onCreateDoc = { title, markdown ->
                     // 使用者按「建立」才走到這裡；存檔結果直接回報（成功＝null）。

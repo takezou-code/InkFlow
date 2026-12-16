@@ -254,7 +254,7 @@ class ProjectSearchTool(
 
     override val description: String =
         "搜尋這個專案裡的上傳講義，回傳最相關的片段（含書名、頁碼、source id、原文）。" +
-            "一次可給 2–3 個同義說法（queries），回傳的段落已含原文，可直接引用或作答；" +
+            "一次可給 2–3 個同義說法（queries），回傳的段落已含原文，可直接引用、作答或寫進 propose_edit；" +
             "不要為了同一問題反覆換關鍵字重搜，只有完全找不到時才換更短的詞再試一次。"
 
     override val inputSchema: SchemaNode = SchemaNode.Obj(

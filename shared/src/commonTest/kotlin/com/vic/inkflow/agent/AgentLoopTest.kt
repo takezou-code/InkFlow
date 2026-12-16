@@ -676,4 +676,52 @@ class AgentLoopTest {
         assertTrue(provider.requests.first().tools.isEmpty())
         assertNotNull(provider.requests.first().responseSchema)
     }
+
+    @Test
+    fun `gather prompt explains when to edit the open document`() = runTest {
+        val provider = ScriptedProvider(
+            listOf(
+                nativeCall(
+                    "propose_edit",
+                    """{"edits":[{"search":"","replace":"# 電子學練習題"}]}"""
+                ),
+                nativeDone(),
+                citedAnswer()
+            ),
+            supportsToolCalls = true
+        )
+        val proposed = mutableListOf<ProposedEdit>()
+        val sink = EditProposalSink { edits ->
+            proposed += edits
+            null
+        }
+        val tool = ProposeEditTool(sink = sink)
+        val outcome = AgentLoop(provider, listOf(tool), answerMode = true).run(
+            AgentGoal(
+                instruction = "write md give me 題目",
+                documentName = "未命名",
+                documentAttached = true,
+                documentText = ""
+            )
+        )
+
+        val system = provider.requests.first().systemPrompt
+        assertTrue(system.contains("EDITING THE OPEN DOCUMENT"), system)
+        assertTrue(system.contains("search \"\" and replace"), system)
+        assertTrue(system.contains("do NOT call propose_edit"), "questions stay in chat: $system")
+        val gather = provider.requests.first().userPrompt
+        assertTrue(gather.contains("attached but empty"), gather)
+        assertEquals(1, proposed.size)
+        assertEquals("", proposed[0].search)
+        assertEquals("# 電子學練習題", proposed[0].replace)
+        assertNotNull(outcome.answer)
+    }
+
+    @Test
+    fun `editing rules are absent when no write tools are offered`() = runTest {
+        val provider = ScriptedProvider(listOf(stepGathered(), citedAnswer()))
+        AgentLoop(provider, emptyList(), answerMode = true).run(goal())
+        val system = provider.requests.first().systemPrompt
+        assertFalse(system.contains("EDITING THE OPEN DOCUMENT"), system)
+    }
 }

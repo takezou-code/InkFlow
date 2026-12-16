@@ -1,6 +1,9 @@
 package com.vic.inkflow.ui
 
+import com.vic.inkflow.agent.ProposedEdit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -204,5 +207,42 @@ class FlowEditBlocksTest {
             FlowEditBlocks.MatchKind.MISSING,
             FlowEditBlocks.resolveMatch(doc, "這是一段完全不存在文件裡的任意文字內容").kind
         )
+    }
+
+    // ── validateSuggestedEdits（agent 提案進卡片前的把關）────────────────────
+
+    @Test
+    fun emptyDocumentAcceptsWholeDocInsert() {
+        val edits = listOf(ProposedEdit(search = "", replace = "# 電子學練習題\n\n**1.** …"))
+        assertNull(validateSuggestedEdits("", edits))
+        assertNull(validateSuggestedEdits("  \n ", edits))
+    }
+
+    @Test
+    fun emptySearchIsRejectedWhenDocumentHasText() {
+        val edits = listOf(ProposedEdit(search = "", replace = "新內容"))
+        val problem = validateSuggestedEdits("# 既有內容", edits)
+        assertNotNull(problem)
+        assertTrue(problem!!.contains("文件不是空的"))
+    }
+
+    @Test
+    fun nonEmptyDocumentChecksSearchExactMatchAndUniqueness() {
+        val doc = "# 電容\n電壓不能突變。\n電流可以突變。"
+        assertNull(validateSuggestedEdits(doc, listOf(ProposedEdit("電壓不能突變", "電壓必須連續"))))
+        val missing = validateSuggestedEdits(doc, listOf(ProposedEdit("整段不存在", "x")))
+        assertTrue(missing!!.contains("找不到"))
+        val ambiguous = validateSuggestedEdits("甲甲", listOf(ProposedEdit("甲", "乙")))
+        assertTrue(ambiguous!!.contains("出現多次"))
+    }
+
+    @Test
+    fun duplicateOrDoubleWholeDocInsertIsRejected() {
+        val twice = listOf(ProposedEdit("", "A"), ProposedEdit("", "B"))
+        val problem = validateSuggestedEdits("", twice)
+        assertTrue(problem!!.contains("只能放一處"))
+        val dupSearch = listOf(ProposedEdit("同句", "A"), ProposedEdit("同句", "B"))
+        val dup = validateSuggestedEdits("同句", dupSearch)
+        assertTrue(dup!!.contains("兩次"))
     }
 }
