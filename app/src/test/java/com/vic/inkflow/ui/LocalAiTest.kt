@@ -226,4 +226,40 @@ class LocalAiTest {
         val raw = "答案第一行。\n\n來源：\n- 《電子學》 p.3"
         assertEquals("答案第一行。", stripSourceAppendix(raw))
     }
+
+    @Test
+    fun `最後一則助理回覆帶完整內容給 agent 追問`() {
+        // 「整理到文件中」這種追問要拿到上一則回覆的原文；舊上限 800 字會讓模型重搜。
+        val long = "題目\n".repeat(2_000)
+        val history = agentHistoryText(
+            listOf(
+                LocalChatMessage(role = "user", content = "給我題目"),
+                LocalChatMessage(role = "assistant", content = long)
+            )
+        )
+        assertTrue(history.contains("題目\n題目"))
+        assertTrue("上一則回覆不該被截成 800 字：${history.length}", history.length > 3_000)
+    }
+
+    @Test
+    fun `更早的回覆仍然只帶短摘要`() {
+        val history = agentHistoryText(
+            listOf(
+                LocalChatMessage(role = "assistant", content = "舊內容".repeat(500)),
+                LocalChatMessage(role = "user", content = "繼續"),
+                LocalChatMessage(role = "assistant", content = "最新內容")
+            )
+        )
+        assertTrue(history.contains("最新內容"))
+        assertTrue("舊回覆不該整份帶進去：${history.length}", history.length < 3_000)
+    }
+
+    @Test
+    fun `沒有真的提案時不讓模型說請確認`() {
+        val claimed = "文件目前是空的，建議寫入。請在下方確認這項修改。"
+        val fixed = flagFalseProposalClaim(claimed, hasProposal = false)
+        assertTrue(fixed.contains("沒有成功建立"))
+        val honest = flagFalseProposalClaim("這題用課本 p.3 的公式。", hasProposal = false)
+        assertEquals(honest, flagFalseProposalClaim(honest, hasProposal = false))
+    }
 }

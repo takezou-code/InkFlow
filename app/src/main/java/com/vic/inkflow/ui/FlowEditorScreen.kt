@@ -104,6 +104,18 @@ import kotlin.coroutines.resume
  * 驗證 agent 提出的 SEARCH/REPLACE：使用者看到卡片前先擋掉一定套不上去的提案。
  * 空文件允許一處 `search=""` 代表整份寫入（與 webui applyEdits 同一契約）。
  */
+/**
+ * 模型有時在 propose_edit 失敗後仍然寫「請在下方確認這項修改」——使用者按不到任何東西。
+ * 沒有真的提案時，把這句話改成如實的提醒。
+ */
+internal fun flagFalseProposalClaim(markdown: String, hasProposal: Boolean): String {
+    if (hasProposal) return markdown
+    val claims = listOf("請在下方確認", "請確認", "修改提案", "提案已建立", "已提出修改", "已提出")
+    if (!claims.any { markdown.contains(it) }) return markdown
+    return markdown.trimEnd() +
+        "\n\n（注意：這輪的修改提案沒有成功建立，請看上方步驟列的錯誤訊息，再說一次你要改什麼。）"
+}
+
 internal fun validateSuggestedEdits(document: String, edits: List<ProposedEdit>): String? {
     val docEmpty = document.isBlank()
     val problems = edits.mapIndexedNotNull { index, edit ->
@@ -263,7 +275,7 @@ fun FlowEditorScreen(
         val outcome = AgentLoop(
             provider = provider,
             tools = projectReadTools(corpus) + writeTools,
-            maxSteps = 6,
+            maxSteps = 8,
             answerMode = true
         ).run(
             AgentGoal(
@@ -323,7 +335,10 @@ fun FlowEditorScreen(
         // 不再把整輪看過的段落全部列出來。
         val actualCitations = corpus.citedSourceLines(answer.markdown, answer.citations)
         return ProjectAgentResult(
-            markdown = answer.markdown,
+            markdown = flagFalseProposalClaim(
+                answer.markdown,
+                proposed.isNotEmpty() || newDoc != null
+            ),
             citations = actualCitations,
             edits = proposed.toList(),
             newDoc = draft,

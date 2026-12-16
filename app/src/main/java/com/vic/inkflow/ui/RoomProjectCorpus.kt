@@ -227,7 +227,10 @@ internal fun agentStepLabel(step: AgentStep): String = when (step) {
             val offset = step.input.field("offset")?.asNumber?.toInt() ?: 0
             "▸ 翻閱目前文件（第 $offset 字起）"
         }
-        "propose_edit" -> "▸ 提出修改（${step.input.field("edits")?.asArray?.size ?: "?"} 處）"
+        "propose_edit" -> {
+            val count = step.input.field("edits")?.asArray?.size
+            if (count != null) "▸ 提出修改（$count 處）" else "▸ 提出修改"
+        }
         "create_flow_doc" ->
             "▸ 草擬新文件《${step.input.stringField("title")?.trim()?.take(20).orEmpty()}》"
         else -> "▸ 使用 ${step.tool}"

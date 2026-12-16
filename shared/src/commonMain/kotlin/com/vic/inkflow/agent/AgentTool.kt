@@ -24,6 +24,25 @@ interface AgentTool {
     /** The shape of the input this tool accepts. */
     val inputSchema: SchemaNode
 
+    /**
+     * Optional: a concrete call example, shown to the model when it gets the
+     * arguments wrong.
+     *
+     * "value.edits: missing required field" tells a model nothing about what
+     * to send; a one-line example does. Tools with a fiddly shape should set it.
+     */
+    val argumentHint: String? get() = null
+
+    /**
+     * Optional: repair the arguments before they are checked.
+     *
+     * Models wrap arguments in different ways ("edits" vs a bare
+     * "search"/"replace" pair vs "old"/"new"). Refusing every variant wastes a
+     * whole turn on a shape mismatch; accepting the obvious ones and telling
+     * the model the canonical shape is cheaper. The default changes nothing.
+     */
+    fun normalizeInput(input: JsonValue): JsonValue = input
+
     /** Runs the tool. Must not throw for an ordinary failure; return a failed [ToolResult]. */
     suspend fun run(input: JsonValue): ToolResult
 }

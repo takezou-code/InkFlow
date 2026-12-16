@@ -1,5 +1,6 @@
 package com.vic.inkflow.agent
 
+import com.vic.inkflow.json.Json
 import com.vic.inkflow.json.JsonValue
 import com.vic.inkflow.json.asArray
 import com.vic.inkflow.json.asObject
@@ -8,6 +9,12 @@ import com.vic.inkflow.json.field
 import com.vic.inkflow.json.stringField
 import com.vic.inkflow.schema.SchemaNode
 import com.vic.inkflow.schema.SchemaProp
+
+/** Field names models use for the text to find (the first match wins). */
+private val SEARCH_KEYS = listOf("search", "old", "old_text", "original", "find", "原文")
+
+/** Field names models use for the new text (the first match wins). */
+private val REPLACE_KEYS = listOf("replace", "new", "new_text", "content", "replacement", "新內容", "內容")
 
 /**
  * The project tools that change something: propose an edit to the open
@@ -90,6 +97,68 @@ class ProposeEditTool(
             )
         )
     )
+
+    /**
+     * The call shape, spelled out. A model that gets the wrapper wrong gets
+     * this exact line instead of "value.edits: missing required field".
+     */
+    override val argumentHint: String =
+        "呼叫格式：{\"edits\":[{\"search\":\"文件原文（逐字複製）\",\"replace\":\"新內容\"}]}；" +
+            "文件是空的時 search 用空字串 \"\"。"
+
+    /**
+     * Accepts the shapes models actually send.
+     *
+     * Observed in the wild: a bare `{"search":…,"replace":…}` (no wrapper),
+     * `{"edits":{…}}` (object instead of array), and `old`/`new` instead of
+     * `search`/`replace`. All of those are one keystroke away from the
+     * canonical shape, so they are repaired instead of rejected; a rejected
+     * call costs the model a whole turn and, with a strict schema, produced
+     * a message it could not act on.
+     */
+    override fun normalizeInput(input: JsonValue): JsonValue {
+        val obj = input.asObject ?: return input
+        val rawEdits: List<JsonValue> = when (val edits = obj["edits"]) {
+            is JsonValue.Arr -> edits.asArray.orEmpty()
+            is JsonValue.Obj -> listOf(edits)
+            is JsonValue.Str -> {
+                val parsed = runCatching { Json.parse(edits.asString.orEmpty()) }.getOrNull()
+                when (parsed) {
+                    is JsonValue.Arr -> parsed.asArray.orEmpty()
+                    is JsonValue.Obj -> listOf(parsed)
+                    else -> emptyList()
+                }
+            }
+            else -> emptyList()
+        }
+        val candidates = if (rawEdits.isEmpty()) {
+            val single = obj["edit"] ?: obj["change"]
+            when {
+                single is JsonValue.Obj -> listOf(single)
+                obj.keys.any { it in SEARCH_KEYS || it in REPLACE_KEYS } -> listOf(JsonValue.Obj(obj))
+                else -> emptyList()
+            }
+        } else {
+            rawEdits
+        }
+        val normalized = candidates.mapNotNull { item ->
+            val fields = item.asObject ?: return@mapNotNull null
+            val search = SEARCH_KEYS.firstNotNullOfOrNull { key -> fields[key]?.asString }
+            val replace = REPLACE_KEYS.firstNotNullOfOrNull { key -> fields[key]?.asString }
+            if (search == null && replace == null) {
+                null
+            } else {
+                JsonValue.Obj(
+                    mapOf(
+                        "search" to JsonValue.Str(search.orEmpty()),
+                        "replace" to JsonValue.Str(replace.orEmpty())
+                    )
+                )
+            }
+        }
+        if (normalized.isEmpty()) return input
+        return JsonValue.Obj(mapOf("edits" to JsonValue.Arr(normalized)))
+    }
 
     override suspend fun run(input: JsonValue): ToolResult {
         val raw = input.field("edits")?.asArray

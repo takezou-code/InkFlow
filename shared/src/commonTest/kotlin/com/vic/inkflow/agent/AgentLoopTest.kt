@@ -724,4 +724,67 @@ class AgentLoopTest {
         val system = provider.requests.first().systemPrompt
         assertFalse(system.contains("EDITING THE OPEN DOCUMENT"), system)
     }
+
+    @Test
+    fun `editing rules say to reuse content already in the conversation`() = runTest {
+        val provider = ScriptedProvider(listOf(stepGathered(), citedAnswer()))
+        val sink = EditProposalSink { null }
+        AgentLoop(provider, listOf(ProposeEditTool(sink = sink)), answerMode = true).run(goal())
+        val system = provider.requests.first().systemPrompt
+        assertTrue(system.contains("already in this conversation"), system)
+        assertTrue(system.contains("Do not search the project again"), system)
+    }
+
+    @Test
+    fun `propose_edit accepts a bare search replace pair`() = runTest {
+        // 實測（2026-12-16）：模型把 {"search":…,"replace":…} 直接送出、沒有 edits 包裝，
+        // 舊版被 schema 擋下後整輪失敗（使用者只看到「請在下方確認」但沒有提案）。
+        val provider = ScriptedProvider(
+            listOf(
+                nativeCall("propose_edit", """{"search":"舊段","replace":"新段"}"""),
+                nativeDone(),
+                citedAnswer()
+            ),
+            supportsToolCalls = true
+        )
+        val proposed = mutableListOf<ProposedEdit>()
+        val sink = EditProposalSink { edits ->
+            proposed += edits
+            null
+        }
+        AgentLoop(provider, listOf(ProposeEditTool(sink = sink)), answerMode = true)
+            .run(AgentGoal(instruction = "把這段改掉", documentAttached = true))
+
+        assertEquals(1, proposed.size)
+        assertEquals("舊段", proposed[0].search)
+        assertEquals("新段", proposed[0].replace)
+    }
+
+    @Test
+    fun `a rejected call can be corrected on the next turn`() = runTest {
+        // 壞掉的呼叫不算「已執行」：模型換過參數就要能真的再跑一次。
+        val provider = ScriptedProvider(
+            listOf(
+                nativeCall("propose_edit", """{"oops":true}"""),
+                nativeCall("propose_edit", """{"edits":[{"search":"a","replace":"b"}]}"""),
+                nativeDone(),
+                citedAnswer()
+            ),
+            supportsToolCalls = true
+        )
+        val proposed = mutableListOf<ProposedEdit>()
+        val sink = EditProposalSink { edits ->
+            proposed += edits
+            null
+        }
+        val outcome = AgentLoop(provider, listOf(ProposeEditTool(sink = sink)), answerMode = true)
+            .run(AgentGoal(instruction = "改一下", documentAttached = true))
+
+        assertEquals(1, proposed.size)
+        val failures = outcome.steps.filterIsInstance<AgentStep.ToolOutcome>().filter { !it.ok }
+        assertTrue(failures.isNotEmpty())
+        assertTrue(failures.first().summary.contains("argumentHint") || failures.first().summary.contains("呼叫格式"))
+        // 壞掉的呼叫不佔工具額度：只算真正執行過的那一次。
+        assertEquals(1, outcome.trace?.toolCalls)
+    }
 }

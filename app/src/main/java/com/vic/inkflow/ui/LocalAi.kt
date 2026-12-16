@@ -121,8 +121,17 @@ internal const val AGENT_DOC_HEAD = 9_000
 internal const val AGENT_DOC_TAIL = 3_000
 
 /** Agent 帶進去的對話歷史上限（字元；追問靠它，不能無限長）。 */
-internal const val AGENT_HISTORY_MAX_CHARS = 4_000
+internal const val AGENT_HISTORY_MAX_CHARS = 12_000
 internal const val AGENT_HISTORY_MSG_CAP = 800
+
+/**
+ * 上一則助理回覆的上限：比一般訊息大很多。
+ *
+ * 實測（2026-12-16）：使用者說「整理到文件中」，而上一則回覆有 15 題 Markdown。
+ * 舊上限把它截成 800 字，模型看不到完整內容，只好重新搜 5 輪講義（64k prompt tokens）
+ * 最後還沒寫成。追問要「把它寫進文件」時，內容必須是完整的。
+ */
+internal const val AGENT_HISTORY_LAST_ANSWER_CAP = 8_000
 
 /** 給 agent 的文件本體：上限內原樣，超過附前後段並標示省略。 */
 internal fun agentDocExcerpt(doc: String): String {
@@ -147,12 +156,16 @@ internal fun agentHistoryText(
         items.filter { it.error == null && it.content.isNotBlank() && (it.kind == "chat" || it.kind == "edit") }
     )
     if (usable.isEmpty()) return ""
+    // 最後一則助理回覆給大字數：使用者接著說「把它寫進文件」時，模型要拿到原文。
+    val lastAnswerIndex = usable.indexOfLast { it.role == "assistant" }
     val kept = ArrayDeque<String>()
     var used = 0
-    for (message in usable.asReversed()) {
+    for (index in usable.indices.reversed()) {
+        val message = usable[index]
         val role = if (message.role == "user") "使用者" else "助理"
+        val messageCap = if (index == lastAnswerIndex) AGENT_HISTORY_LAST_ANSWER_CAP else AGENT_HISTORY_MSG_CAP
         val body = message.content.trim().let {
-            if (it.length <= AGENT_HISTORY_MSG_CAP) it else it.take(AGENT_HISTORY_MSG_CAP) + "…"
+            if (it.length <= messageCap) it else it.take(messageCap) + "…"
         }
         val line = "$role：$body"
         if (used + line.length > cap && kept.isNotEmpty()) break

@@ -213,6 +213,8 @@ class AgentLoop(
         // （實測：同一 query 連續搜 5 次、77k tokens 全燒在重複上）——同參數再來就
         // 直接回一封「結果已在上方」的短訊，不執行、不重送全文（見 runToolStep）。
         val executedCalls = mutableSetOf<String>()
+        // 被 schema 擋下的呼叫（同一組參數）：模型再送一次時，要告訴它上次錯在哪。
+        val rejectedCalls = mutableMapOf<String, String>()
         var rawAnswer: String? = null
 
         fun emit(step: AgentStep) {
@@ -267,7 +269,7 @@ class AgentLoop(
                 }
                 for (call in response.toolCalls.take(MAX_TOOL_CALLS_PER_TURN)) {
                     val input = Json.parse(call.argumentsJson) ?: JsonValue.Null
-                    runToolStep(call.name, input, call.argumentsJson, observations, images, executedCalls) { emit(it) }
+                    runToolStep(call.name, input, call.argumentsJson, observations, images, executedCalls, rejectedCalls) { emit(it) }
                     if (traceToolCalls >= maxToolCalls) {
                         emit(AgentStep.Warning("已達工具額度（$maxToolCalls 次），改以目前資料整理回答"))
                         gathered = true
@@ -305,7 +307,7 @@ class AgentLoop(
 
             val toolName = json.asObject?.get("tool")?.asString.orEmpty()
             val input = json.asObject?.get("input") ?: JsonValue.Obj(emptyMap())
-            runToolStep(toolName, input, null, observations, images, executedCalls) { emit(it) }
+            runToolStep(toolName, input, null, observations, images, executedCalls, rejectedCalls) { emit(it) }
             if (traceToolCalls >= maxToolCalls) {
                 emit(AgentStep.Warning("已達工具額度（$maxToolCalls 次），改以目前資料整理回答"))
                 gathered = true
@@ -539,6 +541,7 @@ class AgentLoop(
         observations: MutableList<String>,
         images: MutableList<LlmImage>,
         executedCalls: MutableSet<String>,
+        rejectedCalls: MutableMap<String, String>,
         emit: (AgentStep) -> Unit
     ) {
         val tool = tools.firstOrNull { it.name == toolName }
@@ -549,10 +552,44 @@ class AgentLoop(
             return
         }
 
+        // 工具自己先修一次參數（模型常把 edits 包成別的形狀）；再檢查 schema。
+        val normalized = tool.normalizeInput(input)
+        if (input is JsonValue.Null && rawArguments != null) {
+            val message =
+                "invalid input for $toolName: arguments were not JSON (${rawArguments.take(120)})"
+            emit(AgentStep.ToolOutcome(toolName, ok = false, summary = message))
+            observations += message
+            return
+        }
+
+        val problems = tool.inputSchema.validate(normalized)
+        if (problems.isNotEmpty()) {
+            // 壞掉的呼叫不算「已執行」：模型換個形狀重試要能真的再跑一次。
+            // 但同一組壞參數重複送，要明確告訴它上次錯在哪、該怎麼改。
+            val signature = "$toolName|${Json.write(normalized)}"
+            val previous = rejectedCalls[signature]
+            val received = normalized.asObject?.keys?.sorted()?.joinToString(", ")
+                ?.takeIf { it.isNotBlank() }
+            val message = buildString {
+                append("invalid input for $toolName: ")
+                append(problems.joinToString("; "))
+                if (received != null) append("（收到的欄位：$received）")
+                tool.argumentHint?.let { append("\n").append(it) }
+                if (previous != null) {
+                    append("\n（這組參數剛才被拒絕過：").append(previous)
+                    append("。請照上面的格式改，或停止這個動作。）")
+                }
+            }
+            rejectedCalls[signature] = problems.joinToString("; ")
+            emit(AgentStep.ToolOutcome(toolName, ok = false, summary = message))
+            observations += message
+            return
+        }
+
         // 同參數重複呼叫：不執行、不重送全文，只回一封短訊。模型每輪重搜同一組
         // query 是實測過的燒 token 模式（結果還在 observations 裡，舊的被擠掉前
         // 先讓模型自己換法或停）；真的需要新範圍就換參數，自然會執行。
-        val signature = "$toolName|${Json.write(input)}"
+        val signature = "$toolName|${Json.write(normalized)}"
         if (!executedCalls.add(signature)) {
             val message =
                 "（$toolName 這個呼叫本輪已執行過、結果相同，見上方輸出；" +
@@ -562,26 +599,10 @@ class AgentLoop(
             return
         }
 
-        emit(AgentStep.ToolCall(toolName, input))
+        emit(AgentStep.ToolCall(toolName, normalized))
         traceToolCalls++
 
-        if (input is JsonValue.Null && rawArguments != null) {
-            val message =
-                "invalid input for $toolName: arguments were not JSON (${rawArguments.take(120)})"
-            emit(AgentStep.ToolOutcome(toolName, ok = false, summary = message))
-            observations += message
-            return
-        }
-
-        val problems = tool.inputSchema.validate(input)
-        if (problems.isNotEmpty()) {
-            val message = "invalid input for $toolName: ${problems.joinToString("; ")}"
-            emit(AgentStep.ToolOutcome(toolName, ok = false, summary = message))
-            observations += message
-            return
-        }
-
-        val result = tool.run(input)
+        val result = tool.run(normalized)
         emit(AgentStep.ToolOutcome(toolName, result.ok, result.summary))
         // 只送一份內容給模型：工具可以給 compact observation（整段、不會被切成半個 JSON），
         // 其次才是 data；summary 只給人看，不在成功且有資料時重送。
@@ -614,6 +635,7 @@ class AgentLoop(
         appendLine()
         appendLine("HOW TO WORK")
         appendLine("- Decide what evidence the task needs, then call the tool that fetches it.")
+        appendLine("- If the user asks you to write content that is already in this conversation, do not search: call propose_edit with that content.")
         appendLine("- Independent calls may share one turn (up to 3): read two sources, or search two phrasings.")
         appendLine("- Search with the wording the lecture would use, not the user's paraphrase. If a search is empty, retry once with a shorter term or a synonym.")
         appendLine("- Search results already include the passage text. Only call project_read when a result was visibly cut off or you need the surrounding lines (targeted ranges only, count ≤ 6). Never walk through a whole source chunk by chunk.")
@@ -651,14 +673,15 @@ class AgentLoop(
         appendLine("EDITING THE OPEN DOCUMENT")
         if (canEdit) {
             appendLine("- When the user asks to change, add, rewrite, delete or write into the open document (e.g. 「寫入文件」「加進 md」「把這段改短」「補上…」), call propose_edit. Each edit needs SEARCH copied verbatim from the current document text and REPLACE with the new content.")
-            appendLine("- If the open document is empty and the user wants content written into it, call propose_edit with one edit: search \"\" and replace the full Markdown to add.")
+            appendLine("- If the open document is empty and the user wants content written into it, call propose_edit with one edit: search \"\" and replace the full Markdown to add. That still means THIS document, not a new file.")
+            appendLine("- If the content the user wants written is already in this conversation (they say 「整理到文件」 right after you produced it), call propose_edit FIRST, before any search: copy that content into REPLACE. Do not search the project again for it.")
             appendLine("- When the user only asks a question or asks you to show/give/list content (e.g. 「給我題目」「解釋這個」) without asking to change the document, do NOT call propose_edit; answer in chat.")
             appendLine("- When editing facts into the document, gather evidence from the project first, then call propose_edit. Keep one tool-call budget slot for it.")
             appendLine("- If the current document text was cut off and your SEARCH is in the omitted middle, call read_current_document first.")
             appendLine("- propose_edit only proposes; the user confirms below. Never say the document is already changed.")
         }
         if (canCreate) {
-            appendLine("- When the user asks for a separate new document (「整理成一份新文件」), call create_flow_doc instead of propose_edit.")
+            appendLine("- When the user asks for a separate new document (「另存成新文件」「新建一份」), call create_flow_doc instead of propose_edit.")
         }
     }
 
@@ -812,6 +835,7 @@ class AgentLoop(
         appendLine("- Never cite a source or page that is not in the gathered material.")
         appendLine("- If the material does not contain the answer, say that in the first line, name what is missing, and suggest what to search for. Do not fill the gap with general knowledge unless you label it as background.")
         appendLine("- If an edit proposal or new-document draft was already made in this run (see the tool results), write only a one or two sentence summary of what you proposed and tell the user to confirm it below. Do not repeat the proposed content in answer_md.")
+        appendLine("- Only say that a change was proposed when the propose_edit / create_flow_doc tool call actually succeeded. If it failed, say the change was NOT proposed and name the reason briefly (the error is above); never ask the user to confirm something that does not exist.")
         appendLine("- If the user asked to change their document and no proposal was made, say in one sentence what should change; do not paste the edited markdown into the answer.")
         appendLine("- Do not end with offers or follow-up questions (like 「要我…嗎？」) unless the user asked you to propose next steps.")
         appendLine()
