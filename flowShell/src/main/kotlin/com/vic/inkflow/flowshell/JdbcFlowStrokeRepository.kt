@@ -73,13 +73,7 @@ class JdbcFlowStrokeRepository(private val connection: Connection) {
 
     /** 整份文件一次覆寫（低頻整體式，D8）。壞筆略過，不讓整包失敗。 */
     fun replaceFromJson(docId: String, strokes: JsonArray) {
-        val parsed = ArrayList<FlowStrokeDto>()
-        for (el in strokes) {
-            runCatching { gson.fromJson(el, FlowStrokeDto::class.java) }
-                .getOrNull()
-                ?.takeIf { it.id?.isNotBlank() == true }
-                ?.let { parsed += it }
-        }
+        val parsed = parseStrokes(strokes)
         val previousAutoCommit = connection.autoCommit
         connection.autoCommit = false
         try {
@@ -116,6 +110,116 @@ class JdbcFlowStrokeRepository(private val connection: Connection) {
         } finally {
             connection.autoCommit = previousAutoCommit
         }
+    }
+
+    /**
+     * 增量寫入：既有列 UPDATE（保留 created_at 與 rowid＝z 序），新筆才 INSERT。
+     *
+     * 為什麼不整列 REPLACE：REPLACE 是刪除＋插入，rowid 會換，疊在一起時的上下層級
+     * 與 created_at 都會被重排。
+     */
+    fun upsertFromJson(docId: String, strokes: JsonArray) {
+        val parsed = parseStrokes(strokes)
+        if (parsed.isEmpty()) return
+        val previousAutoCommit = connection.autoCommit
+        connection.autoCommit = false
+        try {
+            val existing = HashSet<String>()
+            connection.prepareStatement("SELECT id FROM flow_strokes WHERE doc_id = ?").use { ps ->
+                ps.setString(1, docId)
+                ps.executeQuery().use { rs ->
+                    while (rs.next()) existing += rs.getString(1)
+                }
+            }
+            val updates = ArrayList<FlowStrokeDto>()
+            val inserts = ArrayList<FlowStrokeDto>()
+            for (s in parsed) {
+                val id = s.id ?: continue
+                if (id in existing) updates += s else inserts += s
+            }
+            applyUpdates(docId, updates)
+            applyInserts(docId, inserts)
+            connection.commit()
+        } catch (e: Exception) {
+            runCatching { connection.rollback() }
+            throw e
+        } finally {
+            connection.autoCommit = previousAutoCommit
+        }
+    }
+
+    private fun applyUpdates(docId: String, updates: List<FlowStrokeDto>) {
+        if (updates.isEmpty()) return
+        connection.prepareStatement(
+            "UPDATE flow_strokes SET anchor_key=?, anchor_hint=?, anchor_left=?, anchor_top=?, " +
+                "color=?, stroke_width=?, count=?, data=? WHERE id=? AND doc_id=?"
+        ).use { ps ->
+            for (s in updates) {
+                val points = s.points ?: emptyList()
+                ps.setString(1, s.anchor?.key ?: "")
+                ps.setString(2, s.anchor?.hint ?: "")
+                ps.setDouble(3, s.anchor?.left ?: 0.0)
+                ps.setDouble(4, s.anchor?.top ?: 0.0)
+                ps.setString(5, s.color?.takeIf { it.isNotBlank() } ?: "#1f2328")
+                ps.setDouble(6, s.width ?: 2.5)
+                ps.setInt(7, points.size)
+                ps.setBytes(8, pack(points))
+                ps.setString(9, s.id)
+                ps.setString(10, docId)
+                ps.addBatch()
+            }
+            ps.executeBatch()
+        }
+    }
+
+    private fun applyInserts(docId: String, inserts: List<FlowStrokeDto>) {
+        if (inserts.isEmpty()) return
+        connection.prepareStatement(
+            "INSERT INTO flow_strokes " +
+                "(id, doc_id, anchor_key, anchor_hint, anchor_left, anchor_top, color, stroke_width, count, data, created_at) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        ).use { ps ->
+            for (s in inserts) {
+                val points = s.points ?: emptyList()
+                ps.setString(1, s.id)
+                ps.setString(2, docId)
+                ps.setString(3, s.anchor?.key ?: "")
+                ps.setString(4, s.anchor?.hint ?: "")
+                ps.setDouble(5, s.anchor?.left ?: 0.0)
+                ps.setDouble(6, s.anchor?.top ?: 0.0)
+                ps.setString(7, s.color?.takeIf { it.isNotBlank() } ?: "#1f2328")
+                ps.setDouble(8, s.width ?: 2.5)
+                ps.setInt(9, points.size)
+                ps.setBytes(10, pack(points))
+                ps.setLong(11, System.currentTimeMillis())
+                ps.addBatch()
+            }
+            ps.executeBatch()
+        }
+    }
+
+    /** 增量刪除：只刪指定 id。 */
+    fun deleteIds(docId: String, ids: List<String>) {
+        if (ids.isEmpty()) return
+        connection.prepareStatement("DELETE FROM flow_strokes WHERE doc_id = ? AND id = ?").use { ps ->
+            for (id in ids) {
+                ps.setString(1, docId)
+                ps.setString(2, id)
+                ps.addBatch()
+            }
+            ps.executeBatch()
+        }
+    }
+
+    private fun parseStrokes(strokes: JsonArray): List<FlowStrokeDto> {
+        val parsed = ArrayList<FlowStrokeDto>()
+        for (el in strokes) {
+            runCatching { gson.fromJson(el, FlowStrokeDto::class.java) }
+                .getOrNull()
+                ?.takeIf { it.id?.isNotBlank() == true }
+                ?.let { parsed += it }
+        }
+        return parsed
     }
 
     /** Flow 文件被墓碑化時一併清筆跡。 */

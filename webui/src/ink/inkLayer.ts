@@ -9,6 +9,8 @@ import {
   type InkStroke,
 } from './inkMath';
 import type { StrokeStore } from './strokeStore';
+import { createSaveQueue } from './saveQueue';
+import { applyDeltaToBaseline, diffStrokes, snapshotStrokes } from './strokeDelta';
 import { capFrameDelta, isForeignPointerMove, PointerArbiter } from '../touch/touchContract';
 import { TwoFingerPan } from '../touch/twoFingerPan';
 import { forcedTheme } from '../ui/themeOverride';
@@ -114,8 +116,12 @@ export function createInkLayer(
   let currentDocId = docId;
   // 原生橋（cefQuery）是非同步；先空陣列，ready 完成後再 relayout 把筆畫上來。
   let strokes: InkStroke[] = [];
+  // 每份文件一份「已落庫」基準（id → JSON 快照）：增量落庫在 save 執行時才 diff。
+  // 分文件保存：切換文件後，舊文件還飛行中的快照仍要對舊基準 diff。
+  const baselineByDoc = new Map<string, Map<string, string>>();
   const ready = store.load(currentDocId).then((loaded) => {
     strokes = loaded;
+    baselineByDoc.set(currentDocId, snapshotStrokes(loaded));
     relayout();
   });
   let undoStack: InkOp[] = [];
@@ -224,11 +230,32 @@ export function createInkLayer(
     });
   }
 
+  // 落庫序列化：一次只寫一筆，同一份文件飛行中的舊快照被新快照取代（見 saveQueue.ts）。
+  // 增量在 save 真正執行時才算：排隊合併後永遠拿最新快照 diff，不會漏掉中間的筆。
+  const saveQueue = createSaveQueue(
+    {
+      save: async (docId, snapshot) => {
+        if (!store.applyDelta) {
+          await store.save(docId, snapshot);
+          return;
+        }
+        let baseline = baselineByDoc.get(docId);
+        if (!baseline) {
+          baseline = new Map<string, string>();
+          baselineByDoc.set(docId, baseline);
+        }
+        const delta = diffStrokes(baseline, snapshot);
+        if (delta.upserts.length === 0 && delta.deletes.length === 0) return;
+        await store.applyDelta(docId, delta.upserts, delta.deletes);
+        applyDeltaToBaseline(baseline, delta);
+      },
+    },
+    (err) => console.error('[ink] save failed', err)
+  );
+
   function persist(): void {
     onDirty();
-    void store.save(currentDocId, strokes).catch((err: unknown) => {
-      console.error('[ink] save failed', err);
-    });
+    saveQueue.schedule(currentDocId, strokes.slice());
   }
 
   function drawStroke(s: InkStroke, box: BlockBox | null): void {
@@ -285,9 +312,21 @@ export function createInkLayer(
       if (!match) return s; // 所屬 block 被刪：保留最後位置，不消掉使用者的筆
       // 只有 exact/hint 才算「找到同一個內容」，nearest 只是暫時借位置，不改 key。
       if (match.tier === 'nearest') return s;
-      if (match.box.key === s.anchor.key && match.box.hint === s.anchor.hint) return s;
-      changed = true;
-      return { ...s, anchor: { ...s.anchor, key: match.box.key, hint: match.box.hint } };
+      const rekeyed = match.box.key !== s.anchor.key || match.box.hint !== s.anchor.hint;
+      if (rekeyed) changed = true;
+      // 位置快照跟著 block 走：重複 block 的 tiebreak、block 被刪時的後備位置都靠它。
+      // 只更新記憶體、不因此落庫；落庫仍只在 key/hint 真的變了時發生。
+      if (!rekeyed && match.box.left === s.anchor.left && match.box.top === s.anchor.top) return s;
+      return {
+        ...s,
+        anchor: {
+          ...s.anchor,
+          key: match.box.key,
+          hint: match.box.hint,
+          left: match.box.left,
+          top: match.box.top,
+        },
+      };
     });
     if (changed) persist();
     resize();
@@ -592,6 +631,7 @@ export function createInkLayer(
     pan.clear();
     void store.load(next).then((loaded) => {
       strokes = loaded;
+      baselineByDoc.set(next, snapshotStrokes(loaded));
       relayout();
     });
   }
@@ -616,6 +656,7 @@ export function createInkLayer(
     setWidth,
     getWidth: () => penWidth,
     destroy() {
+      void saveQueue.dispose();
       canvas.remove();
       toolbar.remove();
     },

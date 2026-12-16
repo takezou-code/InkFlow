@@ -108,20 +108,36 @@ export interface AnchorMatch {
  */
 export function resolveMatch(stroke: InkStroke, blocks: BlockBox[]): AnchorMatch | null {
   if (stroke.anchor.key) {
-    const exact = blocks.find((b) => b.key === stroke.anchor.key);
+    // 同一個 key 可能對應多個內容完全相同的 block（重複段落、重複公式、沒 id 的重複留白）。
+    // 指紋分不出它們，用落筆時的 top 挑最近的一個：上方插入內容時候選同步位移，
+    // 相對距離不變，仍會挑到同一個。若在兩個重複 block 之間插入內容則可能挑錯（已知限制）。
+    let exact: BlockBox | null = null;
+    let exactDiff = Number.POSITIVE_INFINITY;
+    for (const b of blocks) {
+      if (b.key !== stroke.anchor.key) continue;
+      const diff = Math.abs(b.top - stroke.anchor.top);
+      if (diff < exactDiff) {
+        exactDiff = diff;
+        exact = b;
+      }
+    }
     if (exact) return { box: exact, tier: 'exact' };
   }
   const hint = stroke.anchor.hint.trim();
   if (hint) {
     let best: BlockBox | null = null;
     let bestScore = 0;
+    let bestDiff = Number.POSITIVE_INFINITY;
     for (const b of blocks) {
       const h = b.hint.trim();
       if (!h) continue;
       const score =
         h.startsWith(hint) || hint.startsWith(h) ? 1 : textSimilarity(hint, h);
-      if (score > bestScore) {
+      const diff = Math.abs(b.top - stroke.anchor.top);
+      // 同分時取 top 最近者：重複內容的 hint 也完全相同，否則永遠選第一個。
+      if (score > bestScore || (score === bestScore && score > 0 && diff < bestDiff)) {
         bestScore = score;
+        bestDiff = diff;
         best = b;
       }
     }

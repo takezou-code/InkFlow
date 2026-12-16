@@ -100,6 +100,16 @@ class FlowBridge(
                     }
                     ok()
                 }
+                // D11 增量落庫：只動送來的筆；既有列保留 rowid（z 序）與 created_at。
+                "applyStrokesDelta" -> {
+                    runBlocking(Dispatchers.IO) {
+                        val docId = args.optString(0)
+                        strokes.upsertFromJson(docId, args.optJSONArray(1) ?: JSONArray())
+                        val deleted = args.optJSONArray(2) ?: JSONArray()
+                        strokes.deleteIds(docId, List(deleted.length()) { deleted.optString(it) })
+                    }
+                    ok()
+                }
                 // Android 專用：JS 的 debugLog → logcat。
                 "log" -> {
                     Log.i(TAG_JS, args.optString(0))

@@ -88,6 +88,20 @@ class FlowRpc(
                     )
                     JsonObject().apply { addProperty("ok", true) }.toString()
                 }
+                // D11 增量落庫：只動送來的筆；既有列保留 rowid（z 序）與 created_at。
+                "applyStrokesDelta" -> {
+                    val docId = args.str(0) ?: ""
+                    strokes.upsertFromJson(
+                        docId,
+                        args.get(1)?.takeIf { it.isJsonArray }?.asJsonArray ?: JsonArray()
+                    )
+                    strokes.deleteIds(
+                        docId,
+                        args.get(2)?.takeIf { it.isJsonArray }?.asJsonArray
+                            ?.map { it.asString } ?: emptyList()
+                    )
+                    JsonObject().apply { addProperty("ok", true) }.toString()
+                }
                 // M4a：PDF 清單与位元組（base64；JCEF 是字串訊息制，D8 低頻整體式）。
                 "listPdfs" -> gson.toJson(pdfs.list().map { it.toJson() })
                 "loadPdf" -> {

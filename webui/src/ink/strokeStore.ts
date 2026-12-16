@@ -7,6 +7,8 @@ import type { InkStroke } from './inkMath';
 export interface StrokeStore {
   load(docId: string): Promise<InkStroke[]>;
   save(docId: string, strokes: InkStroke[]): Promise<void>;
+  /** 增量落庫（可選）：不支援的實作（localStorage 原型）退回 save 全量。 */
+  applyDelta?(docId: string, upserts: InkStroke[], deletes: string[]): Promise<void>;
 }
 
 /** 驗證原生橋回傳的資料，壞一筆不讓整份文件死掉。 */

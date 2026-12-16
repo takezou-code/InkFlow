@@ -145,4 +145,9 @@ export class NativeBridge implements Bridge {
   async saveStrokes(docId: string, strokes: InkStroke[]): Promise<void> {
     await rpc('saveStrokes', [docId, strokes]);
   }
+
+  // D11 增量落庫：只送變更／刪除的筆；殼端保留既有列的 rowid 與 created_at。
+  async applyStrokesDelta(docId: string, upserts: InkStroke[], deletes: string[]): Promise<void> {
+    await rpc('applyStrokesDelta', [docId, upserts, deletes]);
+  }
 }

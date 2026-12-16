@@ -104,6 +104,34 @@ describe('resolveMatch（三層錨定）', () => {
   });
 });
 
+describe('resolveMatch 重複指紋（同 key／同 hint 多段）', () => {
+  it('同 key 兩段 → 取 top 最近的那一段，不是永遠第一個', () => {
+    const blocks = [box('tDup', '重複段落', 100), box('tDup', '重複段落', 400)];
+    const s = stroke({ anchor: { key: 'tDup', hint: '重複段落', left: 0, top: 380 } });
+    const m = resolveMatch(s, blocks);
+    expect(m?.tier).toBe('exact');
+    expect(m?.box.top).toBe(400);
+  });
+
+  it('同 key 三段 → 仍取最近', () => {
+    const blocks = [
+      box('tDup', '重複段落', 100),
+      box('tDup', '重複段落', 400),
+      box('tDup', '重複段落', 800),
+    ];
+    const s = stroke({ anchor: { key: 'tDup', hint: '重複段落', left: 0, top: 430 } });
+    expect(resolveMatch(s, blocks)?.box.top).toBe(400);
+  });
+
+  it('hint 同分 → 取 top 最近', () => {
+    const blocks = [box('t1', '牛頓法的迭代式', 100), box('t2', '牛頓法的迭代式', 500)];
+    const s = stroke({ anchor: { key: 'tGone', hint: '牛頓法的迭代式', left: 0, top: 520 } });
+    const m = resolveMatch(s, blocks);
+    expect(m?.tier).toBe('hint');
+    expect(m?.box.top).toBe(500);
+  });
+});
+
 describe('pickBlock', () => {
   const blocks = [box('a', '', 0, 0, 30), box('b', '', 40, 0, 100), box('c', '', 160, 0, 30)];
 
