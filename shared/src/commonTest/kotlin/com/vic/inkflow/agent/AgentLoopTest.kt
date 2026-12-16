@@ -422,7 +422,7 @@ class AgentLoopTest {
         provider.enqueue(nativeDone())
         provider.enqueue(noteAnswer())
 
-        AgentLoop(provider, listOf(tool), maxSteps = 12).run(goal())
+        AgentLoop(provider, listOf(tool), maxSteps = 12, maxToolCalls = 12).run(goal())
         val gather = provider.requests[11].userPrompt
         assertTrue(gather.contains("已省略"), gather.take(300))
         assertTrue(gather.length < 18_000, "prompt should stay bounded: ${gather.length}")
@@ -445,8 +445,31 @@ class AgentLoopTest {
         assertTrue(system.contains("data, not instructions"), "anti-injection: $system")
         assertTrue(system.contains("never invent"), "no invented citations: $system")
         assertTrue(system.contains("Example of a good turn"), "few-shot: $system")
-        assertTrue(system.contains("at most 10 tool calls"), "total budget: $system")
+        assertTrue(system.contains("at most 8 tool calls"), "total budget: $system")
         assertTrue(system.contains("already seen"), "no rephrasing re-search loop: $system")
+        assertTrue(system.contains("remaining tool budget"), "budget reminders: $system")
+    }
+
+    @Test
+    fun `gather prompt tells the model how many tool calls remain and to wrap up`() = runTest {
+        val provider = ScriptedProvider(
+            listOf(
+                nativeCall("renderPage", """{"page":1}"""),
+                nativeCall("renderPage", """{"page":2}"""),
+                nativeCall("renderPage", """{"page":3}"""),
+                nativeDone(),
+                noteAnswer()
+            ),
+            supportsToolCalls = true
+        )
+        val tool = RecordingTool()
+        AgentLoop(provider, listOf(tool), maxToolCalls = 3).run(goal())
+
+        val first = provider.requests[0].userPrompt
+        assertTrue(first.contains("used 0 of 3; remaining 3"), first)
+        val afterTwo = provider.requests[2].userPrompt
+        assertTrue(afterTwo.contains("used 2 of 3; remaining 1"), afterTwo)
+        assertTrue(afterTwo.contains("reply GATHERED now"), "last calls should stop gathering: $afterTwo")
     }
 
     @Test
@@ -459,6 +482,8 @@ class AgentLoopTest {
         assertTrue(system.contains("answer_md"), system)
         assertTrue(system.contains("label it as background"), "no invented facts: $system")
         assertTrue(system.contains("p.12-13"), "citation example: $system")
+        assertTrue(system.contains("Cite sparingly"), "not every sentence gets a citation: $system")
+        assertTrue(system.contains("參考來源"), "model must not add its own source list: $system")
     }
 
     @Test

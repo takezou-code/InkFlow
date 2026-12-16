@@ -241,7 +241,7 @@ fun FlowEditorScreen(
         val outcome = AgentLoop(
             provider = provider,
             tools = projectReadTools(corpus) + writeTools,
-            maxSteps = 8,
+            maxSteps = 6,
             answerMode = true
         ).run(
             AgentGoal(
@@ -296,10 +296,12 @@ fun FlowEditorScreen(
                 traceJson = traceJson
             )
         }
-        val actualCitations = corpus.seenCitations()
+        // 來源頁尾只保留回答實際引用的來源（依書名合併頁碼、最多 5 條），
+        // 不再把整輪看過的段落全部列出來。
+        val actualCitations = corpus.citedSourceLines(answer.markdown, answer.citations)
         return ProjectAgentResult(
             markdown = answer.markdown,
-            citations = if (actualCitations.isNotEmpty()) actualCitations else answer.citations,
+            citations = actualCitations,
             edits = proposed.toList(),
             newDoc = draft,
             traceJson = traceJson

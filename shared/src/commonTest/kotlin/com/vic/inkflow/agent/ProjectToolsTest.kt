@@ -99,7 +99,7 @@ class ProjectToolsTest {
     }
 
     @Test
-    fun `search limit 被夾在 1 到 12`() = runTest {
+    fun `search limit 被夾在 1 到 8`() = runTest {
         val corpus = FakeCorpus(hits = listOf(capacitance))
         val tool = ProjectSearchTool(corpus)
 
@@ -107,7 +107,7 @@ class ProjectToolsTest {
         tool.run(input("""{"query":"a","limit":0}"""))
         tool.run(input("""{"query":"a","limit":-3}"""))
 
-        assertEquals(listOf("a" to 12, "a" to 1, "a" to 1), corpus.searchCalls)
+        assertEquals(listOf("a" to 8, "a" to 1, "a" to 1), corpus.searchCalls)
     }
 
     @Test
@@ -292,5 +292,50 @@ class ProjectToolsTest {
     fun `projectReadTools 提供三個工具`() {
         val names = projectReadTools(FakeCorpus()).map { it.name }
         assertEquals(listOf("project_list", "project_search", "project_read"), names)
+    }
+
+    @Test
+    fun `cleanProjectTitle 去掉檔名尾巴的 hash 與 unlocked`() {
+        assertEquals("115_3.1", cleanProjectTitle("115_3.1_b49a4aea0f3d9ebe09e5db5001670adb"))
+        assertEquals(
+            "chapter_1_2019",
+            cleanProjectTitle("chapter_1_2019_773ab94fe76737d450a2b000c37f851a_unlocked")
+        )
+        assertEquals("1.7 intrinsic semiconductor", cleanProjectTitle("1.7 intrinsic semiconductor"))
+        assertEquals(
+            "《115_3.1》 p.4",
+            capacitance.copy(title = "115_3.1_b49a4aea0f3d9ebe09e5db5001670adb", pageStart = 4, pageEnd = 4)
+                .citation()
+        )
+    }
+
+    @Test
+    fun `compactCitedSourceLines 只列回答實際引用並合併頁碼`() {
+        val seen = listOf(
+            capacitance.copy(title = "115_3.1_abcdef0123456789abcdef01234567", pageStart = 4, pageEnd = 4),
+            capacitance.copy(title = "115_3.1_abcdef0123456789abcdef01234567", pageStart = 6, pageEnd = 7),
+            capacitance.copy(title = "115_5.1_MOSFET", pageStart = 10, pageEnd = 10)
+        )
+        val answer = "電流可以突變。（《115_3.1》 p.4）\n\n細節見《115_3.1》 p.6-7。"
+        val lines = compactCitedSourceLines(answer, seen)
+        assertEquals(listOf("《115_3.1》 p.4、p.6-7"), lines)
+    }
+
+    @Test
+    fun `compactCitedSourceLines 不接受模型自己編的來源`() {
+        val seen = listOf(capacitance.copy(pageStart = 12, pageEnd = 13))
+        val answer = "電壓不能突變。（《不存在的書》 p.99）"
+        val lines = compactCitedSourceLines(answer, seen, modelCitations = listOf("《電子學》 p.12-13"))
+        assertEquals(listOf("《電子學》 p.12-13"), lines)
+    }
+
+    @Test
+    fun `compactCitedSourceLines 沒有內文引用時退回看過的段落且限量`() {
+        val seen = (0..8).map {
+            capacitance.copy(title = "講義$it", pageStart = it + 1, pageEnd = it + 1)
+        }
+        val lines = compactCitedSourceLines("直接回答，沒有標出處。", seen)
+        assertEquals(5, lines.size)
+        assertEquals("《講義0》 p.1", lines.first())
     }
 }

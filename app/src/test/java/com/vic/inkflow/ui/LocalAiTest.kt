@@ -201,4 +201,29 @@ class LocalAiTest {
         assertTrue(long.endsWith("…"))
         assertTrue(long.length <= 241)
     }
+
+    @Test
+    fun `模型自己附的參考來源清單會被剪掉`() {
+        val raw = "電壓不能突變，電流可以。\n\n---\n## 參考來源\n- 《115_3.1》 p.4\n- 《115_5.1》 p.10"
+        assertEquals("電壓不能突變，電流可以。", stripSourceAppendix(raw))
+    }
+
+    @Test
+    fun `內文順口提到的來源不會被誤切`() {
+        val raw = "根據來源：一般電子學課本，電壓是連續的。\n\n**來源：** 課堂講義 p.12\n下一步是推導。"
+        assertEquals(raw, stripSourceAppendix(raw).trimEnd())
+    }
+
+    @Test
+    fun `沒有來源清單時原樣保留`() {
+        val raw = "電容電壓不能突變。"
+        assertEquals(raw, stripSourceAppendix(raw))
+        assertEquals("", stripSourceAppendix("   "))
+    }
+
+    @Test
+    fun `來源清單前面沒有分隔線也能剪掉`() {
+        val raw = "答案第一行。\n\n來源：\n- 《電子學》 p.3"
+        assertEquals("答案第一行。", stripSourceAppendix(raw))
+    }
 }

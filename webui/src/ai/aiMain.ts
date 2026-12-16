@@ -41,7 +41,8 @@ if (!transcript) throw new Error('ai.html 缺少 #transcript');
 
 const store = new Map<string, AiMessage>();
 
-// 訊息 ⋯ 的小浮層選單（貼著按鈕，不跳全螢幕對話框）；同一時間只開一個。
+// 訊息 ⋯ 的小浮層選單（貼著按鈕／長按位置，不跳全螢幕對話框）；同一時間只開一個。
+// 用 position: fixed 掛在 body，靠 viewport 邊界夾住，靠右的使用者訊息也不會跑出螢幕。
 let openPopMenu: HTMLElement | null = null;
 function closePopMenu(): void {
   openPopMenu?.remove();
@@ -57,11 +58,101 @@ document.addEventListener(
   },
   true
 );
+document.addEventListener('scroll', () => closePopMenu(), true);
+
+function showToast(text: string): void {
+  const old = document.querySelector('.ai-toast');
+  old?.remove();
+  const toast = document.createElement('div');
+  toast.className = 'ai-toast';
+  toast.textContent = text;
+  document.body.appendChild(toast);
+  window.setTimeout(() => {
+    toast.classList.add('out');
+    window.setTimeout(() => toast.remove(), 180);
+  }, 1300);
+}
+
+function buildPopMenu(m: AiMessage): HTMLElement {
+  const menu = document.createElement('div');
+  menu.className = 'ai-popmenu';
+  menu.dataset.forId = m.id;
+  const items: Array<{ label: string; danger?: boolean; run: () => void }> = [];
+  const bridge = (fn: () => void) => () => {
+    try {
+      fn();
+    } catch {
+      // 原生橋不存在時不做事（dev 瀏覽器）。
+    }
+  };
+  if (m.content && m.kind !== 'summary') {
+    items.push({
+      label: '複製',
+      run: bridge(() => {
+        window.aiChatBridge?.copy(m.content);
+        showToast('已複製');
+      }),
+    });
+  }
+  if (m.role === 'assistant' && m.kind !== 'edit' && m.content) {
+    items.push({ label: '重新生成', run: bridge(() => window.aiChatBridge?.action(m.id, 'regen')) });
+    items.push({ label: '寫入 Flow', run: bridge(() => window.aiChatBridge?.action(m.id, 'append')) });
+  }
+  items.push({
+    label: '刪除這則訊息',
+    danger: true,
+    run: bridge(() => window.aiChatBridge?.action(m.id, 'delete')),
+  });
+  for (const item of items) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'ai-popitem' + (item.danger ? ' danger' : '');
+    b.textContent = item.label;
+    b.addEventListener('click', () => {
+      closePopMenu();
+      item.run();
+    });
+    menu.appendChild(b);
+  }
+  return menu;
+}
+
+/** 打開錨定在按鈕（anchor）或長按點（point）旁邊的小浮層。 */
+function openPopMenuFor(
+  m: AiMessage,
+  anchor?: { rect: DOMRect },
+  point?: { x: number; y: number }
+): void {
+  closePopMenu();
+  document.querySelectorAll('.ai-more.open').forEach((b) => b.classList.remove('open'));
+  const menu = buildPopMenu(m);
+  document.body.appendChild(menu);
+  const mw = menu.offsetWidth;
+  const mh = menu.offsetHeight;
+  let left: number;
+  let top: number;
+  if (anchor) {
+    left = anchor.rect.right - mw;
+    top = anchor.rect.bottom + 6;
+  } else {
+    const x = point?.x ?? window.innerWidth / 2;
+    const y = point?.y ?? window.innerHeight / 2;
+    left = x - mw / 2;
+    top = y + (y > window.innerHeight * 0.65 ? -mh - 10 : 10);
+  }
+  const margin = 8;
+  left = Math.max(margin, Math.min(left, window.innerWidth - mw - margin));
+  top = Math.max(margin, Math.min(top, window.innerHeight - mh - margin));
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+  openPopMenu = menu;
+}
 let emptyHint = '問 AI 任何問題；回覆可以寫入這份 Flow 文件。';
 
-function messageElement(m: AiMessage): HTMLElement {
+function messageElement(m: AiMessage, animateEnter = false): HTMLElement {
   const el = document.createElement('div');
-  el.className = `ai-msg ${m.role}${m.kind === 'edit' ? ' edit' : ''}${m.kind === 'summary' ? ' summary' : ''}`;
+  el.className = `ai-msg ${m.role}${m.kind === 'edit' ? ' edit' : ''}${m.kind === 'summary' ? ' summary' : ''}` +
+    (animateEnter ? ' enter' : '');
   el.dataset.id = m.id;
 
   const bubble = document.createElement('div');
@@ -69,7 +160,7 @@ function messageElement(m: AiMessage): HTMLElement {
 
   if (m.role === 'assistant' && m.reasoning) {
     const details = document.createElement('details');
-    details.className = 'ai-reasoning';
+    details.className = 'ai-reasoning' + (m.streaming && !m.content ? ' live' : '');
     // 工具步驟常駐可見（像 OpenCode）：有步驟列就預設展開，跑完也看得到每一步做了什麼。
     const stepCount = m.reasoning.split('\n').filter((l) => l.startsWith('▸')).length;
     const hasSteps = stepCount > 0;
@@ -140,11 +231,12 @@ function messageElement(m: AiMessage): HTMLElement {
     }
   } else {
     const body = document.createElement('div');
-    body.className = 'ai-body md';
+    body.className = 'ai-body md' + (m.streaming && m.content ? ' ai-streaming' : '');
     if (m.content) {
       body.innerHTML = renderFlowDoc(m.content).html;
     } else if (m.streaming) {
-      body.textContent = '…';
+      body.textContent = '';
+      body.classList.add('ai-typing');
     }
     bubble.appendChild(body);
   }
@@ -170,47 +262,15 @@ function messageElement(m: AiMessage): HTMLElement {
       dot.className = 'dot';
       more.appendChild(dot);
     }
-    more.addEventListener('click', () => {
+    more.addEventListener('click', (ev) => {
+      ev.stopPropagation();
       if (openPopMenu?.dataset.forId === m.id) {
         closePopMenu();
+        more.classList.remove('open');
         return;
       }
-      closePopMenu();
-      const menu = document.createElement('div');
-      menu.className = 'ai-popmenu';
-      menu.dataset.forId = m.id;
-      const items: Array<{ label: string; danger?: boolean; run: () => void }> = [
-        {
-          label: '複製',
-          run: () => {
-            try {
-              window.aiChatBridge?.copy(m.content);
-            } catch {
-              // 原生橋不存在時不做事（dev 瀏覽器）。
-            }
-          },
-        },
-        { label: '重新生成', run: () => window.aiChatBridge?.action(m.id, 'regen') },
-        { label: '寫入 Flow', run: () => window.aiChatBridge?.action(m.id, 'append') },
-        {
-          label: '刪除這則訊息',
-          danger: true,
-          run: () => window.aiChatBridge?.action(m.id, 'delete'),
-        },
-      ];
-      for (const item of items) {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'ai-popitem' + (item.danger ? ' danger' : '');
-        b.textContent = item.label;
-        b.addEventListener('click', () => {
-          closePopMenu();
-          item.run();
-        });
-        menu.appendChild(b);
-      }
-      el.appendChild(menu);
-      openPopMenu = menu;
+      openPopMenuFor(m, { rect: more.getBoundingClientRect() });
+      more.classList.add('open');
     });
     el.appendChild(more);
   }
@@ -221,7 +281,7 @@ function messageElement(m: AiMessage): HTMLElement {
 }
 
 /**
- * 長按（或滑鼠右鍵）叫出原生選單：刪除／撤回。
+ * 長按（或滑鼠右鍵）直接在訊息旁開同一套錨定小浮層（不再叫原生全螢幕對話框）。
  *
  * Android WebView 對純文字的長按通常只會進入選取模式、不一定送 `contextmenu`，
  * 所以另外用 pointer 計時器偵測；兩條路徑用時間戳去重，避免同一個長按跳兩次選單。
@@ -239,16 +299,12 @@ function attachMessageMenu(el: HTMLElement, m: AiMessage): void {
     }
   };
 
-  const openMenu = () => {
+  const openMenu = (px: number, py: number) => {
     cancel();
     const now = Date.now();
     if (now - lastMenuAt < 800) return;
     lastMenuAt = now;
-    try {
-      window.aiChatBridge?.action(m.id, 'menu');
-    } catch {
-      // dev 瀏覽器沒有原生橋。
-    }
+    openPopMenuFor(m, undefined, { x: px, y: py });
   };
 
   const isInteractive = (target: EventTarget | null): boolean =>
@@ -260,7 +316,7 @@ function attachMessageMenu(el: HTMLElement, m: AiMessage): void {
     startX = e.clientX;
     startY = e.clientY;
     cancel();
-    timer = window.setTimeout(openMenu, 480);
+    timer = window.setTimeout(() => openMenu(startX, startY), 480);
   });
   el.addEventListener('pointermove', (e) => {
     if (timer === undefined) return;
@@ -272,7 +328,7 @@ function attachMessageMenu(el: HTMLElement, m: AiMessage): void {
   el.addEventListener('contextmenu', (e) => {
     if (isInteractive(e.target)) return;
     e.preventDefault();
-    openMenu();
+    openMenu(e.clientX, e.clientY);
   });
 }
 
@@ -285,7 +341,7 @@ function renderAll(): void {
     transcript!.appendChild(hint);
     return;
   }
-  for (const m of store.values()) transcript!.appendChild(messageElement(m));
+  for (const m of store.values()) transcript!.appendChild(messageElement(m, false));
   requestAnimationFrame(() => {
     transcript!.scrollTop = transcript!.scrollHeight;
   });
@@ -344,7 +400,7 @@ window.aiChat = {
     if (!m) return;
     store.set(m.id, m);
     const existing = transcript!.querySelector(`[data-id="${CSS.escape(m.id)}"]`);
-    const next = messageElement(m);
+    const next = messageElement(m, !existing);
     if (existing) {
       existing.replaceWith(next);
       // 串流時保持貼底，但不要把使用者正在往回讀的畫面硬拉下來。

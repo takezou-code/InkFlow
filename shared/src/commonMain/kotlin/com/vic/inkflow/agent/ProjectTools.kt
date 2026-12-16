@@ -59,7 +59,7 @@ data class ProjectPassage(
             pageEnd > pageStart -> " p.$pageStart-$pageEnd"
             else -> " p.$pageStart"
         }
-        return "《$title》$pages"
+        return "《${cleanProjectTitle(title)}》$pages"
     }
 
     /** Citation plus the ids the model needs to ask for more: `…（source 12, chunk 5）`. */
@@ -93,6 +93,82 @@ interface ProjectCorpus {
 
     /** Up to [count] passages of one source, starting at [fromChunk]. */
     suspend fun read(sourceId: Long, fromChunk: Int, count: Int): List<ProjectPassage>
+}
+
+/**
+ * A source title as a reader should see it: uploaded/downloaded files often carry
+ * a trailing content hash (`_aa441716b4b45b844e145eeefa05016a`) or `_unlocked`.
+ * Those are noise in every citation and prompt ("too much talk about sources").
+ */
+fun cleanProjectTitle(raw: String): String {
+    var title = raw.trim()
+    if (title.isEmpty()) return raw
+    val suffix = Regex("[_\\-](?:[0-9a-fA-F]{16,}|unlocked)$")
+    while (true) {
+        val next = title.replace(suffix, "").trim()
+        if (next == title || next.isEmpty()) break
+        title = next
+    }
+    return title.ifBlank { raw.trim() }
+}
+
+/**
+ * The compact source footer for a finished answer.
+ *
+ * Only sources the answer actually cites (matched against what the corpus really
+ * showed, never invented ones) are listed, grouped one line per source with its
+ * pages. Falls back to the first few seen passages when the model wrote no inline
+ * citations, so short answers still point at their evidence without dumping every
+ * passage that was ever searched.
+ */
+fun compactCitedSourceLines(
+    answerMarkdown: String,
+    seen: List<ProjectPassage>,
+    modelCitations: List<String> = emptyList(),
+    maxSources: Int = 5,
+    maxPagesPerSource: Int = 6
+): List<String> {
+    val inline = Regex("《([^》\\n]{1,140})》\\s*p\\.\\s*(\\d+)(?:\\s*[-–~]\\s*(\\d+))?")
+    val byTitle = seen.groupBy { cleanProjectTitle(it.title) }
+    fun isSeen(title: String, start: Int, end: Int): Boolean {
+        val passages = byTitle[title] ?: return false
+        return passages.any { p ->
+            if (p.pageStart <= 0) return@any true
+            val pEnd = maxOf(p.pageEnd, p.pageStart)
+            start <= pEnd && end >= p.pageStart
+        }
+    }
+    fun collect(text: String, into: LinkedHashMap<String, LinkedHashSet<String>>) {
+        for (match in inline.findAll(text)) {
+            val title = cleanProjectTitle(match.groupValues[1].trim())
+            val start = match.groupValues[2].toIntOrNull() ?: continue
+            val end = match.groupValues[3].toIntOrNull()?.takeIf { it > start } ?: start
+            if (!isSeen(title, start, end)) continue
+            val pages = into.getOrPut(title) { linkedSetOf() }
+            if (pages.size < maxPagesPerSource) {
+                pages += if (end > start) "$start-$end" else "$start"
+            }
+        }
+    }
+    val grouped = LinkedHashMap<String, LinkedHashSet<String>>()
+    collect(answerMarkdown, grouped)
+    if (grouped.isEmpty()) modelCitations.forEach { collect(it, grouped) }
+    if (grouped.isEmpty()) {
+        for (p in seen) {
+            if (p.pageStart <= 0) continue
+            val title = cleanProjectTitle(p.title)
+            val pages = grouped.getOrPut(title) { linkedSetOf() }
+            if (pages.size < maxPagesPerSource) {
+                val end = maxOf(p.pageEnd, p.pageStart)
+                pages += if (end > p.pageStart) "${p.pageStart}-$end" else "${p.pageStart}"
+            }
+            if (grouped.size >= maxSources) break
+        }
+    }
+    return grouped.entries.take(maxSources).mapNotNull { (title, pages) ->
+        if (pages.isEmpty()) return@mapNotNull null
+        "《$title》 " + pages.joinToString("、") { "p.$it" }
+    }
 }
 
 /** Turns a passage list into the structured half of a tool result. */
@@ -177,9 +253,9 @@ class ProjectSearchTool(
     override val name: String = "project_search"
 
     override val description: String =
-        "搜尋這個專案裡的上傳講義，回傳最相關的片段（含書名、頁碼、source id）。" +
-            "一次可給 2–3 個同義說法（queries），比只搜一種用詞更容易找到。" +
-            "先搜尋再回答；找不到時換更短的詞再試。"
+        "搜尋這個專案裡的上傳講義，回傳最相關的片段（含書名、頁碼、source id、原文）。" +
+            "一次可給 2–3 個同義說法（queries），回傳的段落已含原文，可直接引用或作答；" +
+            "不要為了同一問題反覆換關鍵字重搜，只有完全找不到時才換更短的詞再試一次。"
 
     override val inputSchema: SchemaNode = SchemaNode.Obj(
         listOf(
@@ -198,7 +274,7 @@ class ProjectSearchTool(
             SchemaProp(
                 "limit",
                 SchemaNode.Num(integer = true),
-                "最多幾段（1-12，預設 $defaultLimit）。",
+                "最多幾段（1-8，預設 $defaultLimit）。",
                 required = false
             )
         )
@@ -214,7 +290,7 @@ class ProjectSearchTool(
         if (queries.isEmpty()) {
             return ToolResult(false, "project_search 需要一個非空的 query（或 queries 陣列）")
         }
-        val limit = (input.field("limit")?.asNumber?.toInt() ?: defaultLimit).coerceIn(1, 12)
+        val limit = (input.field("limit")?.asNumber?.toInt() ?: defaultLimit).coerceIn(1, 8)
         // 多個說法各自搜尋，再依 (source, chunk) 合併；同一段只留最高分。
         val merged = LinkedHashMap<Pair<Long, Int>, ProjectPassage>()
         for (query in queries) {
@@ -294,7 +370,8 @@ class ProjectReadTool(
     override val name: String = "project_read"
 
     override val description: String =
-        "讀取一份講義的連續片段（從某一塊開始）。需要上下文、或引用時要找原句就用它。"
+        "讀取一份講義的連續片段（從某一塊開始）。搜尋結果已含片段全文；" +
+            "只在結果被截斷、或需要緊鄰的前後文時才用它。"
 
     override val inputSchema: SchemaNode = SchemaNode.Obj(
         listOf(
@@ -380,7 +457,7 @@ class ProjectListTool(private val corpus: ProjectCorpus) : AgentTool {
             appendLine("專案裡有 ${sources.size} 份講義：")
             sources.forEach { source ->
                 appendLine(
-                    "- ${source.title}（source ${source.id}, ${source.kind}, " +
+                    "- ${cleanProjectTitle(source.title)}（source ${source.id}, ${source.kind}, " +
                         "${source.pageCount} 頁, ${source.charCount} 字）"
                 )
             }
@@ -390,7 +467,7 @@ class ProjectListTool(private val corpus: ProjectCorpus) : AgentTool {
                 JsonValue.Obj(
                     mapOf(
                         "source" to JsonValue.Num(source.id.toDouble()),
-                        "title" to JsonValue.Str(source.title),
+                        "title" to JsonValue.Str(cleanProjectTitle(source.title)),
                         "kind" to JsonValue.Str(source.kind),
                         "pages" to JsonValue.Num(source.pageCount.toDouble()),
                         "chars" to JsonValue.Num(source.charCount.toDouble())

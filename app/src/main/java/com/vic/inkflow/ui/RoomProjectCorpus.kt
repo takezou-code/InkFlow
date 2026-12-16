@@ -3,6 +3,7 @@ package com.vic.inkflow.ui
 import android.util.Log
 import com.vic.inkflow.agent.AgentStep
 import com.vic.inkflow.agent.NewFlowDoc
+import com.vic.inkflow.agent.compactCitedSourceLines
 import com.vic.inkflow.agent.ProjectCorpus
 import com.vic.inkflow.agent.ProjectPassage
 import com.vic.inkflow.agent.ProjectSourceInfo
@@ -77,6 +78,21 @@ class RoomProjectCorpus(
                 citations.joinToString(";", prefix = "[", postfix = "]") { it.take(40) }
         )
         return citations
+    }
+
+    /**
+     * 回答尾巴要列的來源：只列回答實際引用、且真的出現在讀過段落裡的來源，
+     * 依書名合併頁碼（最多 5 個來源）。舊版把 seen 全部列出，一次回答尾巴可達
+     * 60 多行、全是檔名與頁碼，使用者反映「一直講來源」。
+     */
+    fun citedSourceLines(answerMarkdown: String, modelCitations: List<String> = emptyList()): List<String> {
+        val lines = compactCitedSourceLines(answerMarkdown, seenPassages, modelCitations)
+        Log.i(
+            AGENT_CORPUS_TAG,
+            "citations seen=${seenPassages.size} shown=${lines.size} " +
+                lines.joinToString(";", prefix = "[", postfix = "]") { it.take(60) }
+        )
+        return lines
     }
 
     private suspend fun folderIds(): List<String> {

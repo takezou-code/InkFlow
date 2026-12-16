@@ -38,6 +38,22 @@ body {
   max-width: 92%;
 }
 
+/* 新訊息進場：輕輕上浮淡入（串流替換時不加 enter class，避免每 tick 重播）。 */
+.ai-msg.enter {
+  animation: ai-msg-in 220ms ease-out both;
+}
+
+@keyframes ai-msg-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 .ai-msg.user {
   align-self: flex-end;
   align-items: flex-end;
@@ -90,6 +106,28 @@ body {
 
 .ai-plain {
   white-space: pre-wrap;
+}
+
+/* 串流中的字尾游標；尚未有內容時顯示跳動的三點。 */
+.ai-streaming > :last-child::after {
+  content: '▍';
+  margin-left: 2px;
+  opacity: 0.6;
+  animation: ai-blink 1s steps(1) infinite;
+}
+
+.ai-typing::after {
+  content: '● ● ●';
+  letter-spacing: 3px;
+  font-size: 10px;
+  opacity: 0.6;
+  animation: ai-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes ai-blink {
+  50% {
+    opacity: 0;
+  }
 }
 
 .ai-body > :first-child {
@@ -153,6 +191,31 @@ body {
 .ai-reasoning summary {
   cursor: pointer;
   user-select: none;
+}
+
+/* 執行中：摘要前脈動小點，取代一直換字的狀態小字。 */
+.ai-reasoning.live summary::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 999px;
+  background: #58a6ff;
+  vertical-align: 1px;
+  animation: ai-pulse 1s ease-in-out infinite;
+}
+
+@keyframes ai-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.8);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
 }
 
 .ai-reasoning-body {
@@ -236,16 +299,15 @@ body {
   background: currentColor;
 }
 
-.ai-more:active {
+.ai-more:active,
+.ai-more.open {
   background: rgba(127, 127, 127, 0.24);
   opacity: 1;
 }
 
 .ai-popmenu {
-  position: absolute;
-  top: 34px;
-  right: -38px;
-  z-index: 40;
+  position: fixed;
+  z-index: 60;
   min-width: 168px;
   padding: 6px;
   display: flex;
@@ -255,6 +317,51 @@ body {
   border: 1px solid rgba(127, 127, 127, 0.38);
   background: #ffffff;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
+  transform-origin: top center;
+  animation: ai-pop-in 160ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@keyframes ai-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* 複製等短回饋：底部置中的小膠囊，自動淡出。 */
+.ai-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  z-index: 80;
+  transform: translateX(-50%);
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(31, 35, 40, 0.9);
+  color: #ffffff;
+  font-size: 12px;
+  pointer-events: none;
+  animation: ai-toast-in 180ms ease-out both;
+}
+
+.ai-toast.out {
+  opacity: 0;
+  transition: opacity 180ms ease-out;
+}
+
+@keyframes ai-toast-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 6px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
 }
 
 :root[data-theme='dark'] .ai-popmenu {
@@ -273,7 +380,8 @@ body {
   cursor: pointer;
 }
 
-.ai-popitem:active {
+.ai-popitem:active,
+.ai-popitem:hover {
   background: rgba(127, 127, 127, 0.18);
 }
 

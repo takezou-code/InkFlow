@@ -4,6 +4,15 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -42,6 +51,7 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -112,8 +122,7 @@ internal fun LocalAiPanel(
     var fullDocChars by remember { mutableStateOf(0) }
     var fullDocExcerpt by remember { mutableStateOf(false) }
     var selection by remember { mutableStateOf("") }
-    /** 長按訊息叫出的選單目標；null 代表不顯示。 */
-    var menuMessage by remember { mutableStateOf<LocalChatMessage?>(null) }
+    // 訊息動作（複製／重新生成／寫入／刪除）全部在 webui 的錨定小浮層，不再跳原生全螢幕對話框。
     // M6：對話清單與其上的三個動作（切換／改名／刪除）。
     var conversations by remember {
         mutableStateOf<List<com.vic.inkflow.data.FlowAiConversationEntity>>(emptyList())
@@ -338,11 +347,13 @@ internal fun LocalAiPanel(
                             )
                             status = failure
                         } else {
-                            val answerMd = normalizeLatexDelimiters(result.markdown).trim()
-                            val content = if (result.citations.isNotEmpty() &&
-                                !answerMd.contains("參考來源：")
-                            ) {
-                                answerMd + "\n\n---\n參考來源：\n" +
+                            // 模型偶爾自己附「參考來源」清單：先剪掉（提示詞也說不要寫），
+                            // 再附上 app 整理的 1–5 條精簡來源（只列回答真的引用到的）。
+                            val answerMd = stripSourceAppendix(
+                                normalizeLatexDelimiters(result.markdown).trim()
+                            )
+                            val content = if (result.citations.isNotEmpty()) {
+                                answerMd + "\n\n---\n來源：\n" +
                                     result.citations.joinToString("\n") { "- $it" }
                             } else {
                                 answerMd
@@ -625,19 +636,25 @@ internal fun LocalAiPanel(
         // 版面收斂：不再有一整列給對話切換——改成浮在逐字稿左上角的徽章（見下方 Box），
         // 點了展開左側歷史側邊欄（裡面有新對話與先前的對話清單）。
         // 狀態文字直接貼在逐字稿上方（沒有狀態時整列消失，回覆區吃滿）。
-        status?.let { text ->
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelSmall,
-                color = if (text.startsWith("連線中") || text.startsWith("伺服器沒有") ||
-                    text.startsWith("讀筆記中")
+        AnimatedVisibility(
+            visible = status != null,
+            enter = fadeIn(tween(140)),
+            exit = fadeOut(tween(120))
+        ) {
+            status?.let { text ->
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (text.startsWith("連線中") || text.startsWith("伺服器沒有") ||
+                        text.startsWith("讀筆記中")
+                    )
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    else MaterialTheme.colorScheme.error,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
                 )
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                else MaterialTheme.colorScheme.error,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
-            )
+            }
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -648,7 +665,8 @@ internal fun LocalAiPanel(
                 onAction = { id, action ->
                     when (action) {
                         "regen" -> regenerate(id)
-                        "menu" -> { menuMessage = messages.firstOrNull { it.chatId() == id } }
+                        // 長按選單現在由 webui 直接在訊息旁畫錨定浮層（不再走原生全螢幕對話框）。
+                        "menu" -> Unit
                         "delete" -> deleteMessage(id)
                         "append" -> {
                             val m = messages.firstOrNull { it.chatId() == id }
@@ -687,17 +705,27 @@ internal fun LocalAiPanel(
             }
 
             // 對話歷史：從左側滑出的側邊欄（照 ChatGPT 的版式，不用下拉選單）。
-            // 蓋住逐字稿左側、不推擠版面；點外面關閉。
-            if (showConversations) {
-                val currentId = conversationId
+            // 蓋住逐字稿左側、不推擠版面；點外面關閉。進出場都有滑入＋淡入動畫。
+            val currentId = conversationId
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showConversations,
+                enter = fadeIn(tween(160)),
+                exit = fadeOut(tween(140))
+            ) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .clickable { showConversations = false }
-                ) {
+                )
+            }
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showConversations,
+                enter = slideInHorizontally(tween(220), initialOffsetX = { -it }) + fadeIn(tween(160)),
+                exit = slideOutHorizontally(tween(180), targetOffsetX = { -it }) + fadeOut(tween(120)),
+                modifier = Modifier.align(Alignment.CenterStart)
+            ) {
                     Column(
                         modifier = Modifier
-                            .align(Alignment.CenterStart)
                             .fillMaxHeight()
                             .fillMaxWidth(0.78f)
                             .widthIn(max = 330.dp)
@@ -778,19 +806,36 @@ internal fun LocalAiPanel(
                             }
                         }
                     }
-                }
             }
 
-            // 帶入內容浮層：貼在輸入區上方的小方框（不是全螢幕對話框）。
-            if (showContextPopover) {
+            // 帶入內容浮層：貼在輸入區上方的小方框（不是全螢幕對話框），帶縮放淡入。
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showContextPopover,
+                enter = fadeIn(tween(140)),
+                exit = fadeOut(tween(120))
+            ) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .clickable { showContextPopover = false }
-                ) {
+                )
+            }
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showContextPopover,
+                enter = fadeIn(tween(140)) + scaleIn(
+                    tween(160),
+                    initialScale = 0.94f,
+                    transformOrigin = TransformOrigin(0f, 1f)
+                ),
+                exit = fadeOut(tween(110)) + scaleOut(
+                    tween(120),
+                    targetScale = 0.94f,
+                    transformOrigin = TransformOrigin(0f, 1f)
+                ),
+                modifier = Modifier.align(Alignment.BottomStart)
+            ) {
                     Column(
                         modifier = Modifier
-                            .align(Alignment.BottomStart)
                             .padding(8.dp)
                             .fillMaxWidth(0.78f)
                             .widthIn(max = 300.dp)
@@ -851,7 +896,6 @@ internal fun LocalAiPanel(
                             )
                         }
                     }
-                }
             }
         }
 
@@ -997,21 +1041,23 @@ internal fun LocalAiPanel(
                 ),
                 modifier = Modifier.weight(1f)
             )
-            if (sending) {
-                ComposerChip(
-                    text = "停止",
-                    onClick = { stop() },
-                    active = true,
-                    color = MaterialTheme.colorScheme.error
-                )
-            } else {
-                ComposerChip(
-                    text = "送出",
-                    onClick = { send() },
-                    enabled = input.isNotBlank() && config.ready,
-                    active = true,
-                    color = MaterialTheme.colorScheme.primary
-                )
+            Crossfade(targetState = sending, label = "sendStop") { isSending ->
+                if (isSending) {
+                    ComposerChip(
+                        text = "停止",
+                        onClick = { stop() },
+                        active = true,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                } else {
+                    ComposerChip(
+                        text = "送出",
+                        onClick = { send() },
+                        enabled = input.isNotBlank() && config.ready,
+                        active = true,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
             }
             // 「帶入內容」徽章：貼在外框左上角的邊緣上，像標籤一樣掛在那裡。
@@ -1045,74 +1091,6 @@ internal fun LocalAiPanel(
                     }
                 )
             }
-        }
-    }
-
-    // 訊息選單（右側 ⋯ 或長按）：動作全收在這裡，訊息下方不再常駐按鈕列。
-    AnimatedDialog(visible = menuMessage != null) {
-        menuMessage?.let { target ->
-            GlassDialogCustom(
-                onDismissRequest = { menuMessage = null },
-                isDark = isDarkTheme,
-                title = { Text(if (target.role == "user") "你的訊息" else "AI 訊息") },
-                text = {
-                    Column {
-                        if (target.role == "assistant" && target.content.isNotBlank()) {
-                            GlassTextButton(
-                                text = "複製",
-                                onClick = {
-                                    copyToClipboard(target.content)
-                                    menuMessage = null
-                                },
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            GlassTextButton(
-                                text = "重新生成",
-                                onClick = {
-                                    menuMessage = null
-                                    regenerate(target.chatId())
-                                },
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            if (target.kind == "chat") {
-                                GlassTextButton(
-                                    text = "寫入 Flow",
-                                    onClick = {
-                                        onAppend(target.content)
-                                        menuMessage = null
-                                    },
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                        if (target.kind == "edit" && target.applied) {
-                            GlassTextButton(
-                                text = "撤回這次套用（退回文件修改）",
-                                onClick = {
-                                    onUndoApplied(target)
-                                    menuMessage = null
-                                },
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        GlassTextButton(
-                            text = "刪除這則訊息",
-                            onClick = {
-                                deleteMessage(target.chatId())
-                                menuMessage = null
-                            },
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
-                },
-                buttons = {
-                    GlassTextButton(
-                        text = "取消",
-                        onClick = { menuMessage = null },
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            )
         }
     }
 
@@ -1234,6 +1212,27 @@ internal fun LocalAiPanel(
             )
         }
     }
+}
+
+/**
+ * 剪掉模型自己附加的來源清單（多數模型會無視指示，仍寫「## 參考來源」＋一長串檔名）。
+ * 只認整行就是標題/標籤的情況，內文裡順口提到的「來源：」不會被誤切。
+ */
+internal fun stripSourceAppendix(markdown: String): String {
+    val trimmed = markdown.trimEnd()
+    if (trimmed.isEmpty()) return trimmed
+    val marker = Regex(
+        "^\\s*(?:#{1,4}\\s*)?(?:\\*\\*)?(?:參考來源|資料來源|來源|Sources?)\\s*[:：]?\\s*(?:\\*\\*)?\\s*$",
+        RegexOption.IGNORE_CASE
+    )
+    val lines = trimmed.lines()
+    val idx = lines.indexOfFirst { marker.matches(it.trim()) }
+    if (idx <= 0) return trimmed
+    var cut = idx
+    while (cut > 0 && lines[cut - 1].isBlank()) cut--
+    if (cut > 0 && lines[cut - 1].trim().matches(Regex("(?:-{3,}|\\*{3,}|_{3,})"))) cut--
+    while (cut > 0 && lines[cut - 1].isBlank()) cut--
+    return lines.subList(0, cut).joinToString("\n").trimEnd()
 }
 
 /** 編輯模式的模型輸入：整份文件（不截斷）＋指令；格式提醒放最後（小模型最聽最後一句）。 */
