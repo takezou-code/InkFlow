@@ -262,14 +262,83 @@ body {
   overflow-wrap: anywhere;
 }
 
+/* 生成失敗：整塊錯誤卡＋一顆明顯的重試鈕（平板手指可及 44px 高）。 */
 .ai-error {
-  margin-top: 6px;
+  margin-top: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  border-radius: 12px;
+  border: 1px solid rgba(207, 34, 46, 0.3);
+  background: rgba(207, 34, 46, 0.08);
   color: #cf222e;
-  font-size: 12px;
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
 }
 
 :root[data-theme='dark'] .ai-error {
+  border-color: rgba(248, 81, 73, 0.4);
+  background: rgba(248, 81, 73, 0.12);
   color: #f85149;
+}
+
+.ai-retry {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 44px;
+  min-width: 136px;
+  padding: 0 22px;
+  border: 0;
+  border-radius: 999px;
+  background: #cf222e;
+  color: #ffffff;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(207, 34, 46, 0.32);
+  transition: transform 120ms ease, opacity 120ms ease, box-shadow 120ms ease;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+.ai-retry:active {
+  transform: scale(0.96);
+  box-shadow: 0 2px 8px rgba(207, 34, 46, 0.26);
+}
+
+.ai-retry:disabled,
+.ai-retry.busy {
+  opacity: 0.72;
+  cursor: default;
+}
+
+.ai-retry-icon {
+  display: inline-block;
+  font-size: 17px;
+  line-height: 1;
+}
+
+.ai-retry.busy .ai-retry-icon {
+  animation: ai-spin 0.9s linear infinite;
+}
+
+@keyframes ai-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+:root[data-theme='dark'] .ai-retry {
+  background: #f85149;
+  color: #1b1f24;
+  box-shadow: 0 4px 14px rgba(248, 81, 73, 0.34);
 }
 
 /* 訊息動作收進右側小圓鈕（三點置中，不常駐佔版面）；點了開貼著按鈕的小浮層。 */

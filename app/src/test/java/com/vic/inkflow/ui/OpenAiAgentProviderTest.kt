@@ -54,6 +54,48 @@ class OpenAiAgentProviderTest {
     }
 
     @Test
+    fun `帶 tools 的 gather 請求預設給足夠額度放整段 propose_edit`() {
+        // 實測（2026-12-17）：1600 會把 propose_edit 的 arguments 截斷（finish=length），
+        // 模型每輪重送同樣的半截 JSON，永遠建不出提案。
+        val body = bodyOf(
+            LlmRequest(
+                systemPrompt = "sys",
+                userPrompt = "整理到文件中",
+                tools = listOf(LlmToolSpec("propose_edit", "改文件", "{}"))
+            )
+        )
+        assertEquals(AGENT_TOOL_MAX_TOKENS, body.get("max_tokens").asInt)
+        assertEquals(8192, AGENT_TOOL_MAX_TOKENS)
+
+        val explicit = bodyOf(
+            LlmRequest(
+                systemPrompt = "sys",
+                userPrompt = "x",
+                tools = listOf(LlmToolSpec("t", "d", "{}")),
+                maxTokens = 2048
+            )
+        )
+        assertEquals(2048, explicit.get("max_tokens").asInt)
+    }
+
+    @Test
+    fun `finishReasonOf 讀出截斷原因`() {
+        assertEquals(
+            "length",
+            finishReasonOf(
+                """{"choices":[{"message":{"content":null},"finish_reason":"length"}]}"""
+            )
+        )
+        assertEquals(
+            "tool_calls",
+            finishReasonOf(
+                """{"choices":[{"message":{"content":null},"finish_reason":"tool_calls"}]}"""
+            )
+        )
+        assertEquals(null, finishReasonOf("not json"))
+    }
+
+    @Test
     fun `帶 schema 時送 strict json_schema 且不送 tools`() {
         val body = bodyOf(
             LlmRequest(

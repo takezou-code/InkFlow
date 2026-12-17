@@ -62,7 +62,14 @@ class OpenAiAgentProvider(private val config: LocalAiConfig) : AgentProvider {
                 "schema=${request.responseSchema?.name} base=${config.baseUrl}"
         )
 
-        val body = buildAgentRequestBody(config, request)
+        // 思考型模型＋大段 Markdown 的 propose_edit：1600 tokens 會把 tool call 的
+        // arguments 截在半路（finish_reason=length，2026-12-17 平板 logcat 實測），
+        // 迴圈只看到「arguments 不是 JSON」就鬼打牆重試。gather（帶 tools）直接給
+        // 8192；真的還被截斷就在同一個 HTTP 成功路徑把額度加倍重送（上限 16384），
+        // 不消耗 HTTP 失敗重試次數。
+        var budget = request.maxTokens ?: defaultAgentMaxTokens(request)
+        var body = buildAgentRequestBody(config, request.copy(maxTokens = budget))
+        var budgetRetries = 0
         var attempt = 0
         var lastFailure: LlmResponse? = null
         while (attempt < MAX_ATTEMPTS) {
@@ -92,10 +99,23 @@ class OpenAiAgentProvider(private val config: LocalAiConfig) : AgentProvider {
 
             if (outcome.code in 200..299) {
                 val response = parseAgentResponse(outcome.body)
+                val finish = finishReasonOf(outcome.body)
+                if (finish == "length" && response.error == null &&
+                    budget < AGENT_OUTPUT_MAX_TOKENS && budgetRetries < MAX_BUDGET_RETRIES
+                ) {
+                    val next = (budget * 2).coerceAtMost(AGENT_OUTPUT_MAX_TOKENS)
+                    Log.w(TAG, "agent reply truncated at max_tokens=$budget, retry with $next")
+                    budget = next
+                    budgetRetries++
+                    body = buildAgentRequestBody(config, request.copy(maxTokens = budget))
+                    // 不是 HTTP 失敗，不消耗重試次數。
+                    attempt--
+                    continue
+                }
                 Log.i(
                     TAG,
                     "agent done chars=${response.text.length} toolCalls=${response.toolCalls.size} " +
-                        "error=${response.error?.kind} attempt=$attempt"
+                        "error=${response.error?.kind} attempt=$attempt maxTokens=$budget"
                 )
                 return@withContext response
             }
@@ -177,8 +197,25 @@ class OpenAiAgentProvider(private val config: LocalAiConfig) : AgentProvider {
     private companion object {
         const val TAG = "LocalAiAgent"
         const val MAX_ATTEMPTS = 3
+        /** 被 finish_reason=length 截斷時最多再加倍幾次額度。 */
+        const val MAX_BUDGET_RETRIES = 4
     }
 }
+
+/** 沒指定 max_tokens 時的預設：帶 tools 的 gather 請求要放得下整段 propose_edit。 */
+internal fun defaultAgentMaxTokens(request: LlmRequest): Int =
+    if (request.tools.isNotEmpty()) AGENT_TOOL_MAX_TOKENS else AGENT_DEFAULT_MAX_TOKENS
+
+internal const val AGENT_DEFAULT_MAX_TOKENS = 1600
+internal const val AGENT_TOOL_MAX_TOKENS = 8192
+internal const val AGENT_OUTPUT_MAX_TOKENS = 16384
+
+/** 讀 `choices[0].finish_reason`（缺欄位或不是 JSON 時回 null）。 */
+internal fun finishReasonOf(text: String): String? = runCatching {
+    JsonParser.parseString(text).asJsonObject
+        .getAsJsonArray("choices")?.firstOrNull()?.asJsonObject
+        ?.get("finish_reason")?.takeIf { it.isJsonPrimitive }?.asString
+}.getOrNull()
 
 /**
  * How long to wait before retrying a failed agent request.
@@ -208,7 +245,7 @@ internal fun buildAgentRequestBody(config: LocalAiConfig, request: LlmRequest): 
     root.addProperty("model", config.model)
     root.addProperty("stream", false)
     root.addProperty("temperature", request.temperature ?: 0.2)
-    root.addProperty("max_tokens", request.maxTokens ?: 1600)
+    root.addProperty("max_tokens", request.maxTokens ?: defaultAgentMaxTokens(request))
     if (config.reasoningEffort.isNotBlank()) {
         root.addProperty("reasoning_effort", config.reasoningEffort)
     }

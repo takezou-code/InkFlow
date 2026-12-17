@@ -94,9 +94,11 @@ function buildPopMenu(m: AiMessage): HTMLElement {
       }),
     });
   }
-  if (m.role === 'assistant' && m.kind !== 'edit' && m.content) {
+  if (m.role === 'assistant' && m.kind !== 'edit' && (m.content || m.error)) {
     items.push({ label: '重新生成', run: bridge(() => window.aiChatBridge?.action(m.id, 'regen')) });
-    items.push({ label: '寫入 Flow', run: bridge(() => window.aiChatBridge?.action(m.id, 'append')) });
+    if (m.content) {
+      items.push({ label: '寫入 Flow', run: bridge(() => window.aiChatBridge?.action(m.id, 'append')) });
+    }
   }
   items.push({
     label: '刪除這則訊息',
@@ -244,7 +246,46 @@ function messageElement(m: AiMessage, animateEnter = false): HTMLElement {
   if (m.error) {
     const err = document.createElement('div');
     err.className = 'ai-error';
-    err.textContent = `錯誤：${m.error}`;
+    const text = document.createElement('div');
+    text.className = 'ai-error-text';
+    text.textContent = `錯誤：${m.error}`;
+    err.appendChild(text);
+    if (m.role === 'assistant') {
+      // 生成失敗（502、逾時、空回覆…）時最顯眼的操作就是重試：
+      // 一顆大的主色按鈕直接接回原生的 regen（重新送上一則使用者訊息）。
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'ai-retry';
+      retry.dataset.action = 'retry';
+      retry.setAttribute('aria-label', '重試');
+      const icon = document.createElement('span');
+      icon.className = 'ai-retry-icon';
+      icon.setAttribute('aria-hidden', 'true');
+      icon.textContent = '↻';
+      const label = document.createElement('span');
+      label.textContent = '重試';
+      retry.append(icon, label);
+      retry.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        if (retry.disabled) return;
+        retry.disabled = true;
+        retry.classList.add('busy');
+        label.textContent = '重試中…';
+        try {
+          window.aiChatBridge?.action(m.id, 'regen');
+        } catch {
+          // dev 瀏覽器沒有原生橋。
+        }
+        // 原生端若沒接走（例如當下還在送別則），按鈕要能再按，不能卡死。
+        window.setTimeout(() => {
+          if (!retry.isConnected) return;
+          retry.disabled = false;
+          retry.classList.remove('busy');
+          label.textContent = '重試';
+        }, 1200);
+      });
+      err.appendChild(retry);
+    }
     bubble.appendChild(err);
   }
 

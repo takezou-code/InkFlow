@@ -347,6 +347,9 @@ internal fun LocalAiPanel(
                                 error = failure,
                                 agentTrace = result.traceJson
                             )
+                            // 失敗也要落庫：重開 app 後錯誤訊息與「重試」按鈕還在，
+                            // 不會只剩使用者那句話沒有下文。
+                            persist(messages[doneIndex])
                             status = failure
                         } else {
                             // 模型偶爾自己附「參考來源」清單：先剪掉（提示詞也說不要寫），
@@ -475,6 +478,7 @@ internal fun LocalAiPanel(
                                     streaming = false,
                                     error = "回覆是空的（思考或生成被長度上限截斷）。請重試；或在設定把思考強度調低。"
                                 )
+                                persist(messages[idx])
                                 status = "回覆是空的，請重試"
                                 return@collect
                             }
@@ -524,6 +528,7 @@ internal fun LocalAiPanel(
                                 streaming = false,
                                 error = event.message
                             )
+                            persist(messages[idx])
                             status = event.message
                         }
                     }
@@ -543,6 +548,7 @@ internal fun LocalAiPanel(
                         streaming = false,
                         error = t.message ?: "未知錯誤"
                     )
+                    persist(messages[idx])
                 }
                 status = t.message
             } finally {
