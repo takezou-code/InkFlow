@@ -373,6 +373,19 @@ function attachMessageMenu(el: HTMLElement, m: AiMessage): void {
   });
 }
 
+/** 貼到最底；KaTeX／字體／圖片是非同步排版，高度會晚一步才確定，所以補幾個時間點再貼一次。 */
+function stickToBottom(): void {
+  const jump = () => {
+    if (transcript) transcript.scrollTop = transcript.scrollHeight;
+  };
+  requestAnimationFrame(() => {
+    jump();
+    requestAnimationFrame(jump);
+  });
+  window.setTimeout(jump, 120);
+  window.setTimeout(jump, 400);
+}
+
 function renderAll(): void {
   transcript!.innerHTML = '';
   if (store.size === 0) {
@@ -383,9 +396,8 @@ function renderAll(): void {
     return;
   }
   for (const m of store.values()) transcript!.appendChild(messageElement(m, false));
-  requestAnimationFrame(() => {
-    transcript!.scrollTop = transcript!.scrollHeight;
-  });
+  // 面板展開＝重送 setAll：一律回到對話最下方，不保留上次讀到一半的位置。
+  stickToBottom();
 }
 
 function parseMessage(json: string): AiMessage | null {
@@ -411,7 +423,8 @@ function parseMessage(json: string): AiMessage | null {
 }
 
 window.aiChat = {
-  setAll(json: string): void {    store.clear();
+  setAll(json: string): void {
+    store.clear();
     try {
       const list = JSON.parse(json);
       if (Array.isArray(list)) {
@@ -441,21 +454,18 @@ window.aiChat = {
     if (!m) return;
     store.set(m.id, m);
     const existing = transcript!.querySelector(`[data-id="${CSS.escape(m.id)}"]`);
+    // 貼底判斷要在換内容前量：換完內容變高，距離就被拉大，會被誤判成「使用者在往上讀」。
+    const nearBottom =
+      transcript!.scrollHeight - transcript!.scrollTop - transcript!.clientHeight < 80;
     const next = messageElement(m, !existing);
     if (existing) {
       existing.replaceWith(next);
       // 串流時保持貼底，但不要把使用者正在往回讀的畫面硬拉下來。
-      const nearBottom =
-        transcript!.scrollHeight - transcript!.scrollTop - transcript!.clientHeight < 80;
-      if (nearBottom) requestAnimationFrame(() => {
-        transcript!.scrollTop = transcript!.scrollHeight;
-      });
+      if (nearBottom) stickToBottom();
     } else {
       transcript!.querySelector('.ai-empty')?.remove();
       transcript!.appendChild(next);
-      requestAnimationFrame(() => {
-        transcript!.scrollTop = transcript!.scrollHeight;
-      });
+      stickToBottom();
     }
   },
   setEmptyHint(text: string): void {

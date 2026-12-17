@@ -42,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,6 +60,21 @@ import com.vic.inkflow.ui.theme.ShapeLg
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+
+/**
+ * AI 面板的「執行中」狀態。
+ *
+ * 為什麼不放在面板裡：面板關掉就離開 composition，`remember` 的 job／sending 也跟著消失，
+ * 但協程其實還在跑（scope 在編輯器層）。重開面板看到「沒在跑」→ 停止鈕不見、背景繼續燒 token。
+ * 這個容器由編輯器 `remember`，面板只是借用；開關抽屜不再影響正在執行的那一輪。
+ */
+@Stable
+internal class LocalAiRunState {
+    var sendingState = mutableStateOf(false)
+    var statusState = mutableStateOf<String?>(null)
+    var jobState = mutableStateOf<Job?>(null)
+    var compactionJobState = mutableStateOf<Job?>(null)
+}
 
 /**
  * Flow 文件的原生「本地模型」面板（v2）。
@@ -109,6 +125,8 @@ internal fun LocalAiPanel(
     onCreateDoc: (suspend (title: String, markdown: String) -> String?)? = null,
     /** 目前 API 站的設定（本地 Basalt 或 NVIDIA，由編輯器層持有；模型選擇在頂欄，面板只管聊天）。 */
     apiConfig: LocalAiConfig? = null,
+    /** 執行中狀態（sending／job／status）由編輯器層持有：抽屜關掉再開，停止鈕與串流狀態還在。 */
+    runState: LocalAiRunState? = null,
     scope: kotlinx.coroutines.CoroutineScope,
     modifier: Modifier = Modifier
 ) {
@@ -116,9 +134,11 @@ internal fun LocalAiPanel(
     // 切站（apiConfig 換值）就換設定；模型清單由編輯器層拉（頂欄下拉用），面板不再自己拉。
     var config by remember(apiConfig) { mutableStateOf(apiConfig ?: LocalAiConfig.read(prefs)) }
     var input by remember { mutableStateOf("") }
-    var sending by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf<String?>(null) }
-    var job by remember { mutableStateOf<Job?>(null) }
+    val fallbackRunState = remember { LocalAiRunState() }
+    val run = runState ?: fallbackRunState
+    var sending by run.sendingState
+    var status by run.statusState
+    var job by run.jobState
     // 對話模式預設自動讀文件（AI 自己看內容回答／產生編輯），不想附可以關掉。
     var includeFullDoc by remember { mutableStateOf(true) }
     var fullDocChars by remember { mutableStateOf(0) }
@@ -143,7 +163,7 @@ internal fun LocalAiPanel(
     }
     /** 自動壓縮產生的前情提要（DB 保存，逐字稿頂端以合成訊息呈現）。 */
     var summaryText by remember { mutableStateOf<String?>(null) }
-    var compactionJob by remember { mutableStateOf<Job?>(null) }
+    var compactionJob by run.compactionJobState
     /** Project 上下文開關；關掉就完全不注入（chip 會顯示）。 */
     var includeProject by remember { mutableStateOf(true) }
     /**
@@ -168,7 +188,10 @@ internal fun LocalAiPanel(
     }
 
     // 面板重開時，把上次被中斷的串流標記收乾淨，避免一直顯示「…」。
+    // 但協程若還在跑（runState 已提到編輯器層），不能把它裝成停止，
+    // 否則停止鈕消失、背景卻還在寫，使用者會以為已經結束。
     LaunchedEffect(Unit) {
+        if (sending) return@LaunchedEffect
         for (i in messages.indices) {
             if (messages[i].streaming) messages[i] = messages[i].copy(streaming = false)
         }

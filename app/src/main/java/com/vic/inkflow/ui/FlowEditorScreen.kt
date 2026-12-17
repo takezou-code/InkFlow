@@ -631,6 +631,9 @@ fun FlowEditorScreen(
         )
     }
     var showAi by remember { mutableStateOf(false) }
+    // AI 執行中狀態（sending／job／停止）放在編輯器層：抽屜關掉時面板離開 composition，
+    // 但協程還在跑，重開要能接回同一輪（否則停止鈕消失、背景繼續燒）。
+    val aiRunState = remember(docId) { LocalAiRunState() }
     // 網頁 AI 的編輯指令：由抽屜按「送出」時組好，交給 AiWebPanel 自動注入並送出。
     var webEditRequest by remember { mutableStateOf<AiRequest?>(null) }
 
@@ -1196,6 +1199,7 @@ fun FlowEditorScreen(
                 source = aiSource,
                 onSourceChange = { aiSource = it },
                 apiConfig = apiConfig,
+                runState = aiRunState,
                 localMessages = localAiMessages,
                 readDoc = { readDocText() },
                 readSelection = { readSelectionText() },

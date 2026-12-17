@@ -77,6 +77,8 @@ internal fun FlowAiDrawer(
     onSourceChange: (Int) -> Unit,
     /** 目前 API 站設定（編輯器層持有，頂欄模型選單選完即時更新）。 */
     apiConfig: LocalAiConfig,
+    /** 執行中狀態（sending／job／停止），編輯器層持有：關掉抽屜再開，執行中的那一輪還在。 */
+    runState: LocalAiRunState,
     localMessages: SnapshotStateList<LocalChatMessage>,
     readDoc: suspend () -> String,
     readSelection: suspend () -> String,
@@ -253,6 +255,7 @@ internal fun FlowAiDrawer(
                             onCreateDoc = onCreateDoc,
                             // API 站設定由編輯器層持有（頂欄模型選單選完即時換），面板只管聊天。
                             apiConfig = apiConfig,
+                            runState = runState,
                             scope = aiScope,
                             modifier = Modifier.fillMaxSize()
                         )
