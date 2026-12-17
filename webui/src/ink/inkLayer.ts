@@ -163,12 +163,48 @@ export function createInkLayer(
   let flingLast = 0;
   /** 本輪手勢累計的 scrollTop 位移（= -Σdy），餵給 flingVelocity 估速度。 */
   let panCumOffset = 0;
+  /**
+   * 拖曳中的捲動量先accumulate，一個 rAF 只寫一次 scrollTop。
+   * pointermove 在高更新率螢幕上一幀可能來好幾個事件，逐個同步改 scrollTop 會
+   * 在同一幀裡多次 layout／捲動，這是「比原生捲動卡」的主因之一；coalesce 到幀率就順。
+   */
+  let dragPendingDy = 0;
+  let dragRaf = 0;
+
+  function scheduleDragScroll(): void {
+    if (dragRaf !== 0) return;
+    dragRaf = requestAnimationFrame(() => {
+      dragRaf = 0;
+      if (dragPendingDy === 0) return;
+      const dy = dragPendingDy;
+      dragPendingDy = 0;
+      host.scrollTop -= dy;
+    });
+  }
+
+  /** 手勢結束時把拖曳最後未提交的一幀捲動量立刻落地，慣性才從正確位置接續。 */
+  function flushDragScroll(): void {
+    if (dragRaf !== 0) {
+      cancelAnimationFrame(dragRaf);
+      dragRaf = 0;
+    }
+    if (dragPendingDy !== 0) {
+      host.scrollTop -= dragPendingDy;
+      dragPendingDy = 0;
+    }
+  }
 
   function stopFling(): void {
     if (flingRaf !== 0) {
       cancelAnimationFrame(flingRaf);
       flingRaf = 0;
     }
+    // 拖曳中若還有未提交的捲動量，一併清掉，別讓它在新手勢開始後才跳出來。
+    if (dragRaf !== 0) {
+      cancelAnimationFrame(dragRaf);
+      dragRaf = 0;
+    }
+    dragPendingDy = 0;
   }
 
   function startFling(v: number): void {
@@ -569,10 +605,11 @@ export function createInkLayer(
       const dy = pan.move(e.pointerId, e.clientX, e.clientY);
       // 手指往下滑（dy > 0）＝內容跟著往下，scrollTop 變小。
       if (dy !== 0) {
-        host.scrollTop -= dy;
-        // 累計 scrollTop 位移並餵給速度追蹤器，放手時才能算出慣性該飛多快。
+        // 視覺捲動 coalesce 到下一幀一次寫入；速度追蹤仍逐事件累計，放手才抓得准。
+        dragPendingDy += dy;
         panCumOffset -= dy;
         flingVelocity.push(performance.now(), panCumOffset);
+        scheduleDragScroll();
       }
       e.preventDefault();
       return;
@@ -628,7 +665,10 @@ export function createInkLayer(
       if (wasPanning) {
         e.preventDefault();
         // 最後一根手指抬起（手勢結束）→ 用當下速度噴慣性；還有手指留在畫面上就不噴。
-        if (!pan.active) startFling(flingVelocity.velocity(performance.now()));
+        if (!pan.active) {
+          flushDragScroll();
+          startFling(flingVelocity.velocity(performance.now()));
+        }
         return;
       }
     }

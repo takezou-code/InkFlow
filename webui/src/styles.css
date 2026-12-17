@@ -96,6 +96,9 @@ body {
   background: var(--pane-bg);
   /* D10：手寫 canvas 當絕對定位子元素，必須以它為 containing block，才會隨內容捲動。 */
   position: relative;
+  /* 讓這個捲動容器有獨立的 compositing layer：兩指捲動（JS 改 scrollTop）與慣性
+     rAF 才走 GPU 搬运，手感才接近原生捲動。視窗大小、無頂層 texture 風險。 */
+  will-change: transform;
 }
 
 .preview-content {
