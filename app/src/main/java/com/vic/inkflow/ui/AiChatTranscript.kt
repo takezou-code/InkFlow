@@ -122,7 +122,9 @@ internal fun AiChatTranscript(
     onCopy: (text: String) -> Unit,
     modifier: Modifier = Modifier,
     /** 自動壓縮的前情提要；非空時以合成訊息呈現在逐字稿頂端（不落庫、不可刪）。 */
-    summary: String? = null
+    summary: String? = null,
+    /** 主題重點色（#RRGGBB）：使用者氣泡與執行中指示跟 app 同一個變數。 */
+    accentHex: String? = null
 ) {
     val actionState = rememberUpdatedState(onAction)
     val copyState = rememberUpdatedState(onCopy)
@@ -133,9 +135,11 @@ internal fun AiChatTranscript(
         )
     }
 
-    val url = remember(isDarkTheme) {
+    val accent = accentHex?.trim()?.removePrefix("#")?.takeIf { it.length == 6 } ?: ""
+    val url = remember(isDarkTheme, accent) {
         "file:///android_asset/webui/ai.html?chrome=native&theme=" +
-            if (isDarkTheme) "dark" else "light"
+            (if (isDarkTheme) "dark" else "light") +
+            (if (accent.isNotEmpty()) "&accent=$accent" else "")
     }
 
     AndroidView(

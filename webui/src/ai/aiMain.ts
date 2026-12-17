@@ -33,6 +33,18 @@ declare global {
 
 applyForcedThemeAi();
 
+// 原生端把主題重點色帶進來（?accent=RRGGBB）：使用者氣泡與執行中指示跟著同一個變數。
+const accentParam = new URLSearchParams(location.search).get('accent');
+if (accentParam && /^[0-9a-fA-F]{6}$/.test(accentParam)) {
+  const r = parseInt(accentParam.slice(0, 2), 16);
+  const g = parseInt(accentParam.slice(2, 4), 16);
+  const b = parseInt(accentParam.slice(4, 6), 16);
+  const root = document.documentElement.style;
+  root.setProperty('--ai-accent', `#${accentParam}`);
+  root.setProperty('--ai-accent-soft', `rgba(${r}, ${g}, ${b}, 0.16)`);
+  root.setProperty('--ai-accent-muted', `rgba(${r}, ${g}, ${b}, 0.28)`);
+}
+
 const CHROME = new URLSearchParams(location.search).get('chrome') === 'native';
 if (CHROME) document.body.dataset.chrome = 'native';
 

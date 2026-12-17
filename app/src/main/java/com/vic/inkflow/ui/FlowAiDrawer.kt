@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -79,6 +80,8 @@ internal fun FlowAiDrawer(
     apiConfig: LocalAiConfig,
     /** 執行中狀態（sending／job／停止），編輯器層持有：關掉抽屜再開，執行中的那一輪還在。 */
     runState: LocalAiRunState,
+    /** 主題重點色（#RRGGBB）：AI 逐字稿跟著同一個變數。 */
+    accentHex: String? = null,
     localMessages: SnapshotStateList<LocalChatMessage>,
     readDoc: suspend () -> String,
     readSelection: suspend () -> String,
@@ -213,11 +216,14 @@ internal fun FlowAiDrawer(
                         .fillMaxHeight()
                         .fauxGlassPanel(isDarkTheme, RoundedCornerShape(26.dp))
                         // 抽屜壓在「正亮的文件」上：玻璃 tint 太透，逐字稿字會被後面的字干擾。
-                        // 這裡只補這個抽屜的不透明度（中性色，不動共用件的 tint 數值）；
-                        // 使用者指定「不透明」→ 拉到近實心，要透一點再降這兩個數。
+                        // 直接鋪主題 surface 實色＋細邊框，徹底避免文件文字從底透出來。
                         .background(
-                            if (isDarkTheme) Color.Black.copy(alpha = 0.85f)
-                            else Color.White.copy(alpha = 0.92f),
+                            MaterialTheme.colorScheme.surface,
+                            RoundedCornerShape(26.dp)
+                        )
+                        .border(
+                            1.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
                             RoundedCornerShape(26.dp)
                         )
                         .padding(6.dp)
@@ -256,6 +262,7 @@ internal fun FlowAiDrawer(
                             // API 站設定由編輯器層持有（頂欄模型選單選完即時換），面板只管聊天。
                             apiConfig = apiConfig,
                             runState = runState,
+                            accentHex = accentHex,
                             scope = aiScope,
                             modifier = Modifier.fillMaxSize()
                         )
@@ -341,6 +348,15 @@ internal fun FlowAiDrawer(
                                 .padding(10.dp)
                                 .size(24.dp)
                                 .clip(CircleShape)
+                                .background(
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                    CircleShape
+                                )
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                    CircleShape
+                                )
                                 .pressableGlass(
                                     interactionSource = remember { MutableInteractionSource() }
                                 )

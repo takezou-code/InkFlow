@@ -1238,6 +1238,7 @@ fun FlowEditorScreen(
                 onSourceChange = { aiSource = it },
                 apiConfig = apiConfig,
                 runState = aiRunState,
+                accentHex = FlowEditorParams.argbToHex(accentArgb),
                 localMessages = localAiMessages,
                 readDoc = { readDocText() },
                 readSelection = { readSelectionText() },

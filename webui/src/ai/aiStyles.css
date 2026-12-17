@@ -20,8 +20,8 @@ body {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  /* 頂部留白：原生浮動徽章（對話名）壓在左上角，第一則訊息要讓出位置不互遮。 */
-  padding: 56px 12px 18px;
+  /* 頂部留白：原生標頭（對話名）現在是獨立一列，逐字稿只要一點呼吸空間。 */
+  padding: 8px 12px 18px;
 }
 
 .ai-empty {
@@ -74,7 +74,7 @@ body {
 }
 
 .ai-msg.user .ai-bubble {
-  background: rgba(88, 166, 255, 0.18);
+  background: var(--ai-accent-soft, rgba(88, 166, 255, 0.18));
   border-bottom-right-radius: 5px;
 }
 
@@ -201,7 +201,7 @@ body {
   height: 6px;
   margin-right: 6px;
   border-radius: 999px;
-  background: #58a6ff;
+  background: var(--ai-accent, #58a6ff);
   vertical-align: 1px;
   animation: ai-pulse 1s ease-in-out infinite;
 }
