@@ -13,6 +13,11 @@ import { createSaveQueue } from './saveQueue';
 import { applyDeltaToBaseline, diffStrokes, snapshotStrokes } from './strokeDelta';
 import { capFrameDelta, isForeignPointerMove, PointerArbiter } from '../touch/touchContract';
 import { TwoFingerPan } from '../touch/twoFingerPan';
+import {
+  FlingVelocity,
+  clampFlingVelocity,
+  flingStep,
+} from '../touch/scrollFling';
 import { forcedTheme } from '../ui/themeOverride';
 import { notifyNative } from '../bridge/nativeBridge';
 
@@ -148,6 +153,47 @@ export function createInkLayer(
    * 兩者同時做會變成雙倍位移。
    */
   const pan = new TwoFingerPan();
+  /**
+   * 兩指捲動的慣性（動量）。手勢進行時用 flingVelocity 記「scrollTop 累計位移」，
+   * 最後一根手指抬起時把當下速度交給 rAF 往前滑並遞減。任何新的觸控／換模式／換文件
+   * 都會先 stopFling()，避免慣性和新輸入打架。
+   */
+  const flingVelocity = new FlingVelocity();
+  let flingRaf = 0;
+  let flingLast = 0;
+  /** 本輪手勢累計的 scrollTop 位移（= -Σdy），餵給 flingVelocity 估速度。 */
+  let panCumOffset = 0;
+
+  function stopFling(): void {
+    if (flingRaf !== 0) {
+      cancelAnimationFrame(flingRaf);
+      flingRaf = 0;
+    }
+  }
+
+  function startFling(v: number): void {
+    stopFling();
+    const vy = clampFlingVelocity(v);
+    if (vy === 0) return;
+    let velocity = vy;
+    flingLast = performance.now();
+    const tick = (): void => {
+      const now = performance.now();
+      let dt = now - flingLast;
+      flingLast = now;
+      if (dt > 64) dt = 64; // 分頁切换／長時間卡顿後別一次跳一大段
+      const maxScroll = host.scrollHeight - host.clientHeight;
+      const step = flingStep(host.scrollTop, maxScroll, velocity, dt);
+      host.scrollTop = step.scrollTop;
+      velocity = step.velocity;
+      if (step.done) {
+        flingRaf = 0;
+        return;
+      }
+      flingRaf = requestAnimationFrame(tick);
+    };
+    flingRaf = requestAnimationFrame(tick);
+  }
 
   function mkButton(label: string, cls: string, onClick: () => void, title?: string): HTMLButtonElement {
     const b = document.createElement('button');
@@ -383,6 +429,8 @@ export function createInkLayer(
   }
 
   canvas.addEventListener('pointerdown', (e: PointerEvent) => {
+    // 任何新的觸控都先中止上一輪的慣性捲動，避免慣性和新輸入疊加。
+    stopFling();
     if (!writeMode || hand) return;
     // 筆落下時清掉任何殘留的手指追蹤，避免上一輪漏收 pointerup 的點在筆結束後突然 pan。
     if (e.pointerType === 'pen') pan.clear();
@@ -401,15 +449,24 @@ export function createInkLayer(
         e.preventDefault();
         return;
       }
+      const wasPanning = pan.active;
       if (pan.down(e.pointerId, e.clientX, e.clientY)) {
+        // 手勢剛開始（第二指落下）：重置慣性速度追蹤，別把上一輪的速度帶進來。
+        if (!wasPanning) {
+          flingVelocity.reset();
+          panCumOffset = 0;
+        }
         // 第一指可能已經畫了一小段；第二指代表手勢改變，未提交的筆直接丟掉
         // （不進 undo、不寫 DB），避免「想捲動卻留下半條線」。
         const drawingPointerId = activePointerId;
+        // 只有真的有一筆在畫（且可能已被 pointermove 畫上.canvas）才需要重繪清掉它。
+        // 多數「直接兩指捲動」的場景第一指根本沒落墨，跳過這步＝手勢啟動不卡。
+        const hadActive = active !== null;
         active = null;
         activePointerId = null;
         activePointerType = null;
         if (drawingPointerId !== null) arbiter.release(drawingPointerId);
-        redraw();
+        if (hadActive) redraw();
         e.preventDefault();
         try {
           canvas.setPointerCapture(e.pointerId);
@@ -463,7 +520,12 @@ export function createInkLayer(
     if (e.pointerType === 'touch' && pan.active) {
       const dy = pan.move(e.pointerId, e.clientX, e.clientY);
       // 手指往下滑（dy > 0）＝內容跟著往下，scrollTop 變小。
-      if (dy !== 0) host.scrollTop -= dy;
+      if (dy !== 0) {
+        host.scrollTop -= dy;
+        // 累計 scrollTop 位移並餵給速度追蹤器，放手時才能算出慣性該飛多快。
+        panCumOffset -= dy;
+        flingVelocity.push(performance.now(), panCumOffset);
+      }
       e.preventDefault();
       return;
     }
@@ -517,6 +579,8 @@ export function createInkLayer(
       pan.up(e.pointerId);
       if (wasPanning) {
         e.preventDefault();
+        // 最後一根手指抬起（手勢結束）→ 用當下速度噴慣性；還有手指留在畫面上就不噴。
+        if (!pan.active) startFling(flingVelocity.velocity(performance.now()));
         return;
       }
     }
@@ -530,7 +594,11 @@ export function createInkLayer(
     if (e.pointerType === 'touch') {
       const wasPanning = pan.active;
       pan.up(e.pointerId);
-      if (wasPanning) return;
+      if (wasPanning) {
+        // 手勢被系統中斷（通知列、手勢搶走）：直接停慣性，不讓它自己飛。
+        stopFling();
+        return;
+      }
     }
     if (e.pointerId === activePointerId && e.pointerType === activePointerType) {
       arbiter.release(e.pointerId);
@@ -539,6 +607,7 @@ export function createInkLayer(
   });
 
   function setMode(write: boolean): void {
+    stopFling();
     writeMode = write;
     document.body.dataset.mode = write ? 'write' : 'edit';
     refreshToolbar();
@@ -597,6 +666,7 @@ export function createInkLayer(
   }
 
   function setHand(next: boolean): void {
+    stopFling();
     hand = next;
     canvas.classList.toggle('ink-hand', next);
     if (next) {
@@ -621,6 +691,7 @@ export function createInkLayer(
 
   function setDocId(next: string): void {
     if (next === currentDocId) return;
+    stopFling();
     currentDocId = next;
     strokes = [];
     undoStack = [];
@@ -656,6 +727,7 @@ export function createInkLayer(
     setWidth,
     getWidth: () => penWidth,
     destroy() {
+      stopFling();
       void saveQueue.dispose();
       canvas.remove();
       toolbar.remove();
