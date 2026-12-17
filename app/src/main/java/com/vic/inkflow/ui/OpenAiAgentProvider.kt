@@ -171,12 +171,16 @@ class OpenAiAgentProvider(private val config: LocalAiConfig) : AgentProvider {
     private fun isRetryableStatus(code: Int): Boolean = code == 429 || code in 500..599
 
     /**
-     * A connection that never happened is not worth retrying (the server is
-     * off, and the next attempt would wait just as long), but a read that
-     * timed out or broke mid-flight usually succeeds on the next try.
+     * A refused connection means the server is off and retrying would wait
+     * just as long, so that one is not retried. DNS hiccups on a tablet
+     * (Wi-Fi sleep/reconnect) fail fast and usually resolve themselves a
+     * second later — a long agent run should not lose its completed tool
+     * steps to one failed lookup. A read that timed out or broke mid-flight
+     * also usually succeeds on the next try.
      */
     private fun isRetryableThrowable(t: Throwable): Boolean = when (t) {
-        is java.net.UnknownHostException, is java.net.ConnectException -> false
+        is java.net.ConnectException -> false
+        is java.net.UnknownHostException -> true
         is java.net.SocketTimeoutException -> true
         is java.io.IOException -> true
         else -> false

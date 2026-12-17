@@ -218,6 +218,16 @@ class OpenAiAgentProviderTest {
         assertEquals(3_000L, retryDelayMs(2, null))
     }
 
+    @Test
+    fun `transient dns failure is retryable while refused connection is not`() {
+        assertTrue(LocalAiClient.isRetryableThrowable(java.net.UnknownHostException("no dns")))
+        assertTrue(LocalAiClient.isRetryableThrowable(java.net.SocketTimeoutException("slow")))
+        assertFalse(LocalAiClient.isRetryableThrowable(java.net.ConnectException("refused")))
+        assertTrue(LocalAiClient.isRetryableStatus(502))
+        assertTrue(LocalAiClient.isRetryableStatus(429))
+        assertFalse(LocalAiClient.isRetryableStatus(400))
+    }
+
     // ── 概覽快篩站台 ──────────────────────────────────────────────────────
 
     private fun overviewPrefs(station: String?, nvidiaKey: String): SharedPreferences {

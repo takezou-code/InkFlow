@@ -6,9 +6,11 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.flow
@@ -468,28 +470,73 @@ object LocalAiClient {
     private const val READ_TIMEOUT_MS = 300_000
     private val gson = Gson()
 
-    /** 列出伺服器上的模型；連線測試也走這支。 */
+    /** 列出伺服器上的模型；連線測試也走這支。DNS／5xx 這類暫時性錯誤會短暫重試再放棄。 */
     suspend fun listModels(config: LocalAiConfig): Result<List<String>> =
         withContext(Dispatchers.IO) {
-            runCatching {
-                if (config.baseUrl.isBlank()) error("尚未設定伺服器位址")
-                val conn = open(config, "/models", "GET")
+            if (config.baseUrl.isBlank()) {
+                return@withContext Result.failure(IllegalStateException("尚未設定伺服器位址"))
+            }
+            var lastError: Throwable? = null
+            for (attempt in 1..TRANSIENT_ATTEMPTS) {
                 try {
-                    val code = conn.responseCode
-                    val text = readAll(if (code in 200..299) conn.inputStream else conn.errorStream)
-                    if (code !in 200..299) error("伺服器回應 HTTP $code${errorSuffix(text)}")
-                    val data = runCatching {
-                        JsonParser.parseString(text).asJsonObject.getAsJsonArray("data")
-                    }.getOrNull() ?: error("回應缺少 data（不是 OpenAI 相容端點？）")
-                    data.mapNotNull { el ->
-                        runCatching { el.asJsonObject.get("id")?.asString }.getOrNull()
-                    }.filter { it.isNotBlank() && !it.contains("embed", ignoreCase = true) }
-                        .also { android.util.Log.i(TAG, "models=${it.size} base=${config.baseUrl}") }
-                } finally {
-                    runCatching { conn.disconnect() }
+                    val conn = open(config, "/models", "GET")
+                    try {
+                        val code = conn.responseCode
+                        val text = readAll(if (code in 200..299) conn.inputStream else conn.errorStream)
+                        if (code !in 200..299) {
+                            val message = "伺服器回應 HTTP $code${errorSuffix(text)}"
+                            if (isRetryableStatus(code) && attempt < TRANSIENT_ATTEMPTS) {
+                                lastError = IllegalStateException(message)
+                                android.util.Log.w(TAG, "listModels http $code, retry $attempt")
+                                delay(transientRetryDelayMs(attempt))
+                                continue
+                            }
+                            return@withContext Result.failure(IllegalStateException(message))
+                        }
+                        val data = runCatching {
+                            JsonParser.parseString(text).asJsonObject.getAsJsonArray("data")
+                        }.getOrNull()
+                            ?: return@withContext Result.failure(
+                                IllegalStateException("回應缺少 data（不是 OpenAI 相容端點？）")
+                            )
+                        val models = data.mapNotNull { el ->
+                            runCatching { el.asJsonObject.get("id")?.asString }.getOrNull()
+                        }.filter { it.isNotBlank() && !it.contains("embed", ignoreCase = true) }
+                        android.util.Log.i(TAG, "models=${models.size} base=${config.baseUrl}")
+                        return@withContext Result.success(models)
+                    } finally {
+                        runCatching { conn.disconnect() }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    lastError = t
+                    if (isRetryableThrowable(t) && attempt < TRANSIENT_ATTEMPTS) {
+                        android.util.Log.w(TAG, "listModels transient failure: ${friendlyError(t)}, retry $attempt")
+                        delay(transientRetryDelayMs(attempt))
+                        continue
+                    }
+                    return@withContext Result.failure(t)
                 }
             }
+            Result.failure(lastError ?: IllegalStateException("連線失敗"))
         }
+
+    /** 暫時性錯誤的短重試次數（DNS 抖一下、閘道 502 不用讓整輪失敗）。 */
+    private const val TRANSIENT_ATTEMPTS = 3
+
+    private fun transientRetryDelayMs(attempt: Int): Long = attempt * 1_000L
+
+    internal fun isRetryableStatus(code: Int): Boolean = code == 429 || code in 500..599
+
+    /** 拒絕連線＝伺服器沒開，重試只是白等；DNS／逾時／IO 中斷值得再試。 */
+    internal fun isRetryableThrowable(t: Throwable): Boolean = when (t) {
+        is java.net.ConnectException -> false
+        is java.net.UnknownHostException -> true
+        is java.net.SocketTimeoutException -> true
+        is java.io.IOException -> true
+        else -> false
+    }
 
     /** 串流對話。呼叫端負責在協程裡 collect；取消時會中斷 HTTP。 */
     fun chat(
@@ -506,43 +553,69 @@ object LocalAiClient {
             TAG,
             "chat model=${config.model} effort=${config.reasoningEffort} msgs=${messages.size} base=${config.baseUrl}"
         )
-        var opened: HttpURLConnection? = null
-        try {
-            val conn = open(config, "/chat/completions", "POST")
-            opened = conn
-            val job = currentCoroutineContext()[Job]
-            job?.invokeOnCompletion { runCatching { conn.disconnect() } }
+        // 暫時性錯誤（DNS 抖一下、502、逾時）在還沒吐任何內容前重試；已開始串流就不重試避免重複。
+        var lastFailure: String? = null
+        for (attempt in 1..TRANSIENT_ATTEMPTS) {
+            var opened: HttpURLConnection? = null
+            var produced = false
+            try {
+                val conn = open(config, "/chat/completions", "POST")
+                opened = conn
+                val job = currentCoroutineContext()[Job]
+                job?.invokeOnCompletion { runCatching { conn.disconnect() } }
 
-            conn.doOutput = true
-            conn.setRequestProperty("Accept", "text/event-stream")
-            val body = buildBody(config, messages, temperature, maxTokens)
-            conn.outputStream.use { it.write(body.toByteArray(StandardCharsets.UTF_8)) }
+                conn.doOutput = true
+                conn.setRequestProperty("Accept", "text/event-stream")
+                val body = buildBody(config, messages, temperature, maxTokens)
+                conn.outputStream.use { it.write(body.toByteArray(StandardCharsets.UTF_8)) }
 
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                val detail = errorSuffix(readAll(conn.errorStream))
-                android.util.Log.w(TAG, "http $code$detail")
-                emit(LocalAiEvent.Failed("伺服器回應 HTTP $code$detail"))
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    val detail = errorSuffix(readAll(conn.errorStream))
+                    android.util.Log.w(TAG, "http $code$detail")
+                    val message = "伺服器回應 HTTP $code$detail"
+                    if (isRetryableStatus(code) && attempt < TRANSIENT_ATTEMPTS) {
+                        lastFailure = message
+                        delay(transientRetryDelayMs(attempt))
+                        continue
+                    }
+                    emit(LocalAiEvent.Failed(message))
+                    return@flow
+                }
+
+                if (conn.contentType.orEmpty().contains("text/event-stream", ignoreCase = true)) {
+                    readSse(conn) { produced = true }
+                } else {
+                    readWhole(conn) { produced = true }
+                }
                 return@flow
-            }
-
-            if (conn.contentType.orEmpty().contains("text/event-stream", ignoreCase = true)) {
-                readSse(conn)
-            } else {
-                readWhole(conn)
-            }
-        } catch (t: Throwable) {
-            if (currentCoroutineContext().isActive) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                if (!currentCoroutineContext().isActive) {
+                    throw CancellationException("local ai request cancelled").apply { initCause(t) }
+                }
                 val message = friendlyError(t)
+                if (!produced && isRetryableThrowable(t) && attempt < TRANSIENT_ATTEMPTS) {
+                    lastFailure = message
+                    android.util.Log.w(TAG, "chat transient failure: $message, retry $attempt")
+                    delay(transientRetryDelayMs(attempt))
+                    continue
+                }
                 android.util.Log.w(TAG, "chat failed: $message", t)
                 emit(LocalAiEvent.Failed(message))
+                return@flow
+            } finally {
+                runCatching { opened?.disconnect() }
             }
-        } finally {
-            runCatching { opened?.disconnect() }
         }
+        emit(LocalAiEvent.Failed(lastFailure ?: "連線失敗"))
     }.flowOn(Dispatchers.IO)
 
-    private suspend fun FlowCollector<LocalAiEvent>.readSse(conn: HttpURLConnection) {
+    private suspend fun FlowCollector<LocalAiEvent>.readSse(
+        conn: HttpURLConnection,
+        onProduced: () -> Unit
+    ) {
         val full = StringBuilder()
         conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { reader ->
             while (currentCoroutineContext().isActive) {
@@ -559,10 +632,11 @@ object LocalAiClient {
 
                 delta.get("reasoning_content").asStringOrNull()
                     ?.takeIf { it.isNotEmpty() }
-                    ?.let { emit(LocalAiEvent.Reasoning(it)) }
+                    ?.let { onProduced(); emit(LocalAiEvent.Reasoning(it)) }
                 delta.get("content").asStringOrNull()
                     ?.takeIf { it.isNotEmpty() }
                     ?.let {
+                        onProduced()
                         full.append(it)
                         emit(LocalAiEvent.Delta(it))
                     }
@@ -572,7 +646,10 @@ object LocalAiClient {
         android.util.Log.i(TAG, "done chars=${text.length}")
         emit(LocalAiEvent.Done(text))
     }
-    private suspend fun FlowCollector<LocalAiEvent>.readWhole(conn: HttpURLConnection) {
+    private suspend fun FlowCollector<LocalAiEvent>.readWhole(
+        conn: HttpURLConnection,
+        onProduced: () -> Unit
+    ) {
         val text = readAll(conn.inputStream)
         val obj = runCatching { JsonParser.parseString(text).asJsonObject }.getOrNull()
         val message = runCatching {
@@ -585,9 +662,12 @@ object LocalAiClient {
         }
         message.get("reasoning_content").asStringOrNull()
             ?.takeIf { it.isNotEmpty() }
-            ?.let { emit(LocalAiEvent.Reasoning(it)) }
+            ?.let { onProduced(); emit(LocalAiEvent.Reasoning(it)) }
         val content = message.get("content").asStringOrNull().orEmpty()
-        if (content.isNotEmpty()) emit(LocalAiEvent.Delta(content))
+        if (content.isNotEmpty()) {
+            onProduced()
+            emit(LocalAiEvent.Delta(content))
+        }
         val normalized = normalizeLatexDelimiters(content).trim()
         android.util.Log.i(TAG, "done(non-stream) chars=${normalized.length}")
         emit(LocalAiEvent.Done(normalized))
