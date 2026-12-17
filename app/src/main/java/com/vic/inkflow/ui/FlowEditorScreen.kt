@@ -915,7 +915,10 @@ fun FlowEditorScreen(
                 }.onSuccess { id ->
                     if (aiConversationId > 0L) {
                         repos.flowAiConversations.touch(aiConversationId)
-                        if (message.role == "assistant" && aiNeedsAutoName) {
+                        // 失敗的錯誤訊息（沒有正文）不值得拿來命名，留給下一次成功回覆。
+                        if (message.role == "assistant" && aiNeedsAutoName &&
+                            message.error == null && message.content.isNotBlank()
+                        ) {
                             aiNeedsAutoName = false
                             val question = localAiMessages.lastOrNull { it.role == "user" }?.content.orEmpty()
                             autoNameConversation(aiConversationId, question, message.content)

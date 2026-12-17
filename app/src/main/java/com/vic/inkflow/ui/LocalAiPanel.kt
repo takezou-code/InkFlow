@@ -577,7 +577,13 @@ internal fun LocalAiPanel(
         while (userIdx >= 0 && messages[userIdx].role != "user") userIdx--
         if (userIdx < 0) return
         val user = messages[userIdx]
+        val removed = messages.subList(userIdx + 1, messages.size).toList()
         while (messages.size > userIdx + 1) messages.removeAt(messages.lastIndex)
+        // 重試會把目標之後的整段（含較晚的使用者訊息）從畫面拿掉；DB 也要一起刪，
+        // 否則重開會冒出沒有答案的孤兒使用者訊息。助理列另外走 deleteAssistantAfter，
+        // 連還在落庫中的失敗訊息也一併清掉。
+        val laterUsers = removed.filter { it.role == "user" && it.dbId > 0 }
+        if (laterUsers.isNotEmpty()) onDeleteMessages(laterUsers)
         if (user.dbId > 0) onDeleteAssistantAfter(user.dbId)
         runAssistant(user.content)
     }
