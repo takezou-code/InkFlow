@@ -51,10 +51,20 @@ internal fun FlowEditProposal(
     val matches = remember(blocks, docText) {
         blocks.map { FlowEditBlocks.resolveMatch(docText, it.search) }
     }
-    val applicable = blocks.indices.filter { index ->
-        val search = blocks[index].search
-        (search.isEmpty() && docText.isBlank()) ||
-            (search.isNotEmpty() && matches[index].kind == FlowEditBlocks.MatchKind.MATCH)
+    // 整份新增（search 留空）只允許一處；模型重複提案時只讓第一處可套用。
+    val applicable = buildList {
+        var wholeDocUsed = false
+        for (index in blocks.indices) {
+            val search = blocks[index].search
+            if (search.isEmpty()) {
+                if (docText.isBlank() && !wholeDocUsed) {
+                    wholeDocUsed = true
+                    add(index)
+                }
+            } else if (matches[index].kind == FlowEditBlocks.MatchKind.MATCH) {
+                add(index)
+            }
+        }
     }
     val remaining = applicable.filter { it !in accepted }
     // 重新開啟後已套用過的提案不再允許套用；同一個 session 內已按過一次則可繼續處理其餘段落。
@@ -106,7 +116,8 @@ internal fun FlowEditProposal(
             val status = when {
                 isAccepted -> "已接受"
                 isRejected -> "已拒絕"
-                block.search.isEmpty() && docText.isBlank() -> "整份新增"
+                block.search.isEmpty() && docText.isBlank() && ok -> "整份新增"
+                block.search.isEmpty() && docText.isBlank() -> "重複的整份新增（略過）"
                 block.search.isEmpty() -> "原文空白（文件不是空的）"
                 match.kind == FlowEditBlocks.MatchKind.AMBIGUOUS -> "出現多次／比對不明確"
                 match.kind != FlowEditBlocks.MatchKind.MATCH -> "找不到原文"

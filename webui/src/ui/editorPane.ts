@@ -4,17 +4,9 @@ import { Compartment, EditorState } from '@codemirror/state';
 import { redo as cmRedo, undo as cmUndo } from '@codemirror/commands';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { forcedTheme } from './themeOverride';
-import { resolveSearch } from '../core/editMatch';
+import { planEdits, type EditBlock, type EditApplyResult } from '../core/editPlan';
 
-export interface EditBlock {
-  search: string;
-  replace: string;
-}
-
-export interface EditApplyResult {
-  applied: number;
-  failed: Array<{ search: string; reason: string }>;
-}
+export type { EditBlock, EditApplyResult };
 
 export interface EditorPane {
   readonly view: EditorView;
@@ -93,44 +85,11 @@ export function createEditorPane(parent: HTMLElement): EditorPane {
     },
     applyEdits(blocks: EditBlock[]): EditApplyResult {
       const doc = view.state.doc.toString();
-      const failed: Array<{ search: string; reason: string }> = [];
-      const accepted: Array<{ from: number; to: number; insert: string }> = [];
-
-      for (const block of blocks) {
-        const search = String(block.search ?? '');
-        const replace = String(block.replace ?? '');
-        if (search === '') {
-          if (doc.trim() !== '') {
-            failed.push({ search, reason: '空文件才能用空白 SEARCH 整份新增' });
-            continue;
-          }
-          accepted.push({ from: 0, to: doc.length, insert: replace });
-          continue;
-        }
-        // 三層比對（exact → normalized → fuzzy）：笨模型的 SEARCH 常差一兩個字，
-        // 精確比對等於大部分提案作廢。命中位置由 resolveSearch 決定，一律要求唯一。
-        const match = resolveSearch(doc, search);
-        if (match.kind === 'missing') {
-          failed.push({ search, reason: '找不到原文（含近似比對）' });
-          continue;
-        }
-        if (match.kind === 'ambiguous') {
-          failed.push({ search, reason: '原文出現多次或比對不明確' });
-          continue;
-        }
-        const overlaps = accepted.some((c) => match.from < c.to && match.to > c.from);
-        if (overlaps) {
-          failed.push({ search, reason: '與另一段編輯重疊' });
-          continue;
-        }
-        accepted.push({ from: match.from, to: match.to, insert: replace });
-      }
-
+      // 規劃（比對、重疊／重複整份新增防線）抽到 core/editPlan 單測；這裡只負責 dispatch。
+      const { accepted, failed } = planEdits(doc, blocks);
       if (accepted.length === 0) return { applied: 0, failed };
 
-      // CodeMirror 的多段 change 必須依 from 由小到大；座標都以原文件為準，
-      // 一次 dispatch 由 ChangeSet 自己處理位移（不是逐段 setDoc）。
-      accepted.sort((a, b) => a.from - b.from);
+      // 座標都以原文件為準，一次 dispatch 由 ChangeSet 自己處理位移（不是逐段 setDoc）。
       view.dispatch({
         changes: accepted.map((c) => ({ from: c.from, to: c.to, insert: c.insert })),
         selection: { anchor: Math.min(accepted[0].from, view.state.doc.length) },

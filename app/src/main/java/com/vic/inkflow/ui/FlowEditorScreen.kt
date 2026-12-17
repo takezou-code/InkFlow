@@ -144,6 +144,46 @@ internal fun validateSuggestedEdits(document: String, edits: List<ProposedEdit>)
     }
 }
 
+/**
+ * 一輪 agent 內累積的編輯提案。
+ *
+ * [wholeDocProposed] 記住「空文件的整份新增」是否已經收過：實測模型（qwen4-35b-a3b）
+ * 會把同一份草稿分 5 輪反覆呼叫 propose_edit（只微調引言那句），每輪單獨驗證都合法，
+ * 舊版直接 `proposed += edits` 累積成 5 個 search="" 區塊；套用時 5 個都命中空文件
+ * 判定，整份內容被插入 5 次。規則改成：整份新增只收第一份、之後的呼叫回報已提出；
+ * 非空 SEARCH 若重複出現＝模型微調同一段，以最新內容取代而不是疊加。
+ */
+internal data class ProposedEditsState(
+    val edits: List<ProposedEdit> = emptyList(),
+    val wholeDocProposed: Boolean = false
+)
+
+internal data class ProposedEditsMerge(
+    val state: ProposedEditsState,
+    val error: String? = null
+)
+
+internal fun mergeProposedEdits(
+    document: String,
+    state: ProposedEditsState,
+    incoming: List<ProposedEdit>
+): ProposedEditsMerge {
+    validateSuggestedEdits(document, incoming)?.let { return ProposedEditsMerge(state, it) }
+    if (incoming.any { it.search.isEmpty() }) {
+        return if (state.wholeDocProposed) {
+            ProposedEditsMerge(
+                state,
+                "整份文件的提案本輪已提出過，不會重複建立；請直接輸出最終回答，不要再呼叫 propose_edit。"
+            )
+        } else {
+            ProposedEditsMerge(ProposedEditsState(incoming.toList(), wholeDocProposed = true))
+        }
+    }
+    val searches = incoming.map { it.search.trim() }.toSet()
+    val kept = state.edits.filterNot { it.search.trim() in searches }
+    return ProposedEditsMerge(state.copy(edits = kept + incoming))
+}
+
 @Composable
 fun FlowEditorScreen(
     navController: NavController,
@@ -239,7 +279,8 @@ fun FlowEditorScreen(
         val provider = OpenAiAgentProvider(config)
         val docTitle = runCatching { repos.flowDocuments.getById(docId)?.title }.getOrNull().orEmpty()
         // M5b-2：這一輪 agent 提出的東西（只記錄，等使用者確認才寫入）。
-        val proposed = mutableListOf<ProposedEdit>()
+        // 累積規則見 [mergeProposedEdits]：重複的整份新增與重提的同一段都不會疊加。
+        var proposed = ProposedEditsState()
         var newDoc: NewFlowDoc? = null
         // 文件分頁讀取：節錄之外的部分，agent 自己翻（M5b-4）。
         val openDoc = OpenDocument(docTitle, document.length) { offset, length ->
@@ -254,13 +295,10 @@ fun FlowEditorScreen(
             projectWriteTools(
                 editSink = { edits ->
                     // 先對原文驗一次：等使用者看到卡片才發現「找不到原文」是最差的體驗。
-                    val problem = validateSuggestedEdits(document, edits)
-                    if (problem != null) {
-                        problem
-                    } else {
-                        proposed += edits
-                        null
-                    }
+                    // 再把合法的一批併進本輪累積提案（重複整份新增／重提同段不疊加）。
+                    val merged = mergeProposedEdits(document, proposed, edits)
+                    proposed = merged.state
+                    merged.error
                 },
                 docSink = { draft ->
                     newDoc = draft
@@ -307,17 +345,17 @@ fun FlowEditorScreen(
         val draft = newDoc
         // 只提出提案、回答沒寫成：仍然把提案交出去（那是使用者要的東西），
         // 用一句中性說明代替回答，不把整輪當失敗。
-        if (answer == null && (proposed.isNotEmpty() || draft != null)) {
+        if (answer == null && (proposed.edits.isNotEmpty() || draft != null)) {
             val failure = outcome.failure
             return ProjectAgentResult(
                 markdown = buildString {
                     append("已提出")
-                    if (proposed.isNotEmpty()) append(" ${proposed.size} 處修改")
-                    if (proposed.isNotEmpty() && draft != null) append("與")
+                    if (proposed.edits.isNotEmpty()) append(" ${proposed.edits.size} 處修改")
+                    if (proposed.edits.isNotEmpty() && draft != null) append("與")
                     if (draft != null) append("新文件《${draft.title}》")
                     append("，請在下方確認後套用。")
                 },
-                edits = proposed.toList(),
+                edits = proposed.edits,
                 newDoc = draft,
                 failure = failure?.let { userFacingAgentFailure(it) },
                 traceJson = traceJson
@@ -337,10 +375,10 @@ fun FlowEditorScreen(
         return ProjectAgentResult(
             markdown = flagFalseProposalClaim(
                 answer.markdown,
-                proposed.isNotEmpty() || newDoc != null
+                proposed.edits.isNotEmpty() || newDoc != null
             ),
             citations = actualCitations,
-            edits = proposed.toList(),
+            edits = proposed.edits,
             newDoc = draft,
             traceJson = traceJson
         )
