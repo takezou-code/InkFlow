@@ -282,13 +282,15 @@ export function createInkLayer(
     notifyState();
   }
 
+  /**
+   * 內容座標原點（viewport 座標減掉捲動量）。以 host 為準、不用 canvas rect：
+   * canvas 現在只有一個視窗大並隨捲動平移，它的 rect 不再等於內容原點。
+   */
   function originLeft(): number {
-    if (canvas.getClientRects().length > 0) return canvas.getBoundingClientRect().left;
     return host.getBoundingClientRect().left - host.scrollLeft;
   }
 
   function originTop(): number {
-    if (canvas.getClientRects().length > 0) return canvas.getBoundingClientRect().top;
     return host.getBoundingClientRect().top - host.scrollTop;
   }
 
@@ -378,12 +380,35 @@ export function createInkLayer(
     const scale = canvas.width / Math.max(canvas.clientWidth, 1);
     ctx!.setTransform(1, 0, 0, 1, 0, 0);
     ctx!.clearRect(0, 0, canvas.width, canvas.height);
-    ctx!.setTransform(scale, 0, 0, scale, 0, 0);
+    // canvas 只有一個視窗大：內容座標扣掉 scrollTop 畫進視窗。
+    ctx!.setTransform(scale, 0, 0, scale, 0, -host.scrollTop * scale);
     const blocks = blockBoxes();
-    for (const s of strokes) drawStroke(s, resolveBox(s, blocks));
+    // 只畫可視範圍附近（±400px 缓衝）：長文件幾千筆，整份重畫等於軟體光柵自殘。
+    const viewTop = host.scrollTop - 400;
+    const viewBottom = host.scrollTop + canvas.clientHeight + 400;
+    for (const s of strokes) {
+      const box = resolveBox(s, blocks);
+      // box 為 null（所屬 block 被刪）照畫：fallback 位置仍要顯示。
+      if (box && (box.bottom < viewTop || box.top > viewBottom)) continue;
+      drawStroke(s, box);
+    }
     if (active) drawStroke(active, activeBox);
     drawnPoints = active ? active.points.length : 0;
   }
+
+  /** 捲動只重畫可視範圍（rAF 合併）；canvas 的 translateY 也在這裡跟著捲動走。 */
+  let scrollRedrawQueued = false;
+  const onHostScroll = (): void => {
+    canvas.style.transform = `translateY(${host.scrollTop}px)`;
+    if (scrollRedrawQueued) return;
+    scrollRedrawQueued = true;
+    window.requestAnimationFrame(() => {
+      scrollRedrawQueued = false;
+      if (!writeMode) return;
+      redraw();
+    });
+  };
+  host.addEventListener('scroll', onHostScroll, { passive: true });
 
   /**
    * 畫到目前為止，active 這一筆已經上 canvas 的點數（redraw 之後與實際畫面同步）。
@@ -397,6 +422,10 @@ export function createInkLayer(
     if (!active) return;
     const pts = active.points;
     if (pts.length <= drawnPoints) return;
+    // 補畫段直接套用「視窗 canvas」的變換（內容座標扣 scrollTop）；畫字中途
+    // scrollTop 不會變（畫字時不會同時捲動），重設只是自保。
+    const scale = canvas.width / Math.max(canvas.clientWidth, 1);
+    ctx!.setTransform(scale, 0, 0, scale, 0, -host.scrollTop * scale);
     const from = Math.max(0, drawnPoints - 1);
     ctx!.strokeStyle = active.color;
     ctx!.lineWidth = active.width;
@@ -415,11 +444,10 @@ export function createInkLayer(
     // 視窗／容器尺寸變了，文字排版可能跟著變：作廢 block 快取，redraw 時重算。
     invalidateBlocks();
     const cssW = Math.max(host.clientWidth, 1);
-    // 不能用 host.scrollHeight：canvas 自己是 host 的絕對定位子元素，會被算進去，
-    // 形成「canvas 越高 → scrollHeight 越大 → canvas 更高」的 feedback，
-    // Android WebView 還可能把整個 pane 捲到底，內容 therefore 看不到。
-    const content = host.querySelector('.preview-content') as HTMLElement | null;
-    const cssH = Math.max(host.clientHeight, content?.scrollHeight ?? host.scrollHeight, 1);
+    // canvas 只做成「一個視窗大」：以前撐到整份文件的高度，長文件的 backing
+    // bitmap 上萬 px 高（超過 GPU texture 上限 → 軟體光柵），畫一筆卡一秒、
+    // 還把系統記憶體吃爆。捲動由 onHostScroll 平移＋重畫可視範圍。
+    const cssH = Math.max(host.clientHeight, 1);
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     canvas.style.width = `${cssW}px`;
     canvas.style.height = `${cssH}px`;
@@ -429,6 +457,7 @@ export function createInkLayer(
       canvas.width = w;
       canvas.height = h;
     }
+    canvas.style.transform = `translateY(${host.scrollTop}px)`;
     redraw();
   }
 
@@ -516,6 +545,9 @@ export function createInkLayer(
     // 任何新的觸控都先中止上一輪的慣性捲動，避免慣性和新輸入疊加。
     stopFling();
     if (!writeMode || hand) return;
+    // 落筆前把 block 快取作廢：排版可能在上次 relayout 後又變了（字型/圖片載入完），
+    // 快取過期 = 起筆整筆錯位。每筆起點重查一次（一次 querySelectorAll），畫字途中仍吃快取。
+    invalidateBlocks();
     // 筆落下時清掉任何殘留的手指追蹤，避免上一輪漏收 pointerup 的點在筆結束後突然 pan。
     if (e.pointerType === 'pen') pan.clear();
     // 自由輸入模式：第二指落下＝使用者想捲動，不落墨。
@@ -817,6 +849,7 @@ export function createInkLayer(
     getWidth: () => penWidth,
     destroy() {
       stopFling();
+      host.removeEventListener('scroll', onHostScroll);
       window.removeEventListener('load', invalidateOnLoad, true);
       void saveQueue.dispose();
       canvas.remove();

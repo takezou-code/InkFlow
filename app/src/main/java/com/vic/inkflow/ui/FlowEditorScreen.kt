@@ -737,6 +737,32 @@ fun FlowEditorScreen(
         if (aiSource != 1) loadApiModels()
     }
 
+    // ── 自動選站：目前來源打得通就留著，打不通才換（Basalt 優先，再試 NVIDIA）──
+    // 開文件後背景探測一次；結果只反映在頂欄（模型鈕／模型清單），不跳任何訊息。
+    var aiAutoProbed by remember(docId) { mutableStateOf(false) }
+    LaunchedEffect(aiAutoProbed) {
+        if (aiAutoProbed || aiSource == 1) return@LaunchedEffect
+        aiAutoProbed = true
+        val current = aiSource
+        val basalt = LocalAiConfig.read(prefs)
+        val nvidia = nvidiaLocalAiConfig(prefs)
+        if (!basalt.ready && !nvidia.ready) return@LaunchedEffect
+        val currentOk = when (current) {
+            2 -> nvidia.ready && LocalAiClient.listModels(nvidia).isSuccess
+            else -> basalt.ready && LocalAiClient.listModels(basalt).isSuccess
+        }
+        if (currentOk) return@LaunchedEffect
+        val target = when {
+            basalt.ready && LocalAiClient.listModels(basalt).isSuccess -> 0
+            nvidia.ready && LocalAiClient.listModels(nvidia).isSuccess -> 2
+            else -> null
+        }
+        // 使用者在探測期間手動選了站就不搶。
+        if (target != null && target != current && aiSource == current) {
+            aiSource = target
+        }
+    }
+
     fun chooseApiModel(model: String) {
         apiConfig = apiConfig.copy(model = model)
         prefs.edit()

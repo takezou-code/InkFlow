@@ -305,6 +305,7 @@ body[data-mode="write"] .ink-space {
   top: 0;
   z-index: 2;
   touch-action: none; /* 平板手寫時不要被捲動／縮放手勢搶走（TOUCH_CONTRACT） */
+  will-change: transform; /* 隨捲動 translateY（inkLayer 設定），只占一個視窗大 */
 }
 
 /* 「僅觸控筆」模式：筆照畫，手指要能捲動；不能再用 touch-action:none。 */
