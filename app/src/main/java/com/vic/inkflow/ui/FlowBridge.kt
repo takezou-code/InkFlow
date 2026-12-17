@@ -65,7 +65,13 @@ class FlowBridge(
         failedJson: String,
         length: Int,
         error: String?
-    ) -> Unit = { _, _, _, _, _ -> }
+    ) -> Unit = { _, _, _, _, _ -> },
+    private val onAiPreviewDone: (
+        applied: Int,
+        failedJson: String,
+        length: Int,
+        error: String?
+    ) -> Unit = { _, _, _, _ -> }
 ) {
 
     @JavascriptInterface
@@ -168,6 +174,16 @@ class FlowBridge(
                         args.optString(2, "[]"),
                         args.optInt(3, -1),
                         args.optText(4)
+                    )
+                    ok()
+                }
+                // webui → 原生：inline diff 預覽結束（逐段決策完／全部套用／放棄）。
+                "aiPreviewDone" -> {
+                    onAiPreviewDone(
+                        args.optInt(0, 0),
+                        args.optString(1, "[]"),
+                        args.optInt(2, -1),
+                        args.optText(3)
                     )
                     ok()
                 }

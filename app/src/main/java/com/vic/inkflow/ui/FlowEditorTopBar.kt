@@ -114,6 +114,8 @@ internal fun FlowEditorTopBar(
     aiModelName: String = "",
     aiModels: List<String> = emptyList(),
     aiModelsLoading: Boolean = false,
+    /** 模型清單拉不到（連線失敗／沒有模型）：在頂欄原位顯示「無法使用」，不跳 Toast。 */
+    aiModelsError: String? = null,
     onPickAiModel: (String) -> Unit = {},
     onRefreshAiModels: () -> Unit = {},
     /** 網頁站：圈選中？ */
@@ -375,34 +377,53 @@ internal fun FlowEditorTopBar(
             //    網頁站放送文件／圈選／讀取三顆小鈕（照 PDF 工具列匯入鈕的位置）。
             if (aiOpen && aiSource != 1) {
                 Box(Modifier.widthIn(max = 190.dp)) {
-                    GlassTextButton(
-                        text = aiModelName.ifBlank { "選擇模型" }.let {
+                    // 拉不到模型就在原位說「模型無法使用」＋短原因；不再跳全畫面 Toast。
+                    val modelLabel = when {
+                        aiModelsError != null -> "模型無法使用"
+                        else -> aiModelName.ifBlank { "選擇模型" }.let {
                             if (it.length > 22) it.take(22) + "…" else it
-                        },
+                        }
+                    }
+                    GlassTextButton(
+                        text = modelLabel,
                         onClick = { modelMenu = true },
-                        color = MaterialTheme.colorScheme.primary
+                        color = if (aiModelsError != null) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        }
                     )
                     SolidGlassMenu(
                         expanded = modelMenu,
                         onDismissRequest = { modelMenu = false },
                         isDark = isDarkTheme
                     ) {
-                        if (aiModels.isEmpty()) {
-                            GlassMenuItem(
-                                text = if (aiModelsLoading) "載入中…" else "沒有模型（點重新整理）",
-                                isDark = isDarkTheme,
-                                onClick = { modelMenu = false }
-                            )
-                        } else {
-                            aiModels.forEach { m ->
+                        when {
+                            aiModelsError != null -> {
                                 GlassMenuItem(
-                                    text = if (m == aiModelName) "✓ $m" else m,
+                                    text = "無法取得模型：$aiModelsError（按 🔄 重試）",
                                     isDark = isDarkTheme,
-                                    onClick = {
-                                        onPickAiModel(m)
-                                        modelMenu = false
-                                    }
+                                    onClick = { modelMenu = false }
                                 )
+                            }
+                            aiModels.isEmpty() -> {
+                                GlassMenuItem(
+                                    text = if (aiModelsLoading) "載入中…" else "沒有模型（點重新整理）",
+                                    isDark = isDarkTheme,
+                                    onClick = { modelMenu = false }
+                                )
+                            }
+                            else -> {
+                                aiModels.forEach { m ->
+                                    GlassMenuItem(
+                                        text = if (m == aiModelName) "✓ $m" else m,
+                                        isDark = isDarkTheme,
+                                        onClick = {
+                                            onPickAiModel(m)
+                                            modelMenu = false
+                                        }
+                                    )
+                                }
                             }
                         }
                     }

@@ -512,3 +512,61 @@ body[data-chrome="native"] #workspace {
 body[data-chrome="native"][data-mode="write"] .preview-content {
   padding-top: 16px;
 }
+
+
+/* ── AI 編輯提案的文件內 inline diff（紅刪綠增＋逐段採用/捨棄）─────────────
+   裝飾由 src/ai/inlineDiff.ts 掛上；顏色用 GitHub diff 同一票：刪除紅、新增綠，
+   深淺色都靠半透明疊在文字上，不寫死主題。 */
+.cm-ai-diff-del {
+  background: rgba(248, 81, 73, 0.22);
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+  border-radius: 2px;
+}
+
+.cm-ai-diff-add {
+  background: rgba(63, 185, 80, 0.13);
+  border: 1px solid rgba(63, 185, 80, 0.4);
+  border-radius: 8px;
+  margin: 6px 0;
+  padding: 8px 10px;
+}
+
+.cm-ai-diff-add-body {
+  white-space: pre-wrap;
+  font-family: inherit;
+  font-size: inherit;
+}
+
+.cm-ai-diff-bar {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.cm-ai-diff-btn {
+  border: 1px solid var(--divider);
+  background: transparent;
+  color: var(--status-fg);
+  border-radius: 999px;
+  padding: 3px 12px;
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.cm-ai-diff-btn.ok {
+  border-color: rgba(63, 185, 80, 0.6);
+  color: #1a7f37;
+  font-weight: 600;
+}
+
+.cm-ai-diff-btn.no {
+  color: var(--status-fg);
+}
+
+@media (prefers-color-scheme: dark) {
+  .cm-ai-diff-btn.ok {
+    color: #3fb950;
+  }
+}

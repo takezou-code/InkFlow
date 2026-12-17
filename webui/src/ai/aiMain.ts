@@ -228,8 +228,24 @@ function messageElement(m: AiMessage, animateEnter = false): HTMLElement {
     note.className = 'ai-edit-note';
     note.textContent = m.applied
       ? '編輯提案（已套用）— 長按可撤回'
-      : '編輯提案 — 在抽屜上方逐段檢視';
+      : '編輯提案 — 已攤在文件上（紅刪綠增），可逐段採用';
     bubble.appendChild(note);
+    if (!m.applied) {
+      // 預覽被放棄／離開過預覽：從逐字稿一鍵回到文件上的 inline diff。
+      const preview = document.createElement('button');
+      preview.type = 'button';
+      preview.className = 'ai-retry';
+      preview.textContent = '預覽編輯';
+      preview.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        try {
+          window.aiChatBridge?.action(m.id, 'preview');
+        } catch {
+          // dev 瀏覽器沒有原生橋。
+        }
+      });
+      bubble.appendChild(preview);
+    }
     // 對話模式可能「說明＋區塊」混著回；區塊由提案卡呈現，這裡只留說明。
     const prose = stripEditBlocks(m.content);
     if (prose) {

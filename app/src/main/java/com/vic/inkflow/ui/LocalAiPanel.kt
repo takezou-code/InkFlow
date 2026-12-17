@@ -21,11 +21,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -39,8 +37,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -99,6 +101,8 @@ internal fun LocalAiPanel(
     readSelection: suspend () -> String,
     onAppend: (String) -> Unit,
     onApplyEdits: (editsJson: String, label: String) -> Unit,
+    /** 編輯提案改走「文件內 inline diff」：面板把提案 JSON 交給編輯器層進預覽（收抽屜＋底部操作列）。 */
+    onPreviewEdits: (editsJson: String) -> Unit = {},
     onPersist: (LocalChatMessage) -> Unit,
     onMarkApplied: (LocalChatMessage) -> Unit,
     onDeleteAssistantAfter: (Long) -> Unit,
@@ -160,16 +164,14 @@ internal fun LocalAiPanel(
     }
     var showConversations by remember { mutableStateOf(false) }
     var showContextPopover by remember { mutableStateOf(false) }
+    // ⋯ 用錨定下拉選單（不再跳全螢幕對話框）：menuConversation 是展開中那一列；
+    // confirmingDelete＝選單已進入「確認刪除」第二步；改名直接在列上原地編輯。
     var menuConversation by remember {
         mutableStateOf<com.vic.inkflow.data.FlowAiConversationEntity?>(null)
     }
-    var renamingConversation by remember {
-        mutableStateOf<com.vic.inkflow.data.FlowAiConversationEntity?>(null)
-    }
+    var confirmingDelete by remember { mutableStateOf(false) }
+    var renamingId by remember { mutableStateOf<Long?>(null) }
     var renamingText by remember { mutableStateOf("") }
-    var deletingConversation by remember {
-        mutableStateOf<com.vic.inkflow.data.FlowAiConversationEntity?>(null)
-    }
     /** 自動壓縮產生的前情提要（DB 保存，逐字稿頂端以合成訊息呈現）。 */
     var summaryText by remember { mutableStateOf<String?>(null) }
     var compactionJob by run.compactionJobState
@@ -642,9 +644,9 @@ internal fun LocalAiPanel(
         onDeleteMessages(removed)
     }
 
-    val proposal = messages.lastOrNull { it.kind == "edit" && !it.editsJson.isNullOrBlank() }
-    var proposalDoc by remember(proposal?.editsJson) { mutableStateOf<String?>(null) }
-    var hiddenProposal by remember { mutableStateOf<String?>(null) }
+    // 編輯提案：自動進「文件內 inline diff」預覽的觸發在編輯器層（FlowEditorScreen）——
+    // 面板的 remember 會隨抽屜開關重置，放在這裡會「重開抽屜又被收走」。面板只負責
+    // 逐字稿裡「預覽編輯」按鈕的手動重開（onAction "preview"）。
 
     /** 新對話：清畫面、換一段新的；舊對話留在清單裡（刪除是清單裡的明確動作）。 */
     fun clearConversation() {
@@ -656,23 +658,13 @@ internal fun LocalAiPanel(
         includeFullDoc = true
         selection = ""
         input = ""
-        hiddenProposal = null
         status = null
         showConversations = false
         showContextPopover = false
+        menuConversation = null
+        confirmingDelete = false
+        renamingId = null
         onNewConversation()
-    }
-    val proposalBlocks = remember(proposal?.editsJson) {
-        proposal?.editsJson?.let { FlowEditBlocks.decode(it) } ?: emptyList()
-    }
-    // 提案卡有就顯示（不再看模式分頁；模式已合併）。
-    val proposalVisible = proposal != null &&
-        proposalBlocks.isNotEmpty() && hiddenProposal != proposal.editsJson
-
-    LaunchedEffect(proposal?.editsJson, proposalVisible) {
-        if (proposalVisible) {
-            proposalDoc = runCatching { readDoc() }.getOrDefault("")
-        }
     }
 
     val currentTitle = conversations.firstOrNull { it.id == conversationId }?.title
@@ -784,6 +776,11 @@ internal fun LocalAiPanel(
                             val m = messages.firstOrNull { it.chatId() == id }
                             if (m != null && m.content.isNotBlank()) onAppend(m.content)
                         }
+                        // 提案卡已改成文件內 inline diff：逐字稿的「預覽編輯」回到預覽模式。
+                        "preview" -> {
+                            val m = messages.firstOrNull { it.chatId() == id }
+                            if (m?.editsJson != null) onPreviewEdits(m.editsJson!!)
+                        }
                     }
                 },
                 onCopy = { text -> copyToClipboard(text) },
@@ -878,49 +875,6 @@ internal fun LocalAiPanel(
                             )
                         }
                     }
-            }
-        }
-
-        if (proposalVisible) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 300.dp)
-                    .padding(horizontal = 8.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "編輯提案",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f)
-                    )
-                    GlassTextButton(
-                        text = "收起",
-                        onClick = { hiddenProposal = proposal?.editsJson },
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(bottom = 4.dp)
-                ) {
-                    FlowEditProposal(
-                        blocks = proposalBlocks,
-                        docText = proposalDoc.orEmpty(),
-                        isDarkTheme = isDarkTheme,
-                        alreadyApplied = proposal?.applied == true,
-                        onApply = { indices ->
-                            val chosen = indices.mapNotNull { proposalBlocks.getOrNull(it) }
-                            if (chosen.isNotEmpty()) {
-                                onApplyEdits(FlowEditBlocks.encode(chosen), "local-edit")
-                                proposal?.let { onMarkApplied(it) }
-                            }
-                        }
-                    )
-                }
             }
         }
 
@@ -1102,71 +1056,15 @@ internal fun LocalAiPanel(
         exit = slideOutHorizontally(tween(180), targetOffsetX = { -it }) + fadeOut(tween(120)),
         modifier = Modifier.align(Alignment.CenterStart)
     ) {
+        // 沒有頂欄（標題／X／「新對話」都拿掉）：點外面遮罩即關閉，「新對話」固定在清單底部，
+        // ⋯ 用錨定下拉選單——不再跳全螢幕對話框。
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.surface)
                 .clickable { }
-                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .padding(horizontal = 8.dp, vertical = 10.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "對話",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f)
-                )
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
-                        .clickable {
-                            showConversations = false
-                            clearConversation()
-                        }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Add,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = "新對話",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                Spacer(Modifier.width(4.dp))
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .clickable { showConversations = false },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = "關閉對話清單",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-            Spacer(Modifier.height(6.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-            )
-            Spacer(Modifier.height(4.dp))
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -1177,188 +1075,210 @@ internal fun LocalAiPanel(
                         text = "還沒有舊對話\n送出第一則訊息後，這裡會開始累積。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 16.dp)
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 16.dp)
                     )
                 }
                 conversations.forEach { conversation ->
                     val selected = conversation.id == currentId
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 2.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(
-                                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                                else Color.Transparent
+                    if (renamingId == conversation.id) {
+                        // 原地改名：列變成輸入框＋確定／取消，不跳全螢幕對話框。
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = renamingText,
+                                onValueChange = { renamingText = it },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
                             )
-                            .clickable {
-                                showConversations = false
-                                if (conversation.id != currentId) {
-                                    stop()
-                                    compactionJob?.cancel()
-                                    messages.clear()
-                                    summaryText = null
-                                    hiddenProposal = null
-                                    status = null
-                                    onSwitchConversation(conversation.id)
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        val newName = renamingText.trim()
+                                        val id = conversation.id
+                                        renamingId = null
+                                        if (newName.isNotEmpty()) {
+                                            scope.launch {
+                                                onRenameConversation(id, newName)
+                                                conversations = runCatching {
+                                                    readConversations()
+                                                }.getOrDefault(emptyList())
+                                            }
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = "確定改名",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .clickable { renamingId = null },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "取消改名",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                    else Color.Transparent
+                                )
+                                .clickable {
+                                    showConversations = false
+                                    menuConversation = null
+                                    confirmingDelete = false
+                                    renamingId = null
+                                    if (conversation.id != currentId) {
+                                        stop()
+                                        compactionJob?.cancel()
+                                        messages.clear()
+                                        summaryText = null
+                                        status = null
+                                        onSwitchConversation(conversation.id)
+                                    }
+                                }
+                                .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = conversation.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(vertical = 10.dp)
+                            )
+                            Box {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            confirmingDelete = false
+                                            menuConversation = conversation
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.MoreVert,
+                                        contentDescription = "對話選項",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                // 錨定在 ⋯ 上的小選單：改名／刪除兩步確認，全程不離開側欄。
+                                SolidGlassMenu(
+                                    expanded = menuConversation?.id == conversation.id,
+                                    onDismissRequest = {
+                                        menuConversation = null
+                                        confirmingDelete = false
+                                    },
+                                    isDark = isDarkTheme
+                                ) {
+                                    if (!confirmingDelete) {
+                                        GlassMenuItem(
+                                            text = "改名",
+                                            icon = Icons.Outlined.Edit,
+                                            isDark = isDarkTheme
+                                        ) {
+                                            renamingId = conversation.id
+                                            renamingText = conversation.title
+                                            menuConversation = null
+                                        }
+                                        GlassMenuItem(
+                                            text = "刪除這段對話…",
+                                            icon = Icons.Outlined.DeleteOutline,
+                                            isDark = isDarkTheme
+                                        ) {
+                                            confirmingDelete = true
+                                        }
+                                    } else {
+                                        GlassMenuItem(
+                                            text = "確認刪除（無法復原）",
+                                            icon = Icons.Outlined.Delete,
+                                            isDark = isDarkTheme
+                                        ) {
+                                            val id = conversation.id
+                                            menuConversation = null
+                                            confirmingDelete = false
+                                            scope.launch {
+                                                onDeleteConversation(id)
+                                                conversations = runCatching {
+                                                    readConversations()
+                                                }.getOrDefault(emptyList())
+                                            }
+                                        }
+                                        GlassMenuItem(text = "取消", isDark = isDarkTheme) {
+                                            menuConversation = null
+                                            confirmingDelete = false
+                                        }
+                                    }
                                 }
                             }
-                            .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = conversation.title,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(vertical = 10.dp)
-                        )
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .clickable { menuConversation = conversation },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.MoreVert,
-                                contentDescription = "對話選項",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
-                            )
                         }
                     }
                 }
             }
+            Spacer(Modifier.height(8.dp))
+            // 「新對話」固定在清單底部：整寬膠囊，按了直接開新的一段（舊對話保留在清單）。
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                    .clickable {
+                        showConversations = false
+                        renamingId = null
+                        clearConversation()
+                    }
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Add,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "新對話",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
         }
     }
     } // 外層 Box
-
-    // ── 對話清單的動作（M6）：⋯ 選單 → 改名／刪除（刪除要二次確認）─────────────
-    AnimatedDialog(visible = menuConversation != null) {
-        menuConversation?.let { target ->
-            GlassDialogCustom(
-                onDismissRequest = { menuConversation = null },
-                isDark = isDarkTheme,
-                title = { Text(target.title) },
-                text = {
-                    Column {
-                        GlassTextButton(
-                            text = "改名",
-                            onClick = {
-                                renamingConversation = target
-                                renamingText = target.title
-                                menuConversation = null
-                            },
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        GlassTextButton(
-                            text = "刪除這段對話（含逐字稿與摘要）",
-                            onClick = {
-                                deletingConversation = target
-                                menuConversation = null
-                            },
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
-                },
-                buttons = {
-                    GlassTextButton(
-                        text = "取消",
-                        onClick = { menuConversation = null },
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            )
-        }
-    }
-
-    AnimatedDialog(visible = renamingConversation != null) {
-        renamingConversation?.let { target ->
-            GlassDialogCustom(
-                onDismissRequest = { renamingConversation = null },
-                isDark = isDarkTheme,
-                title = { Text("對話改名") },
-                text = {
-                    Column {
-                        OutlinedTextField(
-                            value = renamingText,
-                            onValueChange = { renamingText = it },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                },
-                buttons = {
-                    GlassTextButton(
-                        text = "取消",
-                        onClick = { renamingConversation = null },
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    GlassTextButton(
-                        text = "確定",
-                        onClick = {
-                            val newName = renamingText.trim()
-                            if (newName.isNotEmpty()) {
-                                scope.launch {
-                                    onRenameConversation(target.id, newName)
-                                    conversations = runCatching {
-                                        readConversations()
-                                    }.getOrDefault(emptyList())
-                                }
-                            }
-                            renamingConversation = null
-                        },
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            )
-        }
-    }
-
-    AnimatedDialog(visible = deletingConversation != null) {
-        deletingConversation?.let { target ->
-            GlassDialogCustom(
-                onDismissRequest = { deletingConversation = null },
-                isDark = isDarkTheme,
-                title = { Text("刪除「${target.title}」？") },
-                text = {
-                    Text(
-                        text = "這段對話的逐字稿、提案卡與前情提要都會一起刪除，動作無法復原。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                },
-                buttons = {
-                    GlassTextButton(
-                        text = "取消",
-                        onClick = { deletingConversation = null },
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    GlassTextButton(
-                        text = "刪除",
-                        onClick = {
-                            scope.launch {
-                                onDeleteConversation(target.id)
-                                conversations = runCatching {
-                                    readConversations()
-                                }.getOrDefault(emptyList())
-                            }
-                            deletingConversation = null
-                        },
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-            )
-        }
-    }
 }
 
 /**

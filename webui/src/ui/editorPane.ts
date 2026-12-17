@@ -5,6 +5,7 @@ import { redo as cmRedo, undo as cmUndo } from '@codemirror/commands';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { forcedTheme } from './themeOverride';
 import { planEdits, type EditBlock, type EditApplyResult } from '../core/editPlan';
+import { inlineDiffExtension } from '../ai/inlineDiff';
 
 export type { EditBlock, EditApplyResult };
 
@@ -49,6 +50,8 @@ export function createEditorPane(parent: HTMLElement): EditorPane {
     doc: '',
     extensions: [
       basicSetup,
+      // AI 編輯提案的文件內 inline diff（紅刪綠增＋逐段採用/捨棄）；平時 hunks 空集合零成本。
+      inlineDiffExtension,
       themeCompartment.of(themeFor(isDark())),
       placeholder('開始寫…（支援 $行內數學$、$$區塊數學$$）'),
       EditorView.lineWrapping,

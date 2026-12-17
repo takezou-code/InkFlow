@@ -391,6 +391,16 @@ fun FlowEditorScreen(
     var appendPendingId by remember { mutableStateOf<String?>(null) }
     val appendResult = remember { mutableStateOf<AppendResult?>(null) }
 
+    // ── 編輯提案的「文件內 inline diff」預覽 ─────────────────────────────────
+    // 提案出現時 LocalAiPanel 呼叫 [previewAiEdits]：webui 在 CodeMirror 上掛
+    // 紅刪綠增的裝飾與逐段採用／捨棄按鈕；抽屜收起，這裡只留底部操作列。
+    // 結束（aiPreviewDone）後由下面的 LaunchedEffect 收尾（要等 markAiApplied 宣告）。
+    var aiReviewActive by remember { mutableStateOf(false) }
+    var aiReviewPlanned by remember { mutableIntStateOf(0) }
+    var aiPreviewJson by remember { mutableStateOf<String?>(null) }
+    var aiPreviewDone by remember { mutableStateOf<Triple<Int, String, Int>?>(null) }
+    var aiPreviewError by remember { mutableStateOf<String?>(null) }
+
     // ── 原生頂欄狀態（由 webui 的 inkState / flowStats 通知驅動）──────────────
     var writeMode by remember { mutableStateOf(true) }
     var inkTool by remember { mutableStateOf("pen") }
@@ -453,6 +463,16 @@ fun FlowEditorScreen(
                             "沒有套用任何段落${failedHint(failedJson)}",
                             canUndo = false
                         )
+                    }
+                }
+            },
+            onAiPreviewDone = { applied, failedJson, length, error ->
+                Handler(Looper.getMainLooper()).post {
+                    aiReviewActive = false
+                    if (error != null) {
+                        aiPreviewError = error
+                    } else {
+                        aiPreviewDone = Triple(applied, failedJson, length)
                     }
                 }
             }
@@ -688,28 +708,25 @@ fun FlowEditorScreen(
     }
     var apiModels by remember { mutableStateOf<List<String>>(emptyList()) }
     var apiModelsLoading by remember { mutableStateOf(false) }
+    /** 模型清單拉不到的原因：在頂欄模型鈕原位顯示「模型無法使用」，不跳 Toast。 */
+    var apiModelsError by remember { mutableStateOf<String?>(null) }
 
     fun loadApiModels() {
         if (apiModelsLoading) return
         val cfg = apiConfig
         if (!cfg.ready) return
         apiModelsLoading = true
+        apiModelsError = null
         scope.launch {
             LocalAiClient.listModels(cfg).fold(
                 onSuccess = { list ->
                     apiModels = list
                     apiModelsLoading = false
-                    if (list.isEmpty()) {
-                        android.widget.Toast.makeText(
-                            context, "伺服器沒有可用模型", android.widget.Toast.LENGTH_SHORT
-                        ).show()
-                    }
+                    if (list.isEmpty()) apiModelsError = "伺服器沒有可用模型"
                 },
                 onFailure = { e ->
                     apiModelsLoading = false
-                    android.widget.Toast.makeText(
-                        context, "連線失敗：${e.message}", android.widget.Toast.LENGTH_SHORT
-                    ).show()
+                    apiModelsError = e.message?.take(60) ?: "連線失敗"
                 }
             )
         }
@@ -892,6 +909,33 @@ fun FlowEditorScreen(
             val result = decodeJsString(raw)
             if (result.isNotEmpty()) {
                 appendNotice = AppendNotice(false, "套用編輯失敗：$result", canUndo = false)
+            }
+        }
+    }
+
+    /**
+     * 編輯提案改走「文件內 inline diff」預覽：webui 在 CodeMirror 掛紅刪綠增裝飾與
+     * 逐段按鈕，回傳可套用段數；>0 才收抽屜、開底部審閱列，0 段就地說明原因。
+     */
+    fun previewAiEdits(editsJson: String) {
+        val script = "window.inkPreviewEdits&&window.inkPreviewEdits(" +
+            JSONObject.quote(editsJson) + ")"
+        webViewHolder[0]?.evaluateJavascript(script) { raw ->
+            val result = decodeJsString(raw)
+            val planned = runCatching {
+                JSONObject(result).optInt("planned", 0)
+            }.getOrDefault(0)
+            if (planned > 0) {
+                aiPreviewJson = editsJson
+                aiReviewPlanned = planned
+                aiReviewActive = true
+                showAi = false
+            } else {
+                appendNotice = AppendNotice(
+                    false,
+                    "提案無法套用：在目前文件裡找不到要改的段落（文件可能已經改過）",
+                    canUndo = false
+                )
             }
         }
     }
@@ -1127,6 +1171,7 @@ fun FlowEditorScreen(
                 aiModelName = apiConfig.model,
                 aiModels = apiModels,
                 aiModelsLoading = apiModelsLoading,
+                aiModelsError = apiModelsError,
                 onPickAiModel = { chooseApiModel(it) },
                 onRefreshAiModels = { loadApiModels() },
                 aiWebPickMode = aiPickMode,
@@ -1229,6 +1274,48 @@ fun FlowEditorScreen(
                 }
             }
 
+            // 提案出現 → 自動進 inline diff 預覽。放在編輯器層（不是面板）：
+            // 面板的 remember 隨抽屜開關重置，放那裡會「重開抽屜又立刻被收走」。
+            // autoPreviewedJson 記住已送的提案：放棄後不自動重開，想再看走逐字稿的
+            // 「預覽編輯」按鈕；換對話或新提案（editsJson 變了）才會再自動進預覽。
+            val latestProposalJson = localAiMessages.lastOrNull {
+                it.kind == "edit" && !it.editsJson.isNullOrBlank() && !it.applied
+            }?.editsJson
+            var autoPreviewedJson by remember { mutableStateOf<String?>(null) }
+            LaunchedEffect(latestProposalJson) {
+                if (latestProposalJson != null && latestProposalJson != autoPreviewedJson) {
+                    autoPreviewedJson = latestProposalJson
+                    previewAiEdits(latestProposalJson)
+                }
+            }
+
+            // inline diff 預覽收尾：bridge 在背景執行緒回報，等 markAiApplied 可用後在這裡處理。
+            LaunchedEffect(aiPreviewDone, aiPreviewError) {
+                aiPreviewError?.let { error ->
+                    aiPreviewError = null
+                    appendNotice = AppendNotice(false, "套用失敗：$error", canUndo = false)
+                }
+                val done = aiPreviewDone
+                if (done != null) {
+                    aiPreviewDone = null
+                    val (applied, _, length) = done
+                    if (applied > 0) {
+                        val message = localAiMessages.lastOrNull {
+                            it.kind == "edit" && it.editsJson == aiPreviewJson
+                        }
+                        if (message != null) markAiApplied(message)
+                        appendNotice = AppendNotice(
+                            true,
+                            "已套用 $applied 段編輯（全文 $length 字，可復原）",
+                            canUndo = true
+                        )
+                    } else {
+                        appendNotice = AppendNotice(false, "提案已結束，文件未變更", canUndo = false)
+                    }
+                    aiPreviewJson = null
+                }
+            }
+
             FlowAiDrawer(
                 visible = showAi,
                 onClose = { showAi = false },
@@ -1252,6 +1339,7 @@ fun FlowEditorScreen(
                     }
                 },
                 onApplyEdits = { editsJson, _ -> applyAiEdits(editsJson) },
+                onPreviewEdits = { previewAiEdits(it) },
                 onPersistMessage = { persistAiMessage(it) },
                 onMarkApplied = { markAiApplied(it) },
                 onDeleteAssistantAfter = { id ->
@@ -1356,6 +1444,37 @@ fun FlowEditorScreen(
     // 返回鍵先關抽屜，不要直接離開文件。
     if (showAi) {
         BackHandler { showAi = false }
+    }
+
+    // 編輯提案審閱列：提案以 inline diff 攤在文件上（紅刪綠增＋逐段按鈕），
+    // 這裡只給「全部套用／放棄」兩個動作；逐段決策完 webui 會主動回報收掉。
+    if (aiReviewActive) {
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(start = 16.dp, end = 16.dp, bottom = 72.dp)
+                .fauxGlassPanel(isDarkTheme, ShapeLg)
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "編輯提案 $aiReviewPlanned 處在文件上",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.width(10.dp))
+            GlassTextButton(
+                text = "全部套用",
+                onClick = { evalJs("window.inkPreviewAcceptAll&&window.inkPreviewAcceptAll()") },
+                color = MaterialTheme.colorScheme.primary
+            )
+            Spacer(Modifier.width(2.dp))
+            GlassTextButton(
+                text = "放棄",
+                onClick = { evalJs("window.inkPreviewDiscard&&window.inkPreviewDiscard()") },
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 
     // 寫入結果提示（含可見的復原）：浮在編輯區底部，6 秒後自動消失。

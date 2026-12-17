@@ -256,14 +256,30 @@ export function createInkLayer(
     return host.getBoundingClientRect().top - host.scrollTop;
   }
 
+  /**
+   * blockBoxes 的快取。box 是「內容座標」（origin 已扣掉捲動），捲動不會改變它，
+   * 只有 Markdown 重排（relayout）、canvas 換尺寸、換文件才會變。
+   * 畫字的 hot path（每個 pointermove）以前每幀都 querySelectorAll＋逐節點
+   * getBoundingClientRect——長文件幾百個 block，每幀幾百次 layout 查詢＝手寫變頓。
+   */
+  let blocksCache: BlockBox[] | null = null;
+  function invalidateBlocks(): void {
+    blocksCache = null;
+  }
+  // 圖片／字型非同步載入完會改變排版（relayout 不會被呼叫）：用 capture 的 load
+  // 事件把快取作廢。capture 階段連不冒泡的資源事件也收得到。
+  const invalidateOnLoad = (): void => invalidateBlocks();
+  window.addEventListener('load', invalidateOnLoad, true);
+
   /** 把有 data-ink-anchor 的元素轉成內容座標的 box。 */
   function blockBoxes(): BlockBox[] {
+    if (blocksCache) return blocksCache;
     const ol = originLeft();
     const ot = originTop();
     const nodes = Array.from(
       host.querySelectorAll<HTMLElement>('[data-ink-anchor], [data-source-line]')
     );
-    return nodes.map((n) => {
+    blocksCache = nodes.map((n) => {
       const r = n.getBoundingClientRect();
       return {
         key: n.dataset.inkAnchor ?? '',
@@ -274,6 +290,7 @@ export function createInkLayer(
         bottom: r.bottom - ot,
       };
     });
+    return blocksCache;
   }
 
   // 落庫序列化：一次只寫一筆，同一份文件飛行中的舊快照被新快照取代（見 saveQueue.ts）。
@@ -329,9 +346,38 @@ export function createInkLayer(
     const blocks = blockBoxes();
     for (const s of strokes) drawStroke(s, resolveBox(s, blocks));
     if (active) drawStroke(active, activeBox);
+    drawnPoints = active ? active.points.length : 0;
+  }
+
+  /**
+   * 畫到目前為止，active 這一筆已經上 canvas 的點數（redraw 之後與實際畫面同步）。
+   * 畫字的每個 pointermove 只「補畫新增的段」，不再整片 clear＋重畫全部筆跡——
+   * 整片重畫的成本隨筆跡數線性成長，寫到後來一頁幾百筆時每幀都全畫＝越寫越頓。
+   * 收筆（finishStroke）照舊整片重畫一次，把接縫與每點寬度整理乾淨。
+   */
+  let drawnPoints = 0;
+
+  function drawActiveTail(): void {
+    if (!active) return;
+    const pts = active.points;
+    if (pts.length <= drawnPoints) return;
+    const from = Math.max(0, drawnPoints - 1);
+    ctx!.strokeStyle = active.color;
+    ctx!.lineWidth = active.width;
+    ctx!.lineCap = 'round';
+    ctx!.lineJoin = 'round';
+    ctx!.beginPath();
+    ctx!.moveTo(activeBox.left + pts[from].dx, activeBox.top + pts[from].dy);
+    for (let i = from + 1; i < pts.length; i++) {
+      ctx!.lineTo(activeBox.left + pts[i].dx, activeBox.top + pts[i].dy);
+    }
+    ctx!.stroke();
+    drawnPoints = pts.length;
   }
 
   function resize(): void {
+    // 視窗／容器尺寸變了，文字排版可能跟著變：作廢 block 快取，redraw 時重算。
+    invalidateBlocks();
     const cssW = Math.max(host.clientWidth, 1);
     // 不能用 host.scrollHeight：canvas 自己是 host 的絕對定位子元素，會被算進去，
     // 形成「canvas 越高 → scrollHeight 越大 → canvas 更高」的 feedback，
@@ -351,6 +397,8 @@ export function createInkLayer(
   }
 
   function relayout(): void {
+    // Markdown 重排後 block 位置全變：作廢快取再重算（畫字 hot path 靠這份快取）。
+    invalidateBlocks();
     const blocks = blockBoxes();
     let changed = false;
     strokes = strokes.map((s) => {
@@ -570,7 +618,7 @@ export function createInkLayer(
         w: Math.max(0.15, pressureWeight(e) * velocityW),
       });
     }
-    redraw();
+    drawActiveTail();
   });
 
   canvas.addEventListener('pointerup', (e: PointerEvent) => {
@@ -692,6 +740,7 @@ export function createInkLayer(
   function setDocId(next: string): void {
     if (next === currentDocId) return;
     stopFling();
+    invalidateBlocks();
     currentDocId = next;
     strokes = [];
     undoStack = [];
@@ -728,6 +777,7 @@ export function createInkLayer(
     getWidth: () => penWidth,
     destroy() {
       stopFling();
+      window.removeEventListener('load', invalidateOnLoad, true);
       void saveQueue.dispose();
       canvas.remove();
       toolbar.remove();

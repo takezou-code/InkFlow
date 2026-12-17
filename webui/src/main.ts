@@ -12,6 +12,7 @@ import { setupSyncScroll } from './ui/syncScroll';
 import { applyForcedTheme } from './ui/themeOverride';
 import { createInkLayer } from './ink/inkLayer';
 import { AiApplyGuard } from './ai/aiApplyGuard';
+import { createInlineDiff } from './ai/inlineDiff';
 import { LocalStrokeStore } from './ink/strokeStore';
 import { NativeStrokeStore } from './ink/nativeStrokeStore';
 
@@ -141,10 +142,10 @@ async function main() {
     if (!current) return;
     // 匯出用編輯器當下內容，不是最後一次落庫的版本。
     const doc = { ...current, markdown: editor.getDoc() };
-    if (typeof window.flowBridge?.call === 'function') {
-      window.flowBridge.call(
-        JSON.stringify({ method: 'exportMarkdown', args: [doc.title, doc.markdown] })
-      );
+    // 有原生橋就交給殼層存檔（Android 分享面板、Windows 另存對話框）；
+    // 只有純瀏覽器才退回 blob 下載。
+    if (isNativeBridgeAvailable()) {
+      notifyNative('exportMarkdown', [doc.title, doc.markdown]);
       return;
     }
     downloadDoc(doc);
@@ -324,6 +325,50 @@ async function main() {
     return result.applied;
   };
 
+  // ── AI 編輯提案的「文件內 inline diff」預覽 ─────────────────────────────
+  // 殼層呼叫 inkPreviewEdits 掛上紅刪綠增＋逐段採用/捨棄；審閱列（全部套用/放棄）
+  // 由原生畫，走 inkPreviewAcceptAll / inkPreviewDiscard。逐段決策到零（或一次全收/
+  // 放棄）時回報 aiPreviewDone，殼層才收審閱列並把提案訊息標成已套用。
+  const inlineDiff = createInlineDiff(editor.view, (applied, _total, previewFailedJson) => {
+    if (applied > 0) {
+      aiApplyGuard.markApplied();
+      session.edit(editor.getDoc());
+      void session
+        .flush()
+        .then((doc) =>
+          notifyNative('aiPreviewDone', [applied, previewFailedJson, doc.markdown.length])
+        )
+        .catch((err) =>
+          notifyNative('aiPreviewDone', [
+            applied,
+            previewFailedJson,
+            -1,
+            err instanceof Error ? err.message : String(err),
+          ])
+        );
+    } else {
+      notifyNative('aiPreviewDone', [0, previewFailedJson, editor.getDoc().length]);
+    }
+  });
+  win.inkPreviewEdits = (editsJson: string) => {
+    let blocks: Array<{ search: string; replace: string }> = [];
+    try {
+      const parsed = JSON.parse(String(editsJson ?? '[]'));
+      if (Array.isArray(parsed)) {
+        blocks = parsed.map((b) => ({
+          search: String(b?.search ?? ''),
+          replace: String(b?.replace ?? ''),
+        }));
+      }
+    } catch {
+      // 格式錯誤當作 0 段；殼層收到 planned=0 會就地說明。
+    }
+    const result = inlineDiff.show(blocks);
+    return JSON.stringify({ planned: result.planned, failed: result.failed });
+  };
+  win.inkPreviewAcceptAll = () => inlineDiff.acceptAll();
+  win.inkPreviewDiscard = () => inlineDiff.discard();
+
   downloadBtn?.addEventListener('click', () => exportMarkdownNow());
 
   const reRender = () => {
@@ -358,6 +403,8 @@ async function main() {
   });
 
   editor.setDoc(openedDoc.markdown);
+  // 載入新文件時舊的 inline diff 預覽一律作廢（座標是舊文件的，留著只會畫錯位置）。
+  inlineDiff.discard();
   reRender();
   statusBar.setSaveState('saved');
   editor.focus();

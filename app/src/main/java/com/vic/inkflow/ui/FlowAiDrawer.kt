@@ -87,6 +87,8 @@ internal fun FlowAiDrawer(
     readSelection: suspend () -> String,
     onAppendMarkdown: (String) -> Unit,
     onApplyEdits: (editsJson: String, label: String) -> Unit,
+    /** 編輯提案進「文件內 inline diff」預覽（抽屜會被編輯器層收起）。 */
+    onPreviewEdits: (editsJson: String) -> Unit = {},
     onPersistMessage: (LocalChatMessage) -> Unit,
     onMarkApplied: (LocalChatMessage) -> Unit,
     onDeleteAssistantAfter: (Long) -> Unit,
@@ -241,6 +243,7 @@ internal fun FlowAiDrawer(
                             readSelection = readSelection,
                             onAppend = onAppendMarkdown,
                             onApplyEdits = onApplyEdits,
+                            onPreviewEdits = onPreviewEdits,
                             onPersist = onPersistMessage,
                             onMarkApplied = onMarkApplied,
                             onDeleteAssistantAfter = onDeleteAssistantAfter,
