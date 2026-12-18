@@ -155,6 +155,7 @@ object DesktopSync {
                     val target = File(dest, "${UUID.randomUUID()}.pdf")
                     try {
                         var offset = 0L
+                        var complete = false
                         target.outputStream().buffered().use { fileOut ->
                             while (true) {
                                 sendOnly(
@@ -163,11 +164,22 @@ object DesktopSync {
                                 )
                                 // 幀上限住在 SyncWire（共用線格式）：壞掉/惡意的長度前綴
                                 // 不能讓我們一次配置數 GB。
+                                // 只有伺服器送出的空帧才代表「檔案結束」；readFrame 回 null 是連線中斷
+                                // （或標頭被截斷），不能當成功，否則半截 PDF 會被當成完整檔匯入。
                                 val chunk = SyncWire.readFrame(input) ?: break
-                                if (chunk.isEmpty()) break
+                                if (chunk.isEmpty()) {
+                                    complete = true
+                                    break
+                                }
                                 fileOut.write(chunk)
                                 offset += chunk.size
                             }
+                        }
+                        if (!complete) {
+                            DebugLog.w("Sync", "pulled $name incomplete ($offset bytes), discarded")
+                            target.delete()
+                            skipped++
+                            continue
                         }
                         if (offset == 0L) { target.delete(); skipped++; continue }
                         val localDoc = pdfs.importFile(target, name, null)
