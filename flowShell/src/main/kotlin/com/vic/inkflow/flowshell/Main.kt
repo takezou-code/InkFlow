@@ -5,7 +5,9 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -135,21 +137,10 @@ fun main(args: Array<String>) {
         pdfAnnotationRepository, pdfOps, db = serialDb
     )
 
-    // 3) JCEF（windowed）——在主視窗出現前完成安裝/啟動，失敗就明確報錯
-    try {
-        CefHost.ensureStarted()
-    } catch (e: Exception) {
-        JOptionPane.showMessageDialog(
-            null,
-            "JCEF 初始化失敗：${e.message}\n\n（natives 從安裝包內置，無需下載；請檢查磁碟空間與防毒軟體攔截）",
-            "InkFlow Flow",
-            JOptionPane.ERROR_MESSAGE
-        )
-        ipc?.close()
-        serialDb.close()
-        guard.close()
-        exitProcess(1)
-    }
+    // 3) JCEF（windowed）不再擋在視窗前面：視窗先出，文件引擎在背景初始化
+    //    （見 ShellApp 的 cefReady）。這裡只記錄起點給啟動量測。
+    val processStart = ProcessHandle.current().info().startInstant().orElse(null)
+        ?.toEpochMilli() ?: System.currentTimeMillis()
 
     val workspaceStore = WorkspaceStore()
     val startup = workspaceStore.load()
@@ -206,6 +197,7 @@ fun main(args: Array<String>) {
                 initialPdfUri = initialPdfUri,
                 initialFiles = initialFiles,
                 incoming = incoming,
+                processStart = processStart,
                 exitRequested = pendingExit,
                 onExitConfirm = {
                     pendingExit = false
@@ -240,6 +232,7 @@ private fun FrameWindowScope.ShellApp(
     initialPdfUri: String?,
     initialFiles: List<String>,
     incoming: MutableSharedFlow<List<String>>,
+    processStart: Long,
     exitRequested: Boolean,
     onExitConfirm: () -> Unit,
     onExitCancel: () -> Unit,
@@ -253,6 +246,32 @@ private fun FrameWindowScope.ShellApp(
     var showAi by remember { mutableStateOf(System.getenv("INKFLOW_TEST_AI") == "1") }
     var showAbout by remember { mutableStateOf(false) }
     var palette by remember { mutableStateOf<PaletteMode?>(null) }
+
+    // ── 文件引擎（JCEF）背景初始化 ──────────────────────────────
+    // 視窗與原生 chrome 先畫，CEF 在背景載入完成後才掛上 webview；
+    // 冷啟動因此不必等 Chromium 解壓／初始化。
+    var cefReady by remember { mutableStateOf(false) }
+    var cefError by remember { mutableStateOf<String?>(null) }
+    var cefAttempt by remember { mutableStateOf(0) }
+    LaunchedEffect(cefAttempt) {
+        cefError = null
+        val started = System.currentTimeMillis()
+        val result = withContext(Dispatchers.IO) { runCatching { CefHost.ensureStarted() } }
+        result.onSuccess {
+            cefReady = true
+            DebugLog.w(
+                "Perf",
+                "cef ready in ${System.currentTimeMillis() - started}ms " +
+                    "(since process start ${System.currentTimeMillis() - processStart}ms)"
+            )
+        }.onFailure {
+            cefError = it.message ?: "JCEF 初始化失敗"
+            DebugLog.w("Perf", "cef init failed: ${it.message}")
+        }
+    }
+    LaunchedEffect(Unit) {
+        DebugLog.w("Perf", "window composed (since process start ${System.currentTimeMillis() - processStart}ms)")
+    }
     // 關閉未存檔分頁前的確認（原生對話框，不用 web 的 beforeunload）。
     var pendingClose by remember { mutableStateOf<String?>(null) }
     // 原生側欄 → 書庫網頁內頁（home／folders／favorites／trash）。
@@ -634,6 +653,9 @@ private fun FrameWindowScope.ShellApp(
                                     isDarkTheme = dark,
                                     settings = settings,
                                     tokens = tokens,
+                                    cefReady = cefReady,
+                                    cefError = cefError,
+                                    onRetryCef = { cefAttempt++ },
                                     onOpenDoc = { id, kind -> openDoc(id, kind) },
                                     onOpenSettings = { showSettings = true },
                                     onToggleTheme = { toggleTheme() },
@@ -644,13 +666,19 @@ private fun FrameWindowScope.ShellApp(
                                 )
                             }
                             if (showAi && !overlay) {
-                                AiPanel(
-                                    onBack = { showAi = false },
-                                    initialPrompt = aiPrompt,
-                                    reply = aiReply,
-                                    rpc = rpc,
-                                    modifier = Modifier.width(420.dp).fillMaxHeight()
-                                )
+                                Box(Modifier.width(420.dp).fillMaxHeight()) {
+                                    if (cefReady) {
+                                        AiPanel(
+                                            onBack = { showAi = false },
+                                            initialPrompt = aiPrompt,
+                                            reply = aiReply,
+                                            rpc = rpc,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        WebLoading(cefError) { cefAttempt++ }
+                                    }
+                                }
                             }
                         }
 
@@ -807,6 +835,34 @@ private fun FrameWindowScope.ShellApp(
     }
 }
 
+/** 文件引擎（JCEF）還在背景初始化時的內容區；失敗可重試。 */
+@Composable
+private fun WebLoading(error: String?, onRetry: () -> Unit) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            if (error == null) {
+                androidx.compose.material3.CircularProgressIndicator()
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    "正在準備文件引擎…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Text("文件引擎啟動失敗", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    error,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
+                TextButton(onClick = onRetry) { Text("重試") }
+            }
+        }
+    }
+}
+
 /**
  * 分頁內容區：所有分頁都保持組成，非作用中只縮成 0 大小。
  * 這是「切分頁不重建 JCEF」的關鍵。
@@ -822,6 +878,9 @@ private fun TabHost(
     isDarkTheme: Boolean,
     settings: AppSettings,
     tokens: String,
+    cefReady: Boolean,
+    cefError: String?,
+    onRetryCef: () -> Unit,
     onOpenDoc: (String, String) -> Unit,
     onOpenSettings: () -> Unit,
     onToggleTheme: () -> Unit,
@@ -836,7 +895,9 @@ private fun TabHost(
             if (!active && tab.id !in visited) continue
             key(tab.id) {
                 Box(Modifier.then(if (active) Modifier.fillMaxSize() else Modifier.size(0.dp))) {
-                    when (tab.kind) {
+                    if (!cefReady) {
+                        WebLoading(cefError, onRetryCef)
+                    } else when (tab.kind) {
                         TabKind.LIBRARY -> LibraryPane(
                             rpc = rpc,
                             isDarkTheme = isDarkTheme,
