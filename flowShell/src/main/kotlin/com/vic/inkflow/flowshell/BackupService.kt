@@ -1,6 +1,7 @@
 package com.vic.inkflow.flowshell
 
 import java.io.File
+import java.io.IOException
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -47,21 +48,55 @@ object BackupService {
         }.onFailure { DebugLog.w("Backup", it) }
     }
 
+    /**
+     * 還原上限：正常備份是 DB＋PDF，壓縮比個位數；100 倍與 8 GiB 硬上限
+     * 擋的是 zip bomb（幾 MB 解出上百 GB 把磁碟灌爆）。
+     */
+    private const val MAX_RESTORE_BYTES = 8L * 1024 * 1024 * 1024
+    private const val MAX_COMPRESSION_RATIO = 100L
+    private const val RESTORE_COPY_BUFFER = 64 * 1024
+
     /** 回傳解出來的 DB 檔案（Main 負責關庫→覆寫→重啟）；其餘檔案直接就地還原。 */
     fun restore(file: File): File? {
         val staging = File(FlowDb.inkflowDir, ".restore-${System.currentTimeMillis()}").apply { mkdirs() }
-        ZipInputStream(file.inputStream().buffered()).use { zip ->
-            var entry: ZipEntry?
-            while (zip.nextEntry.also { entry = it } != null) {
-                val e = entry ?: continue
-                if (e.isDirectory) continue
-                val safe = e.name.replace("\\", "/").removePrefix("/")
-                if (safe.contains("..")) continue
-                val dest = File(if (safe == "inkflow.db") staging else FlowDb.inkflowDir, safe)
-                dest.parentFile.mkdirs()
-                dest.outputStream().use { out -> zip.copyTo(out) }
-                zip.closeEntry()
+        val limit = minOf(
+            MAX_RESTORE_BYTES,
+            maxOf(64L * 1024 * 1024, file.length() * MAX_COMPRESSION_RATIO)
+        )
+        var total = 0L
+        try {
+            ZipInputStream(file.inputStream().buffered()).use { zip ->
+                var entry: ZipEntry?
+                while (zip.nextEntry.also { entry = it } != null) {
+                    val e = entry ?: continue
+                    if (e.isDirectory) continue
+                    val safe = e.name.replace("\\", "/").removePrefix("/")
+                    if (safe.contains("..")) continue
+                    val root = if (safe == "inkflow.db") staging else FlowDb.inkflowDir
+                    val dest = File(root, safe)
+                    // 絕對路徑（C:/…、//server/…）會讓 File(parent, child) 無視 parent。
+                    if (!dest.canonicalPath.startsWith(root.canonicalFile.path + File.separator)) {
+                        continue
+                    }
+                    dest.parentFile.mkdirs()
+                    dest.outputStream().use { out ->
+                        val buf = ByteArray(RESTORE_COPY_BUFFER)
+                        while (true) {
+                            val n = zip.read(buf)
+                            if (n <= 0) break
+                            total += n
+                            if (total > limit) {
+                                throw IOException("備份檔解壓超過上限（疑似 zip bomb）")
+                            }
+                            out.write(buf, 0, n)
+                        }
+                    }
+                    zip.closeEntry()
+                }
             }
+        } catch (t: Throwable) {
+            staging.deleteRecursively()
+            throw t
         }
         val db = File(staging, "inkflow.db")
         DebugLog.w("Backup", "restored from ${file.path}, db=${db.isFile}")
