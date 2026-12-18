@@ -21,6 +21,8 @@ import com.vic.inkflow.util.AndroidImageDecoder
 import com.vic.inkflow.util.AndroidPdfEngine
 import com.vic.inkflow.util.PageRaster
 import com.vic.inkflow.util.PdfManager
+import com.vic.inkflow.util.ShapeGeometry
+import com.vic.inkflow.util.ShapeType
 import com.vic.inkflow.util.ThumbnailCacheManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -379,21 +381,25 @@ class DocumentViewModel(
                     val isHL = swp.stroke.isHighlighter
                     // paint.alpha 會蓋掉顏色自帶的 alpha → 一般筆要把它還回去
                     val colorAlpha = swp.stroke.color ushr 24
-                    if (swp.stroke.shapeType != null) {
+                    val shapeType = ShapeGeometry.parseType(swp.stroke.shapeType)
+                    if (shapeType != null) {
                         shapePaint.color = swp.stroke.color
                         shapePaint.strokeWidth = swp.stroke.strokeWidth
                         shapePaint.alpha = if (isHL) (255 * HIGHLIGHTER_ALPHA).toInt() else colorAlpha
                         shapePaint.xfermode = if (isHL) android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.MULTIPLY) else null
                         val r = android.graphics.RectF(swp.stroke.boundsLeft, swp.stroke.boundsTop, swp.stroke.boundsRight, swp.stroke.boundsBottom)
-                        when (swp.stroke.shapeType) {
-                            "RECT"  -> canvas.drawRect(r, shapePaint)
-                            "OVAL"  -> canvas.drawOval(r, shapePaint)
-                            "LINE", "ARROW" -> if (swp.points.size >= 2) {
+                        when (shapeType) {
+                            ShapeType.RECT   -> canvas.drawRect(r, shapePaint)
+                            ShapeType.CIRCLE -> canvas.drawOval(r, shapePaint)
+                            ShapeType.LINE, ShapeType.ARROW -> if (swp.points.size >= 2) {
                                 val p0 = swp.points.first(); val p1 = swp.points.last()
                                 canvas.drawLine(p0.x, p0.y, p1.x, p1.y, shapePaint)
                             }
                         }
                     } else {
+                        if (swp.stroke.shapeType != null) {
+                            android.util.Log.w("InkFlowThumb", "unknown shapeType '${swp.stroke.shapeType}' — falling back to freehand")
+                        }
                         // 自由筆：跟畫布同一份**包絡路徑**（`:shared` 的 toComposePath）、
                         // 填色而不是描邊 —— 縮圖才會跟文件長一樣。
                         val path = swp.points.toComposePath().asAndroidPath()

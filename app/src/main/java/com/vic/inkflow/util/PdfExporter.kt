@@ -414,12 +414,13 @@ object PdfExporter {
         stream.setStrokingColor(color.red(), color.green(), color.blue())
         stream.setLineWidth(scaledSW)
 
-        when (s.shapeType) {
-            "RECT" -> {
+        val shapeType = ShapeGeometry.parseType(s.shapeType)
+        when (shapeType) {
+            ShapeType.RECT -> {
                 stream.addRect(pdfLeft, pdfBottom, pdfWidth, pdfHeight)
                 stream.stroke()
             }
-            "CIRCLE", "OVAL" -> {
+            ShapeType.CIRCLE -> {
                 // Approximate ellipse with 4 cubic Bézier arcs (κ ≈ 0.5523).
                 val cx = pdfLeft + pdfWidth  / 2f
                 val cy = pdfBottom + pdfHeight / 2f
@@ -433,7 +434,7 @@ object PdfExporter {
                 stream.curveTo(cx - rx, cy + k * ry, cx - k * rx, cy + ry, cx, cy + ry)
                 stream.closeAndStroke()
             }
-            "LINE", "ARROW" -> {
+            ShapeType.LINE, ShapeType.ARROW -> {
                 val pts = stroke.points
                 if (pts.size >= 2) {
                     // Convert to PDF space before drawing (Y-flipped, scaled).
@@ -444,10 +445,25 @@ object PdfExporter {
                     stream.moveTo(pdfP0x, pdfP0y)
                     stream.lineTo(pdfP1x, pdfP1y)
                     stream.stroke()
-                    if (s.shapeType == "ARROW") {
+                    if (shapeType == ShapeType.ARROW) {
                         // Pass PDF-space coords; drawArrowHeadPdf no longer needs pageHeight.
                         drawArrowHeadPdf(stream, pdfP0x, pdfP0y, pdfP1x, pdfP1y, scaledSW)
                     }
+                }
+            }
+            else -> {
+                // 不認得的 shapeType：不要靜默消失；記錄並以兩端點直線保底。
+                if (s.shapeType != null) {
+                    android.util.Log.w(
+                        "PdfExporter",
+                        "drawShape: unknown shapeType '${s.shapeType}' — falling back to line"
+                    )
+                }
+                val pts = stroke.points
+                if (pts.size >= 2) {
+                    stream.moveTo(pts.first().x * ratioX, pageHeight - pts.first().y * ratioY)
+                    stream.lineTo(pts.last().x * ratioX, pageHeight - pts.last().y * ratioY)
+                    stream.stroke()
                 }
             }
         }
@@ -544,7 +560,9 @@ object PdfExporter {
             val pdfY = pageHeight - ann.modelY * ratioY - pdfH
 
             stream.drawImage(imgXObj, pdfX, pdfY, pdfW, pdfH)
-        } catch (_: Exception) { /* skip on any rendering failure */ }
+        } catch (e: Exception) {
+            android.util.Log.w("PdfExporter", "text annotation render failed; skipped", e)
+        }
     }
 
     private fun drawImageAnnotation(
@@ -592,7 +610,9 @@ object PdfExporter {
             } else {
                 stream.drawImage(imgXObj, pdfX, pdfY, pdfW, pdfH)
             }
-        } catch (_: Exception) { /* skip unreadable images */ }
+        } catch (e: Exception) {
+            android.util.Log.w("PdfExporter", "image annotation render failed; skipped", e)
+        }
     }
 
     /**

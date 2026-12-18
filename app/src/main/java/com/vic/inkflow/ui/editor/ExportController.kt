@@ -18,6 +18,8 @@ import com.vic.inkflow.ui.measureTextWidth
 import com.vic.inkflow.ui.textAlignOffsetModel
 import com.vic.inkflow.ui.wrapTextLines
 import com.vic.inkflow.util.PageRaster
+import com.vic.inkflow.util.ShapeGeometry
+import com.vic.inkflow.util.ShapeType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
@@ -235,17 +237,21 @@ internal class ExportController(
             strokePaint.alpha = if (isHL) (255 * 0.4f).toInt() else 255
             strokePaint.xfermode = if (isHL) PorterDuffXfermode(PorterDuff.Mode.MULTIPLY) else null
 
-            if (swp.stroke.shapeType != null) {
+            val shapeType = ShapeGeometry.parseType(swp.stroke.shapeType)
+            if (shapeType != null) {
                 val r = RectF(swp.stroke.boundsLeft, swp.stroke.boundsTop, swp.stroke.boundsRight, swp.stroke.boundsBottom)
-                when (swp.stroke.shapeType) {
-                    "RECT"  -> fullCanvas.drawRect(r, strokePaint)
-                    "OVAL"  -> fullCanvas.drawOval(r, strokePaint)
-                    "LINE", "ARROW" -> if (swp.points.size >= 2) {
+                when (shapeType) {
+                    ShapeType.RECT   -> fullCanvas.drawRect(r, strokePaint)
+                    ShapeType.CIRCLE -> fullCanvas.drawOval(r, strokePaint)
+                    ShapeType.LINE, ShapeType.ARROW -> if (swp.points.size >= 2) {
                         val p0 = swp.points.first(); val p1 = swp.points.last()
                         fullCanvas.drawLine(p0.x, p0.y, p1.x, p1.y, strokePaint)
                     }
                 }
             } else {
+                if (swp.stroke.shapeType != null) {
+                    Log.w("InkFlowExport", "unknown shapeType '${swp.stroke.shapeType}' — falling back to freehand")
+                }
                 val pts = swp.points
                 if (pts.size >= 2) {
                     val path = Path()
