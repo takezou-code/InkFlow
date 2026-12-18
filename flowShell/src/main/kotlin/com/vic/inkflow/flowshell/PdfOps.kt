@@ -13,6 +13,9 @@ import org.apache.pdfbox.pdmodel.font.PDType1Font
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.UUID
 
 /**
@@ -244,8 +247,13 @@ class PdfOps(private val pdfs: PdfRepository) {
         // 先寫暫檔再替換，避免寫到一半壞掉原檔。
         val tmp = File(file.parentFile, "${file.name}.${System.nanoTime()}.tmp")
         tmp.writeBytes(result.toByteArray())
-        if (!file.delete()) throw FlowDocumentException("無法覆寫原 PDF：${file.path}")
-        if (!tmp.renameTo(file)) throw FlowDocumentException("無法套用新 PDF：${file.path}")
+        // 原子替換：不能先 delete 原檔再 rename——rename 失敗或行程在兩步之間死掉，文件就沒了。
+        try {
+            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        } catch (e: IOException) {
+            tmp.delete()
+            throw FlowDocumentException("寫回 PDF 失敗:${file.path} (${e.message})")
+        }
         DebugLog.w("PdfOps", "mutated ${file.name} size=${file.length()}")
         return Loader.loadPDF(file).use { it.numberOfPages }
     }
