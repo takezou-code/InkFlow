@@ -2,8 +2,19 @@
 <html lang="zh-Hant">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
     <title>InkFlow Flow 編輯器</title>
+    <script>
+      // 第一幀就套用殼層指定的主題：模組 JS 要等 HTML 解析完才跑，在那之前
+      // CSS 的 prefers-color-scheme 可能與 app 主題相反 → 打開文件先白閃一下。
+      (function () {
+        var t = new URLSearchParams(location.search).get('theme');
+        if (t === 'dark' || t === 'light') document.documentElement.dataset.theme = t;
+      })();
+    </script>
   </head>
   <body>
     <div id="app">
@@ -13,6 +24,12 @@
       </main>
       <footer id="status-bar"></footer>
     </div>
+    <script>
+      // 保險：模組載入失敗時也要顯示內容，不能讓 body 永遠停在 opacity:0。
+      setTimeout(function () {
+        document.body.dataset.loaded = 'ready';
+      }, 2000);
+    </script>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

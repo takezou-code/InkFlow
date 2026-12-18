@@ -188,6 +188,8 @@ export interface InlineDiffHandle {
   isActive(): boolean;
   /** 剩餘未決段數。 */
   pending(): number;
+  /** 依序跳到下一處（循環）；回傳 1-based 位置，0＝沒有待決段。 */
+  next(): number;
   /** 套用全部剩餘段；回傳累計已套用數。 */
   acceptAll(): number;
   /** 拆掉裝飾、結束預覽（不動文件）。 */
@@ -204,6 +206,8 @@ export function createInlineDiff(
   let applied = 0;
   let failedJson = '[]';
   let settled = true;
+  /** 「下一處」的游標（對 hunks 取模，逐段採用後自動落到還存在的段）。 */
+  let navCursor = 0;
 
   const settle = (): void => {
     if (settled) return;
@@ -255,15 +259,26 @@ export function createInlineDiff(
       total = hunks.length;
       applied = 0;
       settled = hunks.length === 0;
-      const effects: StateEffect<unknown>[] = [setEdits.of(hunks)];
-      if (hunks.length > 0) {
-        effects.push(EditorView.scrollIntoView(hunks[0].from, { y: 'center' }));
-      }
-      view.dispatch({ effects });
+      // 不自動跳轉：提案是突然出現的，硬把畫面拉到第一個 diff 會打斷閱讀
+      // （實機回報「Diff 自動跳轉」）。留在使用者的位置，要跳由審閱列自己做。
+      navCursor = 0;
+      view.dispatch({ effects: setEdits.of(hunks) });
       return { planned: hunks.length, failed: failed.length };
     },
     isActive: () => state().hunks.length > 0,
     pending: () => state().hunks.length,
+    next(): number {
+      const hunks = state().hunks;
+      if (hunks.length === 0) return 0;
+      const i = navCursor % hunks.length;
+      navCursor = (i + 1) % hunks.length;
+      const h = hunks[i];
+      view.dispatch({
+        selection: { anchor: h.from },
+        effects: EditorView.scrollIntoView(h.from, { y: 'center' }),
+      });
+      return i + 1;
+    },
     acceptAll(): number {
       const hunks = state().hunks;
       if (hunks.length > 0) {

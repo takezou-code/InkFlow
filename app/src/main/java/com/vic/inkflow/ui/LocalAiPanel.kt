@@ -1,16 +1,28 @@
 package com.vic.inkflow.ui
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
@@ -25,24 +37,27 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -60,14 +75,26 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.vic.inkflow.ai.AiRunBus
+import com.vic.inkflow.ai.AiRunService
 import com.vic.inkflow.ui.theme.ShapeLg
+import com.vic.inkflow.ui.theme.ShapeMd
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -83,6 +110,8 @@ internal class LocalAiRunState {
     var statusState = mutableStateOf<String?>(null)
     var jobState = mutableStateOf<Job?>(null)
     var compactionJobState = mutableStateOf<Job?>(null)
+    /** 這一輪開始的 wall-clock 毫秒數（0＝沒在跑）。面板關掉再開，計時從原點繼續，不歸零。 */
+    var startedAtState = mutableStateOf(0L)
 }
 
 /**
@@ -144,6 +173,11 @@ internal fun LocalAiPanel(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    // Android 13+ 的通知權限：AI 在背景執行時那則通知需要它。
+    // 拒絕不影響前景執行，只是看不到進度／停止通知。
+    val notificationPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
     // 切站（apiConfig 換值）就換設定；模型清單由編輯器層拉（頂欄下拉用），面板不再自己拉。
     var config by remember(apiConfig) { mutableStateOf(apiConfig ?: LocalAiConfig.read(prefs)) }
     var input by remember { mutableStateOf("") }
@@ -152,6 +186,7 @@ internal fun LocalAiPanel(
     var sending by run.sendingState
     var status by run.statusState
     var job by run.jobState
+    var startedAt by run.startedAtState
     // 對話模式預設自動讀文件（AI 自己看內容回答／產生編輯），不想附可以關掉。
     var includeFullDoc by remember { mutableStateOf(true) }
     var fullDocChars by remember { mutableStateOf(0) }
@@ -315,6 +350,22 @@ internal fun LocalAiPanel(
         fun placeholderIndex(): Int = messages.indexOfFirst { it.id == placeholder.id }
         sending = true
         status = null
+        // 執行列的計時原點：面板關掉再開也從這個時間算起。
+        startedAt = System.currentTimeMillis()
+        // 背景執行：前景服務讓 process 在切 app／鎖螢幕時不被凍結或殺掉。
+        // 通知「停止」也叫回這裡（run 仍由 UI 層持有，服務只是殼）。
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED && !prefs.getBoolean("ai_notif_asked", false)
+        ) {
+            prefs.edit().putBoolean("ai_notif_asked", true).apply()
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        val runTitle = messages.lastOrNull { it.role == "user" && it.content.isNotBlank() }
+            ?.content?.trim()?.replace('\n', ' ')?.take(28).orEmpty()
+        AiRunBus.onStop = { stop() }
+        AiRunService.start(context, runTitle, "正在思考…")
+        prefs.edit().putString(AiRunBus.KEY_IN_FLIGHT, conversationId.toString()).apply()
         job = scope.launch {
             var lastUi = 0L
             val content = StringBuilder()
@@ -364,6 +415,7 @@ internal fun LocalAiPanel(
                         // 進度不再寫狀態小字：每一步直接進逐字稿的步驟列，使用者看得到真實動作。
                         reasoning.appendLine(label)
                         push(force = true)
+                        AiRunService.update(context, runTitle, aiPhaseText(label))
                     }
                     val doneIndex = placeholderIndex()
                     val hasProposals = result.edits.isNotEmpty() || result.newDoc != null
@@ -500,6 +552,9 @@ internal fun LocalAiPanel(
                             push()
                         }
                         is LocalAiEvent.Delta -> {
+                            if (content.isEmpty()) {
+                                AiRunService.update(context, runTitle, "正在寫回答…")
+                            }
                             content.append(event.text)
                             push()
                         }
@@ -572,7 +627,11 @@ internal fun LocalAiPanel(
             } catch (t: CancellationException) {
                 val idx = placeholderIndex()
                 if (idx >= 0) {
-                    messages[idx] = messages[idx].copy(streaming = false)
+                    messages[idx] = messages[idx].copy(
+                        streaming = false,
+                        // 停了卻沒有任何回答：留一句可重試的說明，不要一個空白氣泡。
+                        error = if (content.isBlank()) "已停止" else messages[idx].error
+                    )
                 }
                 throw t
             } catch (t: Throwable) {
@@ -587,6 +646,8 @@ internal fun LocalAiPanel(
                 status = t.message
             } finally {
                 sending = false
+                AiRunService.stop(context)
+                prefs.edit().remove(AiRunBus.KEY_IN_FLIGHT).apply()
             }
         }
     }
@@ -725,6 +786,21 @@ internal fun LocalAiPanel(
                     modifier = Modifier.size(20.dp)
                 )
             }
+        }
+
+        // 執行列：只要這一輪還在跑就常駐在標頭下方（逐字稿捲到哪裡都看得到）。
+        // 明確回答「AI 到底有沒有在動」：目前動作、步數、經過時間，停止鈕也在手邊。
+        AnimatedVisibility(
+            visible = sending,
+            enter = fadeIn(tween(140)) + expandVertically(tween(160)),
+            exit = fadeOut(tween(120)) + shrinkVertically(tween(140))
+        ) {
+            AiRunBar(
+                isDarkTheme = isDarkTheme,
+                startedAt = startedAt,
+                reasoning = messages.lastOrNull()?.reasoning,
+                onStop = { stop() }
+            )
         }
 
         // 狀態／錯誤列：小卡片、最多兩行，不再是一條被裁掉的紅字。
@@ -933,106 +1009,221 @@ internal fun LocalAiPanel(
             }
         }
 
-        // 輸入區：有框的盒子，和逐字稿明顯分開。「帶入內容」是貼在外框左上角的徽章，
-        // 不佔輸入空間；點開是貼著輸入區的小浮層（不全螢幕）。送出鈕與輸入框等高置中。
+        // ── 輸入區（現代版）─────────────────────────────────────────────
+        // 一整塊輸入面：上方多行輸入（無框、無 M3 TextField 內距），下方動作列
+        //（帶入內容｜送出／停止）。執行中是「整個盒子」透一圈會呼吸的光暈，
+        // 不畫進度線、也不讓文字閃爍（動畫要連貫、不要看起來在抽動）。
+        var composerFocused by remember { mutableStateOf(false) }
+        val glowTransition = rememberInfiniteTransition(label = "composerGlow")
+        val glow by glowTransition.animateFloat(
+            initialValue = 0.25f,
+            targetValue = 0.65f,
+            animationSpec = infiniteRepeatable(
+                tween(1500, easing = FastOutSlowInEasing),
+                RepeatMode.Reverse
+            ),
+            label = "composerGlowAlpha"
+        )
+        val glowColor = MaterialTheme.colorScheme.primary
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp, vertical = 6.dp)
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
-                    .border(
-                        1.dp,
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
-                        RoundedCornerShape(22.dp)
-                    )
-                    .padding(start = 6.dp, end = 6.dp, top = 12.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-            androidx.compose.material3.TextField(
-                value = input,
-                onValueChange = { input = it },
-                placeholder = {
-                    Text(
-                        text = when {
-                            useAgent && includeProject && projectFolderId != null &&
-                                (chipProjectBlock?.sourceCount ?: 0) > 0 ->
-                                "問筆記的問題（AI 會自己搜尋講義）…"
-                            else -> "輸入訊息…"
-                        },
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                    )
-                },
-                maxLines = 4,
-                textStyle = MaterialTheme.typography.bodyMedium,
-                colors = androidx.compose.material3.TextFieldDefaults.colors(
-                    focusedContainerColor = Color.Transparent,
-                    unfocusedContainerColor = Color.Transparent,
-                    disabledContainerColor = Color.Transparent,
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent,
-                    disabledIndicatorColor = Color.Transparent,
-                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
-                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
-                    cursorColor = MaterialTheme.colorScheme.primary
-                ),
-                modifier = Modifier.weight(1f)
-            )
-            Crossfade(targetState = sending, label = "sendStop") { isSending ->
-                if (isSending) {
-                    ComposerChip(
-                        text = "停止",
-                        onClick = { stop() },
-                        active = true,
-                        color = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError
-                    )
-                } else {
-                    ComposerChip(
-                        text = "送出",
-                        onClick = { send() },
-                        enabled = input.isNotBlank() && config.ready,
-                        active = true,
-                        color = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    )
-                }
-            }
-            }
-            // 「帶入內容」徽章：貼在外框左上角的邊緣上，像標籤一樣掛在那裡。
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .offset(x = 14.dp, y = (-9).dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(
-                        if (showContextPopover) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
-                        } else {
-                            MaterialTheme.colorScheme.surface.copy(alpha = 0.95f)
+                    .drawBehind {
+                        // 只在執行中發光；glow／sending 都在 draw 階段讀取，
+                        // 動畫只會重畫，不會讓整個輸入區逐幀重組。
+                        if (!sending) return@drawBehind
+                        val radius = 24.dp.toPx()
+                        for (i in 1..4) {
+                            val spread = i * 1.7.dp.toPx()
+                            drawRoundRect(
+                                color = glowColor.copy(alpha = glow * 0.15f / i),
+                                topLeft = Offset(-spread, -spread),
+                                size = Size(size.width + spread * 2, size.height + spread * 2),
+                                cornerRadius = CornerRadius(radius + spread),
+                                style = Stroke(width = 1.7.dp.toPx())
+                            )
                         }
-                    )
+                    }
+                    .fauxGlassPanel(isDarkTheme, ShapeLg)
                     .border(
                         1.dp,
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                        RoundedCornerShape(999.dp)
+                        when {
+                            sending -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                            composerFocused -> MaterialTheme.colorScheme.primary.copy(alpha = 0.40f)
+                            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                        },
+                        ShapeLg
                     )
-                    .clickable { showContextPopover = !showContextPopover }
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 8.dp)
             ) {
-                Text(
-                    text = "帶入內容",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (showContextPopover) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
+                BasicTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { composerFocused = it.isFocused }
+                        .padding(horizontal = 2.dp, vertical = 2.dp),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        color = MaterialTheme.colorScheme.onSurface
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    maxLines = 6,
+                    decorationBox = { inner ->
+                        Box {
+                            if (input.isEmpty()) {
+                                // 閒置時提示輪播（每 6 秒一句）；執行中改顯示 agent 目前動作
+                                // ＋脈動點：「AI 到底有沒有在跑」在這裡也看得到。
+                                val baseHint = if (useAgent && includeProject && projectFolderId != null &&
+                                    (chipProjectBlock?.sourceCount ?: 0) > 0
+                                ) {
+                                    "問筆記的問題（AI 會自己搜尋講義）…"
+                                } else {
+                                    "輸入訊息…"
+                                }
+                                val tips = remember(baseHint) {
+                                    listOf(
+                                        baseHint,
+                                        "想改哪一段？直接說，我會提案修改",
+                                        "長按訊息可預覽或重新開啟編輯"
+                                    )
+                                }
+                                var tipIndex by remember { mutableStateOf(0) }
+                                LaunchedEffect(sending, input.isBlank()) {
+                                    if (sending || input.isNotBlank()) return@LaunchedEffect
+                                    while (true) {
+                                        delay(6_000)
+                                        tipIndex = (tipIndex + 1) % tips.size
+                                    }
+                                }
+                                val hint = if (sending) {
+                                    aiPhaseText(messages.lastOrNull()?.reasoning)
+                                } else {
+                                    tips[tipIndex % tips.size]
+                                }
+                                Crossfade(
+                                    targetState = hint,
+                                    animationSpec = tween(240),
+                                    label = "composerHint"
+                                ) { text ->
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (sending) {
+                                            AiWorkingDot()
+                                            Spacer(Modifier.width(6.dp))
+                                        }
+                                        Text(
+                                            text = text,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                .copy(alpha = 0.7f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                            inner()
+                        }
                     }
                 )
+
+                Spacer(Modifier.height(6.dp))
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    // 「帶入內容」：開啟中的上下文數量做成小徽章，不再是浮在框外的標籤。
+                    val activeContexts =
+                        (if (includeFullDoc) 1 else 0) +
+                            (if (includeProject && (chipProjectBlock?.sourceCount ?: 0) > 0) 1 else 0) +
+                            (if (selection.isNotBlank()) 1 else 0)
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                if (showContextPopover) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                }
+                            )
+                            .clickable { showContextPopover = !showContextPopover }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Tune,
+                            contentDescription = null,
+                            tint = if (showContextPopover) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "帶入內容",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (showContextPopover) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                        if (activeContexts > 0) {
+                            Spacer(Modifier.width(5.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(15.dp)
+                                    .background(MaterialTheme.colorScheme.primary, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = activeContexts.toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.weight(1f))
+
+                    // 送出／停止：一顆圓鈕，狀態用顏色與圖示分辨，不用文字擠輸入列。
+                    val canSend = input.isNotBlank() && config.ready
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    sending -> MaterialTheme.colorScheme.error
+                                    canSend -> MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                }
+                            )
+                            .clickable(enabled = sending || canSend) {
+                                if (sending) stop() else send()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Crossfade(targetState = sending, label = "sendStop") { isSending ->
+                            Icon(
+                                imageVector = if (isSending) Icons.Filled.Stop
+                                else Icons.Filled.ArrowUpward,
+                                contentDescription = if (isSending) "停止" else "送出",
+                                tint = when {
+                                    isSending -> MaterialTheme.colorScheme.onError
+                                    canSend -> MaterialTheme.colorScheme.onPrimary
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                },
+                                modifier = Modifier.size(if (isSending) 18.dp else 20.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -1321,46 +1512,129 @@ internal fun buildEditPrompt(doc: String, instruction: String): String = buildSt
  * 不用 GlassTextButton 的原因：它是要對話框用的、強制圓形裁切（CircleShape），
  * 套在輸入框旁邊的鈕上會變成「符號卡在圓裡」的怪樣子（2026-12-15 實測回報）。
  */
-@Composable
-private fun ComposerChip(
-    text: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    active: Boolean = false,
-    color: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.primary,
-    contentColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onPrimary
-) {
-    val filled = active && enabled
-    Box(
-        modifier = modifier
-            .height(38.dp)
-            .clip(RoundedCornerShape(999.dp))
-            .background(
-                when {
-                    filled -> color
-                    active -> color.copy(alpha = 0.16f)
-                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                }
-            )
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 16.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelLarge,
-            color = when {
-                filled -> contentColor
-                active -> color.copy(alpha = if (enabled) 1f else 0.45f)
-                else -> color.copy(alpha = if (enabled) 1f else 0.38f)
-            },
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center
-        )
+/**
+ * 執行列：agent 多步執行時的唯一「現在怎麼了」指標。
+ *
+ * 為什麼需要它：工具步驟只會在有新步驟時才動，等模型回覆的幾十秒裡逐字稿完全靜止，
+ * 使用者分不出「在跑」和「卡死」。這列常駐顯示目前動作＋步數＋經過時間，
+ * 計時原點存在 [LocalAiRunState]，面板關掉再開也不會歸零。
+ */
+/**
+ * 目前動作一句話：執行列與輸入列提示共用同一套判斷。
+ * 最後一行就是 agent 現在做的事：▸ 執行中的工具、✓/✗ 剛拿到結果（模型正在想下一步）、
+ * 其餘是模型思考文字。原生端的前綴契約見 RoomProjectCorpus.agentStepLabel。
+ */
+private fun aiPhaseText(reasoning: String?): String {
+    val lastLine = reasoning?.lineSequence()?.lastOrNull { it.isNotBlank() }?.trim()
+    return when {
+        lastLine == null -> "正在思考…"
+        lastLine.startsWith("▸") -> lastLine.removePrefix("▸").trim()
+        lastLine.startsWith("✓") || lastLine.startsWith("✗") -> "思考下一步…"
+        lastLine.startsWith("⚠") -> lastLine.removePrefix("⚠").trim()
+        else -> "正在思考…"
     }
 }
 
-/** 「帶入內容」浮層裡的一列開關：標題短名＋一句話說明＋Switch；失效時整列灰顯。 */
+@Composable
+private fun AiRunBar(
+    isDarkTheme: Boolean,
+    startedAt: Long,
+    reasoning: String?,
+    onStop: () -> Unit
+) {
+    var elapsedSec by remember(startedAt) {
+        mutableStateOf(
+            if (startedAt <= 0L) 0
+            else ((System.currentTimeMillis() - startedAt) / 1000).toInt().coerceAtLeast(0)
+        )
+    }
+    LaunchedEffect(startedAt) {
+        if (startedAt <= 0L) return@LaunchedEffect
+        while (true) {
+            elapsedSec = ((System.currentTimeMillis() - startedAt) / 1000).toInt().coerceAtLeast(0)
+            delay(500)
+        }
+    }
+
+    // 最後一行就是 agent 現在做的事：▸ 執行中的工具、✓/✗ 剛拿到結果（模型正在想下一步）、
+    // 其餘是模型思考文字。原生端的前綴契約見 RoomProjectCorpus.agentStepLabel。
+    val phase = aiPhaseText(reasoning)
+    val stepCount = reasoning?.lineSequence()?.count { it.startsWith("▸") } ?: 0
+    val elapsed = if (elapsedSec >= 60) "${elapsedSec / 60}m ${elapsedSec % 60}s" else "${elapsedSec}s"
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 3.dp)
+            .fauxGlassPanel(isDarkTheme, ShapeMd)
+            .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AiWorkingDot()
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "AI 正在工作",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Text(
+                text = phase,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (stepCount > 0) {
+            Text(
+                text = "$stepCount 步",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(
+            text = elapsed,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.width(6.dp))
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.error.copy(alpha = 0.12f))
+                .clickable(onClick = onStop),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Close,
+                contentDescription = "停止",
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+/** 執行中的脈動點：alpha 呼吸，讓「還有在動」一眼可見。 */
+@Composable
+private fun AiWorkingDot() {
+    val transition = rememberInfiniteTransition(label = "aiWorking")
+    val alpha by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
+        label = "aiWorkingAlpha"
+    )
+    Box(
+        modifier = Modifier
+            .size(9.dp)
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = alpha), CircleShape)
+    )
+}
+
 @Composable
 private fun ContextSwitchRow(
     title: String,

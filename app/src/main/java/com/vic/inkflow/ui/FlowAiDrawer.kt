@@ -2,11 +2,6 @@ package com.vic.inkflow.ui
 
 import android.content.SharedPreferences
 import android.widget.Toast
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -22,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -50,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -57,6 +54,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import com.vic.inkflow.ui.theme.ShapeLg
 
 /** AI 抽屜寬度（dp）存在 prefs；平板記住上次拖到多寬。 */
@@ -200,18 +200,28 @@ internal fun FlowAiDrawer(
             onShowWebProposalChange(false)
         }
 
-        AnimatedVisibility(
-            visible = visible,
-            enter = slideInHorizontally(initialOffsetX = { -it }) + fadeIn(),
-            exit = slideOutHorizontally(targetOffsetX = { -it }) + fadeOut(),
-            modifier = Modifier.align(Alignment.CenterStart)
+        // 抽屜常駐 composition、只做滑動＋淡出：網頁 AI 的 WebView 一旦離開 composition
+        // 就被丟掉，下次打開整個重載（白閃、草稿消失）。收起來時 active=false 讓它
+        // onPause 省電，但物件與頁面狀態留著，下次打開立刻回到原畫面。
+        val drawerOffset by animateDpAsState(
+            targetValue = if (visible) 0.dp else -(drawerWidth + 16.dp),
+            animationSpec = tween(220),
+            label = "aiDrawerOffset"
+        )
+        val drawerAlpha by animateFloatAsState(
+            targetValue = if (visible) 1f else 0f,
+            animationSpec = tween(if (visible) 160 else 120),
+            label = "aiDrawerAlpha"
+        )
+        Row(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .offset(x = drawerOffset)
+                .alpha(drawerAlpha)
+                .fillMaxHeight()
+                .width(drawerWidth)
+                .padding(vertical = 8.dp, horizontal = 8.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .width(drawerWidth)
-                    .padding(vertical = 8.dp, horizontal = 8.dp)
-            ) {
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -235,7 +245,11 @@ internal fun FlowAiDrawer(
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
 
                     if (source == 0 || source == 2) {
-                        LocalAiPanel(
+                        // 本地面板重建＝逐字稿 WebView 重新載入＝開啟時閃一下。
+                        // 第一次打開後就保持溫熱（之後開抽屜是瞬間），沒用過的人不多付記憶體。
+                        var localPanelWarm by remember { mutableStateOf(false) }
+                        LaunchedEffect(visible) { if (visible) localPanelWarm = true }
+                        if (visible || localPanelWarm) LocalAiPanel(
                             prefs = prefs,
                             isDarkTheme = isDarkTheme,
                             messages = localMessages,
@@ -291,7 +305,8 @@ internal fun FlowAiDrawer(
                                     hostOverride = aiHost,
                                     initialUrl = aiInitialUrl,
                                     onUrlChanged = onUrlChanged,
-                                    active = true,
+                                    // 收起時 onPause：省電但不丟頁面狀態。
+                                    active = visible,
                                     modifier = Modifier.fillMaxSize(),
                                     onClose = onClose
                                 )
@@ -412,7 +427,6 @@ internal fun FlowAiDrawer(
                         )
                     }
                 }
-            }
         }
     }
 }

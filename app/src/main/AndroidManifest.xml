@@ -20,6 +20,8 @@
     <!-- dataSync 前台服務（Android 14+ 把類型與權限拆開，兩者都要宣告）。 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Android 13+：AI 前景服務的進度／停止通知（被拒時服務仍可跑，只是沒有通知）。 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!--
         相機拍照走系統相機 App（ActivityResultContracts.TakePicture）。
@@ -72,6 +74,12 @@
         -->
         <service
             android:name=".sync.TabletSyncService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- AI 執行中的前景服務：切 app／鎖螢幕時 process 不被凍結或殺掉，通知可停止。 -->
+        <service
+            android:name=".ai.AiRunService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 

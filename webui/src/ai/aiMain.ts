@@ -3,6 +3,7 @@ import './aiStyles.css';
 import { renderFlowDoc } from '../flow/renderFlowDoc';
 import { applyForcedThemeAi } from './themeOverrideAi';
 import { stripEditBlocks } from './editBlocks';
+import { parseReasoning, toolIcon, type ActivityEntry } from './reasoning';
 
 /** 原生 AI 面板送進來的訊息形狀（與 LocalAiPanel 的 JSON 一致）。 */
 interface AiMessage {
@@ -163,73 +164,317 @@ function openPopMenuFor(
 }
 let emptyHint = '問 AI 任何問題；回覆可以寫入這份 Flow 文件。';
 
-function messageElement(m: AiMessage, animateEnter = false): HTMLElement {
-  const el = document.createElement('div');
-  el.className = `ai-msg ${m.role}${m.kind === 'edit' ? ' edit' : ''}${m.kind === 'summary' ? ' summary' : ''}` +
-    (animateEnter ? ' enter' : '');
-  el.dataset.id = m.id;
+// ── 逐字稿渲染 ──────────────────────────────────────────────────────────
+// 訊息元素只建立一次，之後原地更新（upsert 不再整塊 replaceWith）：
+// 整塊換掉會讓 CSS 動畫（思考 shimmer、工具轉圈）每次更新都重啟，看起來像卡住；
+// 原地更新也省掉每個 token 重建整棵 DOM 的成本。
 
-  const bubble = document.createElement('div');
-  bubble.className = 'ai-bubble';
+const ICONS: Record<string, string> = {
+  sparkle:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.9 9.35 6.1 13.6 7.45 9.35 8.8 8 13 6.65 8.8 2.4 7.45 6.65 6.1Z"/><path d="M12.6 10.8l.45 1.25 1.25.45-1.25.45-.45 1.25-.45-1.25-1.25-.45 1.25-.45Z"/></svg>',
+  tool:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.8 4.4 6 8l-3.2 3.6"/><path d="M8.4 11.6h4.8"/></svg>',
+  search:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.2"/><path d="m10.2 10.2 3 3"/></svg>',
+  read:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.8h5.2L12.2 5v9.2H4z"/><path d="M9.2 1.8V5h3"/><path d="M6 8h4.4M6 10.6h4.4"/></svg>',
+  list:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M6 4h7M6 8h7M6 12h7"/><circle cx="3.2" cy="4" r=".9" fill="currentColor" stroke="none"/><circle cx="3.2" cy="8" r=".9" fill="currentColor" stroke="none"/><circle cx="3.2" cy="12" r=".9" fill="currentColor" stroke="none"/></svg>',
+  edit:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.2 2.2 13.8 4.8 5.4 13.2 2.2 13.8l.6-3.2z"/></svg>',
+  create:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>',
+  check:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3.2 8.4 3 3 6.6-6.8"/></svg>',
+  x:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg>',
+  warn:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2 14 13H2z"/><path d="M8 6.4v3.2"/><path d="M8 11.6h.01"/></svg>',
+  chevron:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4.4 6.2 3.6 3.6 3.6-3.6"/></svg>',
+};
 
-  if (m.role === 'assistant' && m.reasoning) {
-    const details = document.createElement('details');
-    details.className = 'ai-reasoning' + (m.streaming && !m.content ? ' live' : '');
-    // 工具步驟常駐可見（像 OpenCode）：有步驟列就預設展開，跑完也看得到每一步做了什麼。
-    const stepCount = m.reasoning.split('\n').filter((l) => l.startsWith('▸')).length;
-    const hasSteps = stepCount > 0;
-    if ((m.streaming && !m.content) || hasSteps) details.open = true;
-    const summary = document.createElement('summary');
-    summary.textContent = hasSteps
-      ? m.streaming && !m.content
-        ? `執行中…（${stepCount} 步）`
-        : `工具步驟（${stepCount}）`
-      : m.streaming && !m.content
-        ? '思考中…'
-        : '思考過程';
-    const reasoning = document.createElement('div');
-    reasoning.className = 'ai-reasoning-body';
-    // 逐行渲染：▸ 呼叫、✓/✗ 結果、⚠ 警告各自成行（原生 agentStepLabel 的前綴契約）。
-    for (const line of m.reasoning.split('\n')) {
-      if (!line.trim()) continue;
-      const row = document.createElement('div');
-      if (line.startsWith('▸')) row.className = 'ai-step';
-      else if (line.startsWith('✓')) row.className = 'ai-step-result';
-      else if (line.startsWith('✗')) row.className = 'ai-step-result fail';
-      else if (line.startsWith('⚠')) row.className = 'ai-step-warn';
-      row.textContent = line;
-      reasoning.appendChild(row);
+function ico(name: string): HTMLElement {
+  const span = document.createElement('span');
+  span.className = 'ai-ico';
+  span.innerHTML = ICONS[name] ?? ICONS.tool;
+  return span;
+}
+
+function setText(el: HTMLElement, text: string): void {
+  if (el.textContent !== text) el.textContent = text;
+}
+
+// 氣泡內固定順序：活動卡 → 前情提要 → 正文 → 錯誤。用 data-part 定位，
+// 新增區塊時插在正確位置，不動到既有節點（動畫才不會重啟）。
+const PART_ORDER = ['activity', 'summary', 'body', 'error'] as const;
+type PartName = (typeof PART_ORDER)[number];
+
+function partOf(bubble: HTMLElement, name: PartName): HTMLElement | null {
+  return bubble.querySelector(`:scope > [data-part="${name}"]`);
+}
+
+function insertPart(bubble: HTMLElement, el: HTMLElement, name: PartName): void {
+  el.dataset.part = name;
+  const idx = PART_ORDER.indexOf(name);
+  let before: Element | null = null;
+  for (const later of PART_ORDER.slice(idx + 1)) {
+    const found = bubble.querySelector(`:scope > [data-part="${later}"]`);
+    if (found) {
+      before = found;
+      break;
     }
-    details.append(summary, reasoning);
-    bubble.appendChild(details);
+  }
+  bubble.insertBefore(el, before);
+}
+
+/**
+ * 「思考／工具」活動卡：一個 `<details>`，內容是依原文順序排的
+ * 思考段落＋工具時間軸。元素原地更新，所以執行中的 shimmer／轉圈不會被打斷。
+ */
+function createActivity(): HTMLDetailsElement {
+  const d = document.createElement('details');
+  d.className = 'ai-activity in';
+  d.innerHTML =
+    '<summary class="ai-activity-head">' +
+    '<span class="ai-activity-ico"></span>' +
+    '<span class="ai-activity-title"></span>' +
+    '<span class="ai-activity-meta"></span>' +
+    '<span class="ai-activity-elapsed"></span>' +
+    '<span class="ai-activity-dots"><i></i><i></i><i></i></span>' +
+    `<span class="ai-activity-chev">${ICONS.chevron}</span>` +
+    '</summary>' +
+    '<div class="ai-activity-body"></div>';
+  return d;
+}
+
+/** 程式化開合：記下我設定的狀態，之後 open 與它不同就代表是使用者自己動的。 */
+function setActivityOpen(d: HTMLDetailsElement, open: boolean): void {
+  d.dataset.autoOpen = open ? '1' : '0';
+  if (d.open !== open) d.open = open;
+}
+
+function syncActivity(bubble: HTMLElement, m: AiMessage): void {
+  const parsed = parseReasoning(m.reasoning ?? '');
+  // 還在串流且（還沒有正文或工具還在跑）就算進行中：
+  // 工具跑完、模型正在 compose 回答的那段空白，也要看起來「還在動」。
+  const live = !!m.streaming && (!m.content || parsed.running);
+
+  let d = partOf(bubble, 'activity') as HTMLDetailsElement | null;
+  if (!d) {
+    d = createActivity();
+    insertPart(bubble, d, 'activity');
+    // 從歷史載入的完成訊息：只有工具步驟才預設展開，純思考收起來。
+    setActivityOpen(d, live || parsed.toolCount > 0);
   }
 
-  if (m.kind === 'summary') {
-    // 前情提要：摺疊的系統性筆記，不可刪、不可撤回，也不進歷史（原生端另外送模型）。
-    const details = document.createElement('details');
-    details.className = 'ai-reasoning ai-summary';
-    const label = document.createElement('summary');
-    label.textContent = '前情提要（已自動整理）';
-    const body = document.createElement('div');
-    body.className = 'ai-reasoning-body';
-    body.textContent = m.content;
-    details.append(label, body);
-    bubble.appendChild(details);
-    return el;
+  // 使用者自己收合／展開過就尊重他，之後不再自動開合。
+  const auto = d.dataset.autoOpen;
+  if (auto !== undefined && (d.open ? '1' : '0') !== auto) d.dataset.userToggled = '1';
+  const toggled = d.dataset.userToggled === '1';
+
+  const wasLive = d.dataset.live === '1';
+  if (live && !wasLive && !toggled) setActivityOpen(d, true);
+  // 跑完的純思考收起來，逐字稿才不會被長長的思考塞爆；有工具步驟則留著當紀錄。
+  if (!live && wasLive && !toggled && parsed.toolCount === 0) setActivityOpen(d, false);
+  d.dataset.live = live ? '1' : '0';
+  if (live) {
+    if (!d.dataset.start) d.dataset.start = String(Date.now());
+  } else {
+    delete d.dataset.start;
+  }
+
+  d.classList.toggle('live', live);
+  d.classList.toggle('has-steps', parsed.toolCount > 0);
+
+  const iconSlot = d.querySelector('.ai-activity-ico') as HTMLElement;
+  const iconName = parsed.toolCount > 0 ? 'tool' : 'sparkle';
+  if (iconSlot.dataset.icon !== iconName) {
+    iconSlot.dataset.icon = iconName;
+    iconSlot.innerHTML = ICONS[iconName];
+  }
+  setText(
+    d.querySelector('.ai-activity-title') as HTMLElement,
+    parsed.toolCount > 0 ? (live ? '執行工具' : '工具步驟') : live ? '思考中' : '思考過程'
+  );
+  setText(
+    d.querySelector('.ai-activity-meta') as HTMLElement,
+    parsed.toolCount > 0 ? `${parsed.toolCount} 步` : ''
+  );
+
+  syncActivityBody(
+    d.querySelector('.ai-activity-body') as HTMLElement,
+    parsed.entries,
+    live,
+    parsed.running
+  );
+}
+
+function syncActivityBody(
+  body: HTMLElement,
+  entries: ActivityEntry[],
+  live: boolean,
+  running: boolean
+): void {
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i];
+    // 步驟用標籤當 key：結果到達時標籤不變 → 同一個節點原地補結果，轉圈不會重啟。
+    const sig = e.kind === 'tool' ? `tool:${e.label}` : e.kind;
+    let row = body.children[i] as HTMLElement | undefined;
+    if (!row || row.dataset.sig !== sig) {
+      const fresh = createActivityRow(e);
+      fresh.dataset.sig = sig;
+      if (row) row.replaceWith(fresh);
+      else body.appendChild(fresh);
+    } else {
+      updateActivityRow(row, e);
+    }
+  }
+  // 工具都跑完、模型還在想下一步／寫答案：補一列會呼吸的「等待模型」，
+  // 否則卡片在幾十秒的空白裡看起來像死掉了。
+  const wantsPending = live && !running && entries.length > 0;
+  if (wantsPending) {
+    const row = body.children[entries.length] as HTMLElement | undefined;
+    if (!row || !row.classList.contains('ai-pending')) {
+      row?.remove();
+      body.appendChild(createPendingRow());
+    }
+  }
+  const total = entries.length + (wantsPending ? 1 : 0);
+  while (body.children.length > total) body.lastElementChild!.remove();
+  // 執行中內容只會往後長：貼底讓最新一步永遠可見。
+  if (live) body.scrollTop = body.scrollHeight;
+}
+
+function createPendingRow(): HTMLElement {
+  const row = document.createElement('div');
+  row.className = 'ai-pending';
+  row.innerHTML =
+    '<span class="ai-pending-dots"><i></i><i></i><i></i></span>' +
+    '<span>等待模型回覆…</span>';
+  return row;
+}
+
+function createActivityRow(e: ActivityEntry): HTMLElement {
+  if (e.kind === 'thought') {
+    const p = document.createElement('div');
+    p.className = 'ai-thought';
+    p.textContent = e.text;
+    return p;
+  }
+  if (e.kind === 'warn') {
+    const w = document.createElement('div');
+    w.className = 'ai-warn';
+    w.append(ico('warn'));
+    const t = document.createElement('span');
+    t.className = 'ai-warn-text';
+    t.textContent = e.text;
+    w.appendChild(t);
+    return w;
+  }
+  const row = document.createElement('div');
+  row.className = 'ai-tool in';
+  row.innerHTML =
+    '<span class="ai-tool-node"></span>' +
+    '<div class="ai-tool-main"><div class="ai-tool-label"></div></div>';
+  updateActivityRow(row, e);
+  return row;
+}
+
+function updateActivityRow(row: HTMLElement, e: ActivityEntry): void {
+  if (e.kind === 'thought') {
+    setText(row, e.text);
+    return;
+  }
+  if (e.kind === 'warn') {
+    const t = row.querySelector('.ai-warn-text');
+    if (t) setText(t as HTMLElement, e.text);
+    return;
+  }
+
+  const outcome = e.outcome;
+  row.classList.toggle('running', !outcome);
+  row.classList.toggle('done', !!outcome?.ok);
+  row.classList.toggle('fail', !!outcome && !outcome.ok);
+
+  const node = row.querySelector('.ai-tool-node') as HTMLElement;
+  const nodeSig = outcome ? (outcome.ok ? 'ok' : 'fail') : 'run';
+  if (node.dataset.sig !== nodeSig) {
+    node.dataset.sig = nodeSig;
+    node.replaceChildren();
+    if (outcome) {
+      node.appendChild(ico(outcome.ok ? 'check' : 'x'));
+    } else {
+      const spin = document.createElement('span');
+      spin.className = 'ai-spin';
+      node.appendChild(spin);
+    }
+  }
+
+  const label = row.querySelector('.ai-tool-label') as HTMLElement;
+  label.hidden = !e.label;
+  if (e.label && label.dataset.text !== e.label) {
+    label.dataset.text = e.label;
+    label.replaceChildren(ico(toolIcon(e.label)), document.createTextNode(e.label));
+  }
+
+  let out = row.querySelector('.ai-tool-out') as HTMLElement | null;
+  if (!outcome) {
+    out?.remove();
+    return;
+  }
+  if (!out) {
+    out = document.createElement('div');
+    out.className = 'ai-tool-out';
+    (row.querySelector('.ai-tool-main') as HTMLElement).appendChild(out);
+  }
+  out.classList.toggle('fail', !outcome.ok);
+  const outSig = `${outcome.ok}:${outcome.text}`;
+  if (out.dataset.sig !== outSig) {
+    out.dataset.sig = outSig;
+    out.replaceChildren(
+      ico(outcome.ok ? 'check' : 'x'),
+      document.createTextNode(outcome.text)
+    );
+  }
+}
+
+function syncSummary(bubble: HTMLElement, m: AiMessage): void {
+  let d = partOf(bubble, 'summary') as HTMLDetailsElement | null;
+  if (!d) {
+    d = document.createElement('details');
+    d.className = 'ai-note ai-summary';
+    d.innerHTML = '<summary>前情提要（已自動整理）</summary><div class="ai-note-body"></div>';
+    insertPart(bubble, d, 'summary');
+  }
+  setText(d.querySelector('.ai-note-body') as HTMLElement, m.content);
+}
+
+function syncBody(bubble: HTMLElement, m: AiMessage): void {
+  let body = partOf(bubble, 'body');
+  if (!body) {
+    body = document.createElement('div');
+    insertPart(bubble, body, 'body');
   }
 
   if (m.role === 'user') {
-    const body = document.createElement('div');
     body.className = 'ai-body ai-plain';
-    body.textContent = m.content;
-    bubble.appendChild(body);
-  } else if (m.kind === 'edit') {
+    setText(body, m.content);
+    return;
+  }
+
+  if (m.kind === 'edit') {
+    const sig = `edit:${m.applied}:${m.content}`;
+    if (body.dataset.sig === sig) return;
+    body.dataset.sig = sig;
+    body.className = 'ai-body ai-edit';
+    body.replaceChildren();
     const note = document.createElement('div');
     note.className = 'ai-edit-note';
     note.textContent = m.applied
       ? '編輯提案（已套用）— 長按可撤回'
       : '編輯提案 — 已攤在文件上（紅刪綠增），可逐段採用';
-    bubble.appendChild(note);
+    body.appendChild(note);
     if (!m.applied) {
       // 預覽被放棄／離開過預覽：從逐字稿一鍵回到文件上的 inline diff。
       const preview = document.createElement('button');
@@ -244,108 +489,180 @@ function messageElement(m: AiMessage, animateEnter = false): HTMLElement {
           // dev 瀏覽器沒有原生橋。
         }
       });
-      bubble.appendChild(preview);
+      body.appendChild(preview);
     }
     // 對話模式可能「說明＋區塊」混著回；區塊由提案卡呈現，這裡只留說明。
     const prose = stripEditBlocks(m.content);
     if (prose) {
       const details = document.createElement('details');
-      details.className = 'ai-reasoning';
+      details.className = 'ai-note';
       const summary = document.createElement('summary');
       summary.textContent = 'AI 說明';
-      const body = document.createElement('div');
-      body.className = 'ai-body md';
-      body.innerHTML = renderFlowDoc(prose).html;
-      details.append(summary, body);
-      bubble.appendChild(details);
+      const proseBody = document.createElement('div');
+      proseBody.className = 'ai-body md ai-note-body';
+      proseBody.innerHTML = renderFlowDoc(prose).html;
+      details.append(summary, proseBody);
+      body.appendChild(details);
     }
-  } else {
-    const body = document.createElement('div');
-    body.className = 'ai-body md' + (m.streaming && m.content ? ' ai-streaming' : '');
+    return;
+  }
+
+  // 已有過程（活動卡）時不再顯示骨架，避免同時兩個「進行中」區塊。
+  const working = !m.content && !!m.streaming && !(m.reasoning ?? '').trim();
+  body.className =
+    'ai-body md' +
+    (m.streaming && m.content ? ' ai-streaming' : '') +
+    (working ? ' ai-working' : '');
+  // Markdown 只在內容真的變了才重算（過程更新不該重跑整份 renderFlowDoc）。
+  // working 也放進 key：停止後（streaming=false、沒有內容）要能從骨架換回空白。
+  const mdSig = `${m.content}|${working ? 'w' : ''}`;
+  if (body.dataset.md !== mdSig) {
+    body.dataset.md = mdSig;
     if (m.content) {
       body.innerHTML = renderFlowDoc(m.content).html;
-    } else if (m.streaming) {
+    } else if (working) {
+      body.innerHTML =
+        '<span class="ai-working-orb"></span>' +
+        '<span class="ai-working-text">正在思考…</span>' +
+        '<span class="ai-working-bars"><i></i><i></i><i></i></span>';
+    } else {
       body.textContent = '';
-      body.classList.add('ai-typing');
     }
-    bubble.appendChild(body);
   }
+}
 
-  if (m.error) {
-    const err = document.createElement('div');
+function syncError(bubble: HTMLElement, m: AiMessage): void {
+  let err = partOf(bubble, 'error');
+  if (!m.error) {
+    err?.remove();
+    return;
+  }
+  if (!err) {
+    err = document.createElement('div');
     err.className = 'ai-error';
-    const text = document.createElement('div');
-    text.className = 'ai-error-text';
-    text.textContent = `錯誤：${m.error}`;
-    err.appendChild(text);
-    if (m.role === 'assistant') {
-      // 生成失敗（502、逾時、空回覆…）時最顯眼的操作就是重試：
-      // 一顆大的主色按鈕直接接回原生的 regen（重新送上一則使用者訊息）。
-      const retry = document.createElement('button');
-      retry.type = 'button';
-      retry.className = 'ai-retry';
-      retry.dataset.action = 'retry';
-      retry.setAttribute('aria-label', '重試');
-      const icon = document.createElement('span');
-      icon.className = 'ai-retry-icon';
-      icon.setAttribute('aria-hidden', 'true');
-      icon.textContent = '↻';
-      const label = document.createElement('span');
-      label.textContent = '重試';
-      retry.append(icon, label);
-      retry.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        if (retry.disabled) return;
-        retry.disabled = true;
-        retry.classList.add('busy');
-        label.textContent = '重試中…';
-        try {
-          window.aiChatBridge?.action(m.id, 'regen');
-        } catch {
-          // dev 瀏覽器沒有原生橋。
-        }
-        // 原生端若沒接走（例如當下還在送別則），按鈕要能再按，不能卡死。
-        window.setTimeout(() => {
-          if (!retry.isConnected) return;
-          retry.disabled = false;
-          retry.classList.remove('busy');
-          label.textContent = '重試';
-        }, 1200);
-      });
-      err.appendChild(retry);
-    }
-    bubble.appendChild(err);
+    insertPart(bubble, err, 'error');
   }
-
-  el.appendChild(bubble);
-
-  if (m.role === 'assistant' && m.kind !== 'edit' && m.content && !m.streaming) {
-    // 動作不常駐佔版面：右側一顆小圓鈕（三點），點了開貼著按鈕的小浮層選單，
-    // 不經過原生全螢幕對話框；選項做完照走原本的橋（copy／regen／append／delete）。
-    const more = document.createElement('button');
-    more.type = 'button';
-    more.className = 'ai-more';
-    more.setAttribute('aria-label', '更多操作');
-    for (let i = 0; i < 3; i++) {
-      const dot = document.createElement('span');
-      dot.className = 'dot';
-      more.appendChild(dot);
-    }
-    more.addEventListener('click', (ev) => {
+  const sig = `${m.role}:${m.error}`;
+  if (err.dataset.sig === sig) return;
+  err.dataset.sig = sig;
+  err.replaceChildren();
+  const text = document.createElement('div');
+  text.className = 'ai-error-text';
+  text.textContent = `錯誤：${m.error}`;
+  err.appendChild(text);
+  if (m.role === 'assistant') {
+    // 生成失敗（502、逾時、空回覆…）時最顯眼的操作就是重試：
+    // 一顆大的主色按鈕直接接回原生的 regen（重新送上一則使用者訊息）。
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'ai-retry';
+    retry.dataset.action = 'retry';
+    retry.setAttribute('aria-label', '重試');
+    const iconEl = document.createElement('span');
+    iconEl.className = 'ai-retry-icon';
+    iconEl.setAttribute('aria-hidden', 'true');
+    iconEl.textContent = '↻';
+    const label = document.createElement('span');
+    label.textContent = '重試';
+    retry.append(iconEl, label);
+    retry.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      if (openPopMenu?.dataset.forId === m.id) {
-        closePopMenu();
-        more.classList.remove('open');
-        return;
+      if (retry.disabled) return;
+      retry.disabled = true;
+      retry.classList.add('busy');
+      label.textContent = '重試中…';
+      try {
+        window.aiChatBridge?.action(m.id, 'regen');
+      } catch {
+        // dev 瀏覽器沒有原生橋。
       }
-      openPopMenuFor(m, { rect: more.getBoundingClientRect() });
-      more.classList.add('open');
+      // 原生端若沒接走（例如當下還在送別則），按鈕要能再按，不能卡死。
+      window.setTimeout(() => {
+        if (!retry.isConnected) return;
+        retry.disabled = false;
+        retry.classList.remove('busy');
+        label.textContent = '重試';
+      }, 1200);
     });
-    el.appendChild(more);
+    err.appendChild(retry);
+  }
+}
+
+function syncMore(el: HTMLElement, m: AiMessage): void {
+  const want = m.role === 'assistant' && m.kind !== 'edit' && !!m.content && !m.streaming;
+  let more = el.querySelector(':scope > .ai-more') as HTMLButtonElement | null;
+  if (!want) {
+    more?.remove();
+    return;
+  }
+  if (more) return;
+  more = document.createElement('button');
+  more.type = 'button';
+  more.className = 'ai-more';
+  more.setAttribute('aria-label', '更多操作');
+  for (let i = 0; i < 3; i++) {
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+    more.appendChild(dot);
+  }
+  more.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    // 訊息內容會原地更新：每次點擊都從 store 拿最新版本，不用建立時的舊快照。
+    const cur = store.get(el.dataset.id ?? '');
+    if (!cur) return;
+    if (openPopMenu?.dataset.forId === cur.id) {
+      closePopMenu();
+      more!.classList.remove('open');
+      return;
+    }
+    openPopMenuFor(cur, { rect: more!.getBoundingClientRect() });
+    more!.classList.add('open');
+  });
+  el.appendChild(more);
+}
+
+/** 把一個訊息模型同步進既有的 DOM（可重複呼叫、idempotent）。 */
+function patchMessage(el: HTMLElement, m: AiMessage): void {
+  const entering = el.classList.contains('enter');
+  el.className =
+    `ai-msg ${m.role}` +
+    (m.kind === 'edit' ? ' edit' : '') +
+    (m.kind === 'summary' ? ' summary' : '') +
+    (entering ? ' enter' : '');
+  const bubble = el.querySelector(':scope > .ai-bubble') as HTMLElement;
+
+  if (m.role === 'assistant' && m.reasoning) {
+    syncActivity(bubble, m);
+  } else {
+    partOf(bubble, 'activity')?.remove();
   }
 
-  // 前情提要已在上方提前 return，走到這裡的都是真正的訊息（可長按叫選單）。
-  attachMessageMenu(el, m);
+  if (m.kind === 'summary') {
+    syncSummary(bubble, m);
+    partOf(bubble, 'body')?.remove();
+    partOf(bubble, 'error')?.remove();
+    el.querySelector(':scope > .ai-more')?.remove();
+    return;
+  }
+  partOf(bubble, 'summary')?.remove();
+  syncBody(bubble, m);
+  syncError(bubble, m);
+  syncMore(el, m);
+}
+
+function messageElement(m: AiMessage, animateEnter = false): HTMLElement {
+  const el = document.createElement('div');
+  el.dataset.id = m.id;
+  if (animateEnter) {
+    el.classList.add('enter');
+    // 進場動畫只播一次；之後的原地更新不再帶這個 class。
+    window.setTimeout(() => el.classList.remove('enter'), 260);
+  }
+  const bubble = document.createElement('div');
+  bubble.className = 'ai-bubble';
+  el.appendChild(bubble);
+  if (m.kind !== 'summary') attachMessageMenu(el);
+  patchMessage(el, m);
   return el;
 }
 
@@ -354,8 +671,9 @@ function messageElement(m: AiMessage, animateEnter = false): HTMLElement {
  *
  * Android WebView 對純文字的長按通常只會進入選取模式、不一定送 `contextmenu`，
  * 所以另外用 pointer 計時器偵測；兩條路徑用時間戳去重，避免同一個長按跳兩次選單。
+ * 訊息會原地更新，所以選單開啟時才從 store 取最新內容。
  */
-function attachMessageMenu(el: HTMLElement, m: AiMessage): void {
+function attachMessageMenu(el: HTMLElement): void {
   let timer: number | undefined;
   let startX = 0;
   let startY = 0;
@@ -373,6 +691,8 @@ function attachMessageMenu(el: HTMLElement, m: AiMessage): void {
     const now = Date.now();
     if (now - lastMenuAt < 800) return;
     lastMenuAt = now;
+    const m = store.get(el.dataset.id ?? '');
+    if (!m) return;
     openPopMenuFor(m, undefined, { x: px, y: py });
   };
 
@@ -450,6 +770,18 @@ function parseMessage(json: string): AiMessage | null {
   }
 }
 
+// 活動卡計時：每秒只改文字節點。活動卡原地更新，所以計時不會被 upsert 重置。
+window.setInterval(() => {
+  document.querySelectorAll<HTMLElement>('.ai-activity.live').forEach((d) => {
+    const start = Number(d.dataset.start ?? 0);
+    const label = d.querySelector('.ai-activity-elapsed');
+    if (!start || !label) return;
+    const sec = Math.max(0, Math.floor((Date.now() - start) / 1000));
+    const text = sec >= 60 ? `${Math.floor(sec / 60)}m ${sec % 60}s` : `${sec}s`;
+    if (label.textContent !== text) label.textContent = text;
+  });
+}, 1000);
+
 window.aiChat = {
   setAll(json: string): void {
     store.clear();
@@ -481,20 +813,20 @@ window.aiChat = {
     const m = parseMessage(json);
     if (!m) return;
     store.set(m.id, m);
-    const existing = transcript!.querySelector(`[data-id="${CSS.escape(m.id)}"]`);
-    // 貼底判斷要在換内容前量：換完內容變高，距離就被拉大，會被誤判成「使用者在往上讀」。
+    const existing = transcript!.querySelector(
+      `[data-id="${CSS.escape(m.id)}"]`
+    ) as HTMLElement | null;
+    if (!existing) {
+      transcript!.querySelector('.ai-empty')?.remove();
+      transcript!.appendChild(messageElement(m, true));
+      stickToBottom();
+      return;
+    }
+    // 貼底判斷要在更新前量：更新後內容變高，距離會被誤判成「使用者在往上讀」。
     const nearBottom =
       transcript!.scrollHeight - transcript!.scrollTop - transcript!.clientHeight < 80;
-    const next = messageElement(m, !existing);
-    if (existing) {
-      existing.replaceWith(next);
-      // 串流時保持貼底，但不要把使用者正在往回讀的畫面硬拉下來。
-      if (nearBottom) stickToBottom();
-    } else {
-      transcript!.querySelector('.ai-empty')?.remove();
-      transcript!.appendChild(next);
-      stickToBottom();
-    }
+    patchMessage(existing, m);
+    if (nearBottom) stickToBottom();
   },
   setEmptyHint(text: string): void {
     emptyHint = text;

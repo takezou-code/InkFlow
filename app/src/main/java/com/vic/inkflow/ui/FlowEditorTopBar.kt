@@ -163,8 +163,10 @@ internal fun FlowEditorTopBar(
                 size = 34.dp
             )
             Spacer(Modifier.width(8.dp))
+            // 固定寬度：狀態文字（字數／存檔狀態）會一直變，內容寬度會讓整排工具
+            // 跟著左右跳。寧可讓標題省略號，也不要工具列抖。
             Column(
-                modifier = Modifier.widthIn(min = 110.dp, max = 250.dp)
+                modifier = Modifier.width(200.dp)
             ) {
                 if (editingTitle) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -573,8 +575,10 @@ private fun SegmentItem(
         Text(
             text = text,
             style = MaterialTheme.typography.labelMedium,
+            // 不因 enabled 改變亮度：載入完成時整段變亮就是一次肉眼可見的閃爍。
+            // enabled 只影響能不能點，外觀保持一致。
             color = if (selected) GlassSelectionInk
-            else MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 0.86f else 0.38f)
+            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f)
         )
     }
 }

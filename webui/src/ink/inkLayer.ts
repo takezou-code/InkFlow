@@ -134,7 +134,10 @@ export function createInkLayer(
   let tool: Tool = 'pen';
   let hand = false;
   let color = palette()[0];
-  let writeMode = false;
+  // 開文件時殼層一定帶 ?mode=write：一開始就進手寫，不要先回報「編輯」再切回來。
+  // 否則原生工具列會先畫編輯工具、再整排換回手寫工具，看起來就是開檔時閃一下。
+  let writeMode = new URLSearchParams(location.search).get('mode') === 'write';
+  document.body.dataset.mode = writeMode ? 'write' : 'edit';
   let active: InkStroke | null = null;
   let lastMoveAt = performance.now();
   let activeBox: BlockBox = emptyBox();
@@ -835,7 +838,7 @@ export function createInkLayer(
     });
   }
 
-  document.body.dataset.mode = 'edit';
+  document.body.dataset.mode = writeMode ? 'write' : 'edit';
   refreshToolbar();
   window.requestAnimationFrame(resize);
 

@@ -116,14 +116,6 @@ body {
   animation: ai-blink 1s steps(1) infinite;
 }
 
-.ai-typing::after {
-  content: '● ● ●';
-  letter-spacing: 3px;
-  font-size: 10px;
-  opacity: 0.6;
-  animation: ai-pulse 1.2s ease-in-out infinite;
-}
-
 @keyframes ai-blink {
   50% {
     opacity: 0;
@@ -182,84 +174,529 @@ body {
   border-radius: 6px;
 }
 
-.ai-reasoning {
-  margin-bottom: 6px;
-  color: rgba(127, 127, 127, 0.95);
-  font-size: 12px;
+/* ── 圖示共用（inline SVG 跟著 currentColor，不依賴 emoji 字型）────────── */
+
+.ai-ico {
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  flex: none;
 }
 
-.ai-reasoning summary {
+.ai-ico svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* ── 摺疊註記（前情提要／AI 說明）──────────────────────────────────── */
+
+.ai-note {
+  margin: 2px 0 8px;
+  font-size: 12.5px;
+  color: rgba(127, 127, 127, 0.95);
+}
+
+.ai-note summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   cursor: pointer;
   user-select: none;
+  list-style: none;
+  font-weight: 600;
 }
 
-/* 執行中：摘要前脈動小點，取代一直換字的狀態小字。 */
-.ai-reasoning.live summary::before {
+.ai-note summary::-webkit-details-marker {
+  display: none;
+}
+
+.ai-note summary::before {
   content: '';
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-right: 6px;
-  border-radius: 999px;
-  background: var(--ai-accent, #58a6ff);
-  vertical-align: 1px;
-  animation: ai-pulse 1s ease-in-out infinite;
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 150ms ease;
+  opacity: 0.7;
 }
 
-@keyframes ai-pulse {
-  0%,
-  100% {
-    opacity: 0.35;
-    transform: scale(0.8);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1);
-  }
+.ai-note[open] summary::before {
+  transform: rotate(45deg) translateY(-1px);
 }
 
-.ai-reasoning-body {
-  margin-top: 4px;
+.ai-note-body {
+  margin-top: 6px;
+  padding-left: 11px;
+  border-left: 2px solid rgba(127, 127, 127, 0.25);
+  line-height: 1.65;
   white-space: pre-wrap;
   max-height: 320px;
   overflow-y: auto;
-  opacity: 0.92;
 }
 
-/* 工具步驟列（照 OpenCode 的呈現）：呼叫一行、結果一行縮排，執行中即時長出來。 */
-.ai-step {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
-  padding: 5px 8px;
-  margin: 4px 0;
-  border-radius: 8px;
-  border-left: 3px solid rgba(88, 166, 255, 0.65);
-  background: rgba(127, 127, 127, 0.12);
+/* ── 活動卡：思考＋工具時間軸（原地更新，動畫不重啟）────────────────── */
+
+.ai-activity {
+  --ai-line: rgba(127, 127, 127, 0.26);
+  margin: 0 0 8px;
+  border-radius: 13px;
+  border: 1px solid rgba(127, 127, 127, 0.2);
+  background: linear-gradient(180deg, rgba(127, 127, 127, 0.09), rgba(127, 127, 127, 0.035));
+  overflow: hidden;
+  transition: border-color 200ms ease, box-shadow 200ms ease;
+}
+
+.ai-activity.in {
+  animation: ai-activity-in 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@keyframes ai-activity-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.ai-activity.live {
+  border-color: var(--ai-accent-muted, rgba(88, 166, 255, 0.3));
+  animation: ai-card-breathe 2s ease-in-out infinite;
+}
+
+/* 整個卡片的光暈在呼吸，而不是文字在閃：動畫連續、不會隨字數變寬而跳。 */
+@keyframes ai-card-breathe {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1px var(--ai-accent-soft, rgba(88, 166, 255, 0.14)),
+      0 6px 18px -16px var(--ai-accent, #58a6ff);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1px var(--ai-accent-muted, rgba(88, 166, 255, 0.32)),
+      0 10px 26px -10px var(--ai-accent, #58a6ff);
+  }
+}
+
+.ai-activity-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 9px 7px 8px;
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+}
+
+.ai-activity-head::-webkit-details-marker {
+  display: none;
+}
+
+.ai-activity-ico {
+  flex: none;
+  width: 21px;
+  height: 21px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  color: var(--ai-accent, #58a6ff);
+  background: var(--ai-accent-soft, rgba(88, 166, 255, 0.16));
+}
+
+.ai-activity-ico svg {
+  width: 13px;
+  height: 13px;
+}
+
+.ai-activity-title {
+  font-size: 12.5px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+}
+
+.ai-activity-meta {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(127, 127, 127, 0.15);
+  color: rgba(127, 127, 127, 0.95);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ai-activity-meta:empty {
+  display: none;
+}
+
+.ai-activity-dots {
+  display: none;
+  align-items: center;
+  gap: 3px;
+}
+
+.ai-activity.live .ai-activity-dots {
+  display: inline-flex;
+}
+
+.ai-activity-dots i {
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--ai-accent, #58a6ff);
+  animation: ai-dot 1.1s ease-in-out infinite;
+}
+
+.ai-activity-dots i:nth-child(2) {
+  animation-delay: 0.14s;
+}
+
+.ai-activity-dots i:nth-child(3) {
+  animation-delay: 0.28s;
+}
+
+@keyframes ai-dot {
+  0%,
+  60%,
+  100% {
+    opacity: 0.25;
+    transform: translateY(0);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
+.ai-activity-chev {
+  margin-left: auto;
+  display: grid;
+  place-items: center;
+  color: rgba(127, 127, 127, 0.8);
+  transition: transform 180ms ease;
+}
+
+.ai-activity-chev svg {
+  width: 13px;
+  height: 13px;
+}
+
+.ai-activity[open] .ai-activity-chev {
+  transform: rotate(180deg);
+}
+
+.ai-activity-body {
+  padding: 1px 10px 10px 12px;
+  max-height: 340px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.ai-activity-body::-webkit-scrollbar {
+  width: 4px;
+}
+
+.ai-activity-body::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(127, 127, 127, 0.32);
+}
+
+/* 活動卡的執行計時（由 aiMain 每秒更新文字）。 */
+.ai-activity-elapsed {
+  color: rgba(127, 127, 127, 0.9);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ai-activity-elapsed:empty,
+.ai-activity:not(.live) .ai-activity-elapsed {
+  display: none;
+}
+
+/* 工具跑完、模型還在想下一步／寫答案時的呼吸列。 */
+.ai-pending {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 6px 0 2px 29px;
+  color: rgba(127, 127, 127, 0.9);
+  font-size: 11.5px;
+}
+
+.ai-pending-dots {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.ai-pending-dots i {
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: currentColor;
+  animation: ai-dot 1.1s ease-in-out infinite;
+}
+
+.ai-pending-dots i:nth-child(2) {
+  animation-delay: 0.14s;
+}
+
+.ai-pending-dots i:nth-child(3) {
+  animation-delay: 0.28s;
+}
+
+/* 思考段落：左側細線＋斜體淡色，和工具列明顯分開。 */
+.ai-thought {
+  margin: 5px 0 8px 2px;
+  padding-left: 9px;
+  border-left: 2px solid var(--ai-line);
+  color: rgba(127, 127, 127, 0.95);
+  font-size: 12.5px;
+  font-style: italic;
+  line-height: 1.6;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-.ai-step-result {
-  font-size: 12px;
-  padding: 2px 8px 2px 14px;
-  opacity: 0.85;
+/* 工具時間軸：節點＋連接線，結果掛在同一個節點下。 */
+.ai-tool {
+  position: relative;
+  display: flex;
+  gap: 8px;
+  padding: 3px 0;
+}
+
+.ai-tool::before {
+  content: '';
+  position: absolute;
+  left: 10px;
+  top: 25px;
+  bottom: -6px;
+  width: 1px;
+  background: var(--ai-line);
+}
+
+.ai-tool:last-child::before {
+  display: none;
+}
+
+.ai-tool-node {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  width: 21px;
+  height: 21px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  color: rgba(127, 127, 127, 0.95);
+  background: rgba(127, 127, 127, 0.13);
+}
+
+.ai-tool-node svg {
+  width: 12px;
+  height: 12px;
+}
+
+.ai-tool.running .ai-tool-node {
+  color: var(--ai-accent, #58a6ff);
+  background: var(--ai-accent-soft, rgba(88, 166, 255, 0.16));
+}
+
+.ai-tool.done .ai-tool-node {
+  color: #1a7f37;
+  background: rgba(26, 127, 55, 0.14);
+}
+
+.ai-tool.fail .ai-tool-node {
+  color: #cf222e;
+  background: rgba(207, 34, 46, 0.14);
+}
+
+:root[data-theme='dark'] .ai-tool.done .ai-tool-node {
+  color: #3fb950;
+  background: rgba(63, 185, 80, 0.16);
+}
+
+:root[data-theme='dark'] .ai-tool.fail .ai-tool-node {
+  color: #f85149;
+  background: rgba(248, 81, 73, 0.16);
+}
+
+.ai-tool.in {
+  animation: ai-row-in 200ms ease-out both;
+}
+
+@keyframes ai-row-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.ai-spin {
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  border: 2px solid var(--ai-accent-muted, rgba(88, 166, 255, 0.35));
+  border-top-color: var(--ai-accent, #58a6ff);
+  animation: ai-spin 0.7s linear infinite;
+}
+
+.ai-tool-main {
+  min-width: 0;
+  flex: 1;
+  padding-top: 0.5px;
+}
+
+.ai-tool-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 550;
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
 
-.ai-step-result.fail {
+.ai-tool-label[hidden] {
+  display: none;
+}
+
+.ai-tool-label .ai-ico {
+  width: 12px;
+  height: 12px;
+  opacity: 0.72;
+}
+
+.ai-activity:not(.live) .ai-tool.running .ai-spin {
+  animation: none;
+  border-color: rgba(127, 127, 127, 0.32);
+  border-top-color: rgba(127, 127, 127, 0.6);
+}
+
+.ai-activity:not(.live) .ai-tool.running .ai-tool-node {
+  color: rgba(127, 127, 127, 0.92);
+  background: rgba(127, 127, 127, 0.13);
+}
+
+.ai-tool-out {
+  margin-top: 2px;
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  color: rgba(127, 127, 127, 0.92);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ai-tool-out .ai-ico {
+  width: 10px;
+  height: 10px;
+  margin-top: 2px;
+}
+
+.ai-tool-out.fail {
   color: #cf222e;
 }
 
-:root[data-theme='dark'] .ai-step-result.fail {
+:root[data-theme='dark'] .ai-tool-out.fail {
   color: #f85149;
 }
 
-.ai-step-warn {
-  font-size: 12px;
-  padding: 4px 8px;
-  margin: 4px 0;
+.ai-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 5px 0 5px 29px;
+  padding: 5px 8px;
   border-radius: 8px;
-  background: rgba(210, 153, 34, 0.16);
+  background: rgba(210, 153, 34, 0.15);
+  color: #9a6700;
+  font-size: 12px;
+  line-height: 1.5;
   overflow-wrap: anywhere;
+}
+
+.ai-warn .ai-ico {
+  width: 11px;
+  height: 11px;
+  margin-top: 2px;
+}
+
+:root[data-theme='dark'] .ai-warn {
+  color: #d29922;
+}
+
+/* 還沒有任何內容的串流佔位：軌道光點＋微光文字＋呼吸條，比三個點更像「在跑」。 */
+.ai-working {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 2px;
+  color: rgba(127, 127, 127, 0.95);
+  font-size: 12.5px;
+}
+
+.ai-working-orb {
+  width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  background: conic-gradient(
+    from 90deg,
+    transparent 0 30%,
+    var(--ai-accent, #58a6ff) 65%,
+    transparent 88%
+  );
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px));
+  animation: ai-spin 1s linear infinite;
+}
+
+.ai-working-text {
+  color: rgba(127, 127, 127, 0.95);
+}
+
+.ai-working-bars {
+  display: inline-flex;
+  gap: 4px;
+  margin-left: 2px;
+}
+
+.ai-working-bars i {
+  width: 14px;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(127, 127, 127, 0.28);
+  animation: ai-bar 1.2s ease-in-out infinite;
+}
+
+.ai-working-bars i:nth-child(2) {
+  animation-delay: 0.18s;
+}
+
+.ai-working-bars i:nth-child(3) {
+  animation-delay: 0.36s;
+}
+
+@keyframes ai-bar {
+  0%,
+  100% {
+    opacity: 0.3;
+  }
+  50% {
+    opacity: 1;
+    background: var(--ai-accent, #58a6ff);
+  }
 }
 
 /* 生成失敗：整塊錯誤卡＋一顆明顯的重試鈕（平板手指可及 44px 高）。 */

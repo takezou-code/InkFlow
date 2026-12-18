@@ -34,6 +34,31 @@ const darkQuery = () => window.matchMedia('(prefers-color-scheme: dark)');
 const isDark = () => forcedTheme() === 'dark' || (forcedTheme() === null && darkQuery().matches);
 
 /**
+ * 原生手感：Android WebView 的 CodeMirror 預設帶網頁痕跡（瀏覽器藍選取、
+ * 深色模式下看不清的 caret、拼字紅線、行號欄）。只調這些，不動排版。
+ */
+const nativeFeelTheme = EditorView.theme({
+  '&': { backgroundColor: 'transparent' },
+  '&.cm-focused': { outline: 'none' },
+  '.cm-content': { caretColor: 'var(--accent)' },
+  '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--accent)', borderLeftWidth: '2px' },
+  '.cm-selectionBackground': { background: 'var(--editor-selection) !important' },
+  '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground': {
+    background: 'var(--editor-selection) !important',
+  },
+  '.cm-activeLine': { backgroundColor: 'transparent' },
+  // 行號欄是桌面編輯器的東西；這裡是筆記，不是 IDE。
+  '.cm-gutters': { display: 'none' },
+});
+
+/** 關掉 WebView 的原生輸入輔助：拼字紅線／自動大小寫在 Markdown 裡只會礙眼。 */
+const nativeInputAttributes = EditorView.contentAttributes.of({
+  spellcheck: 'false',
+  autocorrect: 'off',
+  autocapitalize: 'off',
+});
+
+/**
  * CM6 編輯區：basicSetup（含 lineNumbers、history 綁 Mod-z/Mod-y、search keymap）
  * ＋ prose placeholder。
  * 主題跟隨 prefers-color-scheme：深色用 @codemirror/theme-one-dark，亮色用預設。
@@ -53,6 +78,9 @@ export function createEditorPane(parent: HTMLElement): EditorPane {
       // AI 編輯提案的文件內 inline diff（紅刪綠增＋逐段採用/捨棄）；平時 hunks 空集合零成本。
       inlineDiffExtension,
       themeCompartment.of(themeFor(isDark())),
+      // 放在主題 compartment 之後：較晚的 extension 優先，才能蓋掉 oneDark 的選取色。
+      nativeFeelTheme,
+      nativeInputAttributes,
       placeholder('開始寫…（支援 $行內數學$、$$區塊數學$$）'),
       EditorView.lineWrapping,
       EditorView.updateListener.of((update) => {

@@ -10,6 +10,7 @@
   --warn: #9a6700;
   --error: #cf222e;
   --accent: #0969da;
+  --editor-selection: rgba(9, 105, 218, 0.22);
   --katex-block-bg: #f6f8fa;
 }
 
@@ -24,6 +25,7 @@
     --warn: #d29922;
     --error: #f85149;
     --accent: #58a6ff;
+    --editor-selection: rgba(88, 166, 255, 0.28);
     --katex-block-bg: #161b22;
   }
 }
@@ -46,6 +48,57 @@ body {
     system-ui, -apple-system, sans-serif;
   background: var(--bg);
   color: var(--fg);
+}
+
+/* ── 原生手感（Android WebView）────────────────────────────────────────
+   把「這是網頁」的痕跡一個一個關掉：灰色 tap 閃光、邊緣拉伸光暈、桌面式捲軸、
+   字體自動放大、長按圖片／連結的網頁選單。文字選取本身保留（那是 Android
+   原生行為，只是換成 app 的重點色）。 */
+html {
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  overscroll-behavior: none;
+}
+
+body {
+  -webkit-font-smoothing: antialiased;
+  overscroll-behavior: none;
+}
+
+/* Android 不畫桌面式捲軸。 */
+::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+::selection {
+  background: var(--editor-selection);
+}
+
+/* 開文件時 WebView 是逐步繪製的：先藏起來，全部載入完才淡入，避免每一步都閃一下。
+   index.html 另有保險計時：載入失敗也要顯示，不能永遠停在空白。 */
+body {
+  opacity: 0;
+  transition: opacity 140ms ease-out;
+}
+
+body[data-loaded="ready"] {
+  opacity: 1;
+}
+
+@media print {
+  body {
+    opacity: 1 !important;
+  }
+}
+
+/* 內層捲動容器不要有邊緣拉伸／回彈，手勢只在內容裡。 */
+#editor-pane,
+#preview-pane,
+.cm-scroller {
+  overscroll-behavior: contain;
 }
 
 /* Android WebView 在 Compose AndroidView 裡先用 0 高度量一次，
@@ -276,6 +329,7 @@ body[data-mode="write"] .ink-space {
   --warn: #d29922;
   --error: #f85149;
   --accent: #58a6ff;
+  --editor-selection: rgba(88, 166, 255, 0.28);
   --katex-block-bg: #161b22;
 }
 [data-theme="dark"] .status-dot.saved {
@@ -291,6 +345,7 @@ body[data-mode="write"] .ink-space {
   --warn: #9a6700;
   --error: #cf222e;
   --accent: #0969da;
+  --editor-selection: rgba(9, 105, 218, 0.22);
   --katex-block-bg: #f6f8fa;
 }
 [data-theme="light"] .status-dot.saved {
@@ -393,6 +448,17 @@ body[data-mode="write"] .preview-content code {
   background: transparent;
   color: var(--status-fg);
   cursor: pointer;
+  /* 觸控不要有雙擊縮放／300ms 延遲。 */
+  touch-action: manipulation;
+  transition: transform 90ms ease, opacity 90ms ease;
+}
+
+/* 按下縮一下（Material 的按壓感），而不是只有 hover。 */
+.ink-btn:active,
+.download-btn:active,
+.cm-ai-diff-btn:active {
+  transform: scale(0.95);
+  opacity: 0.8;
 }
 
 .ink-btn:hover {
@@ -553,10 +619,15 @@ body[data-chrome="native"][data-mode="write"] .preview-content {
   background: transparent;
   color: var(--status-fg);
   border-radius: 999px;
-  padding: 3px 12px;
-  font-size: 12px;
+  /* 平板手指可及：44px 高、左右留白足夠，不要小小的網頁按鈕。 */
+  min-height: 44px;
+  padding: 6px 22px;
+  font-size: 13px;
+  font-weight: 600;
   font-family: inherit;
   cursor: pointer;
+  touch-action: manipulation;
+  transition: transform 90ms ease, opacity 90ms ease;
 }
 
 .cm-ai-diff-btn.ok {

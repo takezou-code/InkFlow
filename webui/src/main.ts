@@ -85,6 +85,14 @@ async function main() {
   const bridge = nativeMode ? new NativeBridge() : new LocalStorageBridge();
   debugLog(`bridge mode=${nativeMode ? 'native' : 'local'}`);
   const statusBar = createStatusBar(statusContainer);
+  // 桌面分頁的「未存檔」圓點：以 docId 回報，殼層只標記對應分頁。
+  const docIdParam = new URLSearchParams(window.location.search).get('docId') ?? '';
+  let lastDirty: boolean | null = null;
+  const pushDocState = (dirty: boolean): void => {
+    if (dirty === lastDirty) return;
+    lastDirty = dirty;
+    notifyNative('docState', [docIdParam, dirty, Date.now()]);
+  };
   // 原生頂欄要顯示字數／存檔狀態：webui 是唯一知道的人，這裡同步通知殼層。
   let lastChars = 0;
   let lastWarnings = 0;
@@ -110,6 +118,7 @@ async function main() {
       lastError = state.error ?? null;
       statusBar.setSaveState(busy ? 'saving' : 'saved');
       pushFlowStats();
+      pushDocState(busy);
     },
   });
   const editor = createEditorPane(editorContainer);
@@ -253,11 +262,13 @@ async function main() {
   // JCEF 下 Ctrl+Z/Y 會被 Compose 先吃到；殼層用 executeJavaScript 呼叫這兩個全域函式。
   (window as unknown as { inkUndo?: () => void; inkRedo?: () => void }).inkUndo = () => ink.undo();
   (window as unknown as { inkUndo?: () => void; inkRedo?: () => void }).inkRedo = () => ink.redo();
-  await ink.ready;
-  // Flow 文件預設就是「開啟即畫畫」：殼層帶 ?mode=write（或使用者偏好）時直接進手寫畫面。
+  // Flow 文件預設就是「開啟即畫畫」：殼層帶 ?mode=write 時直接進手寫畫面。
+  // 必須在 await ink.ready 之前：先載入筆跡才切模式，會讓原生工具列先收到
+  // 一次「編輯」狀態再跳回「手寫」，看起來就是工具列閃一下。
   if (new URLSearchParams(window.location.search).get('mode') === 'write') {
     ink.setMode(true);
   }
+  await ink.ready;
 
   // ── 原生頂欄（Android）呼叫的工具 API ──────────────────────────────────────
   const win = window as unknown as Record<string, unknown>;
@@ -368,10 +379,15 @@ async function main() {
   };
   win.inkPreviewAcceptAll = () => inlineDiff.acceptAll();
   win.inkPreviewDiscard = () => inlineDiff.discard();
+  // 審閱列的「下一處」：不自動跳轉，由使用者自己決定什麼時候看下一段。
+  win.inkPreviewNext = () => inlineDiff.next();
 
   downloadBtn?.addEventListener('click', () => exportMarkdownNow());
 
   const reRender = () => {
+    // 這次重畫吃掉排隊中的 debounce：開文件時 setDoc 先排了一次、緊接著又立即重畫，
+    // 不取消就會在 150ms 後再重建一次預覽 DOM（文字／數學／工具列狀態閃一下）。
+    window.clearTimeout(renderTimer);
     const doc = editor.getDoc();
     const result = renderFlowDoc(doc);
     preview.render(result);
@@ -411,11 +427,16 @@ async function main() {
   if (nativeChrome) notifyNative('flowReady', []);
 }
 
-void main().catch((err) => {
-  debugLog(`main FAIL: ${err instanceof Error ? err.stack ?? err.message : String(err)}`);
-  console.error('[main] 啟動失敗:', err);
-  const statusContainer = document.getElementById('status-bar');
-  if (statusContainer) {
-    statusContainer.textContent = `啟動失敗：${err instanceof Error ? err.message : String(err)}`;
-  }
-});
+void main()
+  .catch((err) => {
+    debugLog(`main FAIL: ${err instanceof Error ? err.stack ?? err.message : String(err)}`);
+    console.error('[main] 啟動失敗:', err);
+    const statusContainer = document.getElementById('status-bar');
+    if (statusContainer) {
+      statusContainer.textContent = `啟動失敗：${err instanceof Error ? err.message : String(err)}`;
+    }
+  })
+  .finally(() => {
+    // 全部渲染完才淡入（見 styles.css 的 body opacity）；失敗也顯示，不能永遠空白。
+    document.body.dataset.loaded = 'ready';
+  });
