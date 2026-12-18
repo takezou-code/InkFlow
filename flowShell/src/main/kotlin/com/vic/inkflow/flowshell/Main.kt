@@ -595,14 +595,18 @@ private fun FrameWindowScope.ShellApp(
     // 這裡明確換成與平板相同的 launcher 圖。提供多尺寸，16px 的標題列才不會糊成一團。
     LaunchedEffect(Unit) {
         runCatching {
-            javaClass.getResourceAsStream("/inkflow-icon.png")?.use { stream ->
-                val base = javax.imageio.ImageIO.read(stream)
-                if (base != null) {
-                    window.iconImages = listOf(16, 24, 32, 48, 64, 128, 256).map { size ->
-                        base.getScaledInstance(size, size, java.awt.Image.SCALE_SMOOTH)
-                    }
+            fun load(name: String): java.awt.Image? =
+                javaClass.getResourceAsStream(name)?.use { javax.imageio.ImageIO.read(it) }
+
+            // Optical sizes：小尺寸用可辨識的符號，大尺寸用完整圖案。
+            val small = load("/inkflow-icon-small.png")
+            val large = load("/inkflow-icon.png")
+            window.iconImages =
+                listOf(16, 24, 32, 48).mapNotNull {
+                    small?.getScaledInstance(it, it, java.awt.Image.SCALE_SMOOTH)
+                } + listOf(64, 128, 256).mapNotNull {
+                    large?.getScaledInstance(it, it, java.awt.Image.SCALE_SMOOTH)
                 }
-            }
         }.onFailure { DebugLog.w("Icon", "載入失敗：${it.message}") }
     }
 
