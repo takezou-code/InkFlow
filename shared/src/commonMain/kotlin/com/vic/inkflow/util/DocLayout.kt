@@ -52,9 +52,13 @@ object DocLayout {
         /** 文件總高（model 單位）。空文件為 0。 */
         val docHeight: Float by lazy { tops.lastOrNull()?.plus(heights.last()) ?: 0f }
 
-        fun widthOf(i: Int): Float = widths.getOrElse(i.coerceIn(0, pageCount - 1)) { 595f }
-        fun heightOf(i: Int): Float = heights.getOrElse(i.coerceIn(0, pageCount - 1)) { 842f }
-        fun pageTop(i: Int): Float = tops.getOrElse(i.coerceIn(0, pageCount - 1)) { 0f }
+        // pageCount 可為 0（pageIndexAt 就明確支援空文件）：coerceIn(0, -1) 會直接丟例外，
+        // 讓下面的 getOrElse 永遠跑不到。夾到 >= 0 的空範圍才是 fallback 的本意。
+        private val lastIndex: Int get() = (pageCount - 1).coerceAtLeast(0)
+
+        fun widthOf(i: Int): Float = widths.getOrElse(i.coerceIn(0, lastIndex)) { 595f }
+        fun heightOf(i: Int): Float = heights.getOrElse(i.coerceIn(0, lastIndex)) { 842f }
+        fun pageTop(i: Int): Float = tops.getOrElse(i.coerceIn(0, lastIndex)) { 0f }
         fun pageBottom(i: Int): Float = pageTop(i) + heightOf(i)
 
         /**
