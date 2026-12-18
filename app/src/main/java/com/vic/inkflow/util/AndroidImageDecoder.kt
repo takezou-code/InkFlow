@@ -2,7 +2,9 @@ package com.vic.inkflow.util
 
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder as PlatformImageDecoder
 import android.net.Uri
+import android.util.Log
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.vic.inkflow.render.ImageDecoder
@@ -39,10 +41,30 @@ internal class AndroidImageDecoder(
             } ?: return@withContext null
 
             if (width <= 0 || height <= 0) {
-                // A format BitmapFactory does not know (or a broken file): one
-                // more attempt without the bounds, then give up.
-                return@withContext resolver.openInputStream(parsed)?.use {
-                    BitmapFactory.decodeStream(it)?.asImageBitmap()
+                // A format BitmapFactory does not know (or a broken file). Decode
+                // through ImageDecoder with the same bound: a plain hardware-free
+                // decode would allocate 48 MB for a 4000×3000 photo, the exact
+                // failure this class exists to prevent.
+                return@withContext try {
+                    val source = PlatformImageDecoder.createSource(resolver, parsed)
+                    PlatformImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                        decoder.allocator = PlatformImageDecoder.ALLOCATOR_SOFTWARE
+                        val w = info.size.width
+                        val h = info.size.height
+                        if (w > 0 && h > 0 && maxSidePx > 0) {
+                            val longSide = maxOf(w, h)
+                            if (longSide > maxSidePx) {
+                                val scale = maxSidePx.toFloat() / longSide
+                                decoder.setTargetSize(
+                                    (w * scale).toInt().coerceAtLeast(1),
+                                    (h * scale).toInt().coerceAtLeast(1)
+                                )
+                            }
+                        }
+                    }.asImageBitmap()
+                } catch (e: Exception) {
+                    Log.w("AndroidImageDecoder", "fallback decode failed for $uri", e)
+                    null
                 }
             }
 
