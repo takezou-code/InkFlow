@@ -133,7 +133,10 @@ internal class ExportController(
         val minY = polygon.minOf { it.y }
         val maxX = polygon.maxOf { it.x }
         val maxY = polygon.maxOf { it.y }
-        if (maxX <= minX || maxY <= minY) return@withContext null
+        if (maxX <= minX || maxY <= minY) {
+            fullBitmap.recycle()
+            return@withContext null
+        }
 
         val cropW = maxX - minX
         val cropH = maxY - minY
@@ -144,7 +147,9 @@ internal class ExportController(
         val cropPixW    = (cropW * renderScale).toInt().coerceAtLeast(1).coerceAtMost(fullW - cropPixX)
         val cropPixH    = (cropH * renderScale).toInt().coerceAtLeast(1).coerceAtMost(fullH - cropPixY)
         val croppedBitmap = Bitmap.createBitmap(fullBitmap, cropPixX, cropPixY, cropPixW, cropPixH)
-        fullBitmap.recycle()
+        // createBitmap 在裁切範圍等於整張圖時會直接回傳來源本身；先 recycle 它就是自殺
+        // （之後 drawBitmap 會丟 "trying to use a recycled bitmap"）。
+        if (croppedBitmap !== fullBitmap) fullBitmap.recycle()
 
         // ── Step 3: Apply lasso polygon mask on the cropped bitmap ────────────
         val maskedBitmap = Bitmap.createBitmap(cropPixW, cropPixH, Bitmap.Config.ARGB_8888)
@@ -200,6 +205,8 @@ internal class ExportController(
         val resolvedPdfBitmap = pdfPageBitmap ?: localFallbackBitmap
         if (resolvedPdfBitmap == null) {
             // Avoid generating a wrong composite (missing PDF layer).
+            // 這張整頁點陣是剛配置的（最大 4096×4096 ARGB），不走就要自己回收。
+            fullBitmap.recycle()
             return@withContext null
         }
         fullCanvas.drawBitmap(
