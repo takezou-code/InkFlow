@@ -409,18 +409,31 @@ fun DocumentLibraryScreen(
                         mergeTotal = ordered.size
                         isMergingPdfs = true
                         scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                            val (mergedUri, failed, baseName) = PdfManager.mergePdfs(context, ordered)
-                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                isMergingPdfs = false
-                                if (mergedUri != null) {
-                                    docViewModel.recordOpened(mergedUri.toString(), baseName ?: "合併筆記")
-                                    val encodedUri = URLEncoder.encode(mergedUri.toString(), StandardCharsets.UTF_8.toString())
-                                    navController.navigate("editor/$encodedUri")
-                                } else {
-                                    android.widget.Toast.makeText(context, "合併失敗，請重試", android.widget.Toast.LENGTH_SHORT).show()
+                            try {
+                                val (mergedUri, failed, baseName) = PdfManager.mergePdfs(context, ordered)
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                    isMergingPdfs = false
+                                    if (mergedUri != null) {
+                                        docViewModel.recordOpened(mergedUri.toString(), baseName ?: "合併筆記")
+                                        val encodedUri = URLEncoder.encode(mergedUri.toString(), StandardCharsets.UTF_8.toString())
+                                        navController.navigate("editor/$encodedUri")
+                                    } else {
+                                        android.widget.Toast.makeText(context, "合併失敗，請重試", android.widget.Toast.LENGTH_SHORT).show()
+                                    }
+                                    if (failed.isNotEmpty()) {
+                                        android.widget.Toast.makeText(context, "有 ${failed.size} 份無法加入已跳過", android.widget.Toast.LENGTH_SHORT).show()
+                                    }
                                 }
-                                if (failed.isNotEmpty()) {
-                                    android.widget.Toast.makeText(context, "有 ${failed.size} 份無法加入已跳過", android.widget.Toast.LENGTH_SHORT).show()
+                            } catch (e: Exception) {
+                                // 例外若逃出去，isMergingPdfs 永遠是 true，而這個對話框不可關閉
+                                // （onDismissRequest = {}、buttons = {}）→ 整個書庫卡死。
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                    isMergingPdfs = false
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "合併失敗：${e.message ?: e::class.simpleName}",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
                                 }
                             }
                         }
