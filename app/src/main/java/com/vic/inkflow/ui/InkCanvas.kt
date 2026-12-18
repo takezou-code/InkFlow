@@ -23,6 +23,11 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.FormatAlignCenter
+import androidx.compose.material.icons.outlined.FormatAlignLeft
+import androidx.compose.material.icons.outlined.FormatAlignRight
+import androidx.compose.material3.Icon
 import androidx.compose.foundation.gestures.awaitDragOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -3111,9 +3116,18 @@ fun InkCanvas(
             val cs = canvasPixelSize
             val fsx = if (cs.width > 0f) cs.width / viewModel.modelWidth else 1f
             val fsy = if (cs.height > 0f) cs.height / viewModel.modelHeight else 1f
-            val tb = textAnnotationHitRect(floatSelAnn, fsx, fsy)
+            // 工具列跟著選取框走（含拖曳中的字級/框寬/位移預覽）：理由同上面選取框的
+            // 落定判斷，否則拖把手時框在動、工具列釘在舊位置。
+            val barSettle = pendingTextSettleRef.value
+            val barSettled = barSettle != null && barSettle.id == floatSelAnn.id &&
+                barSettle.matches(floatSelAnn)
+            val tb = textAnnotationHitRect(
+                floatSelAnn, fsx, fsy,
+                fontSizeDelta = if (barSettled) 0f else textFontSizeDelta,
+                boxWidthDelta = if (barSettled) 0f else textBoxWidthDelta
+            ).translate(if (barSettled) Offset.Zero else textMoveDelta)
             val barH = with(density) { 40.dp.toPx() }
-            val barWPx = with(density) { 172.dp.toPx() }
+            val barWPx = with(density) { 140.dp.toPx() }
             val gapPx = with(density) { 8.dp.toPx() }
             val barX = tb.left.coerceIn(0f, (cs.width - barWPx).coerceAtLeast(0f))
             val barY = (tb.top - barH - gapPx).coerceAtLeast(0f)
@@ -3127,20 +3141,20 @@ fun InkCanvas(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 listOf(
-                    "左" to TEXT_ALIGN_LEFT,
-                    "中" to TEXT_ALIGN_CENTER,
-                    "右" to TEXT_ALIGN_RIGHT
-                ).forEach { (label, value) ->
+                    Triple(Icons.Outlined.FormatAlignLeft, TEXT_ALIGN_LEFT, "靠左對齊"),
+                    Triple(Icons.Outlined.FormatAlignCenter, TEXT_ALIGN_CENTER, "置中對齊"),
+                    Triple(Icons.Outlined.FormatAlignRight, TEXT_ALIGN_RIGHT, "靠右對齊")
+                ).forEach { (icon, value, label) ->
                     val selected = floatSelAnn.alignment == value
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (selected) GlassSelectionInk else MaterialTheme.colorScheme.onSurface,
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = label,
+                        tint = if (selected) GlassSelectionInk else MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier
                             .clip(ShapeMd)
                             .clickable { viewModel.commitTextAnnotationAlignment(floatSelAnn.id, value) }
                             .then(if (selected) Modifier.glassSelectionPill(ShapeMd) else Modifier)
-                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
                     )
                 }
             }

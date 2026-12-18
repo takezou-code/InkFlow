@@ -79,6 +79,39 @@ internal suspend fun AwaitPointerEventScope.textGesture(
         val selAnn = if (selId != null) annotations.firstOrNull { it.id == selId } else null
 
         if (selAnn != null) {
+            // 提交框寬：VM 會夾最小寬、流重排可能搬動這一格，甚至對相同寬度直接 no-op。
+            // 預覽差值只在「DB 真的會變成這個值」時才掛著等落定；no-op 時立刻歸零，
+            // 否則差值永遠等不到落定、之後每次繪製都疊兩次。
+            fun commitTextBoxWidth(ann: TextAnnotation, target: Float) {
+                val wanted = target.coerceAtLeast(TEXT_BOX_MIN_WIDTH)
+                if (kotlin.math.abs((ann.boxWidth ?: 0f) - wanted) < 0.01f) {
+                    textBoxWidthDelta = 0f
+                    pendingTextSettle = null
+                } else {
+                    viewModel.commitTextAnnotationWidth(ann.id, wanted)
+                    // 不比對位置：流重排會改 modelY（見 planFlowReflow）；框寬才是落定的證據。
+                    pendingTextSettle = PendingTextSettle(
+                        id = ann.id, modelX = ann.modelX, modelY = ann.modelY,
+                        fontSize = ann.fontSize, boxWidth = wanted, anyPosition = true
+                    )
+                }
+            }
+
+            // 提交字級：VM 夾 >= 4（EditorViewModel.commitTextAnnotationResize），
+            // 位置同樣不比對（流重排）。
+            fun commitTextFontSize(ann: TextAnnotation, target: Float) {
+                val wanted = target.coerceAtLeast(4f)
+                viewModel.commitTextAnnotationResize(ann.id, ann.modelX, ann.modelY, wanted)
+                pendingTextSettle = PendingTextSettle(
+                    id = ann.id,
+                    modelX = ann.modelX,
+                    modelY = ann.modelY,
+                    fontSize = wanted,
+                    boxWidth = ann.boxWidth,
+                    anyPosition = true
+                )
+            }
+
             val currentTextRect = textAnnotationHitRect(
                 selAnn, sx, sy, boxWidthDelta = textBoxWidthDelta
             ).translate(textMoveDelta)
@@ -100,12 +133,7 @@ internal suspend fun AwaitPointerEventScope.textGesture(
                 var drag = awaitDragOrCancellation(down.id)
                 while (drag != null && drag.pressed) {
                     if (pinchActive) {
-                        val w = (startBoxW + accW).coerceAtLeast(TEXT_BOX_MIN_WIDTH)
-                        viewModel.commitTextAnnotationWidth(selAnn.id, w)
-                        pendingTextSettle = PendingTextSettle(
-                            id = selAnn.id, modelX = selAnn.modelX, modelY = selAnn.modelY,
-                            fontSize = selAnn.fontSize, boxWidth = w
-                        )
+                        commitTextBoxWidth(selAnn, startBoxW + accW)
                         activePathVersion++
                         pressedHandleCenter = null
                         return
@@ -117,12 +145,7 @@ internal suspend fun AwaitPointerEventScope.textGesture(
                     drag = awaitDragOrCancellation(drag.id)
                 }
                 val newW = (startBoxW + accW).coerceAtLeast(TEXT_BOX_MIN_WIDTH)
-                viewModel.commitTextAnnotationWidth(selAnn.id, newW)
-                // 不歸零 textBoxWidthDelta：等熱流回報新框寬才清（見 PendingTextSettle）
-                pendingTextSettle = PendingTextSettle(
-                    id = selAnn.id, modelX = selAnn.modelX, modelY = selAnn.modelY,
-                    fontSize = selAnn.fontSize, boxWidth = newW
-                )
+                commitTextBoxWidth(selAnn, newW)
                 activePathVersion++
                 pressedHandleCenter = null
                 return
@@ -136,14 +159,7 @@ internal suspend fun AwaitPointerEventScope.textGesture(
                 var drag = awaitDragOrCancellation(down.id)
                 while (drag != null && drag.pressed) {
                     if (pinchActive) {
-                        viewModel.commitTextAnnotationResize(selAnn.id, selAnn.modelX, selAnn.modelY, selAnn.fontSize + accModelDelta)
-                        pendingTextSettle = PendingTextSettle(
-                            id = selAnn.id,
-                            modelX = selAnn.modelX,
-                            modelY = selAnn.modelY,
-                            fontSize = selAnn.fontSize + accModelDelta,
-                            boxWidth = selAnn.boxWidth
-                        )
+                        commitTextFontSize(selAnn, selAnn.fontSize + accModelDelta)
                         activePathVersion++
                         pressedHandleCenter = null
                         return
@@ -157,15 +173,7 @@ internal suspend fun AwaitPointerEventScope.textGesture(
                     drag.consume()
                     drag = awaitDragOrCancellation(drag.id)
                 }
-                viewModel.commitTextAnnotationResize(selAnn.id, selAnn.modelX, selAnn.modelY, selAnn.fontSize + accModelDelta)
-                // 不歸零 textFontSizeDelta：等熱流回報新字級才清（見 PendingTextSettle）
-                pendingTextSettle = PendingTextSettle(
-                    id = selAnn.id,
-                    modelX = selAnn.modelX,
-                    modelY = selAnn.modelY,
-                    fontSize = selAnn.fontSize + accModelDelta,
-                    boxWidth = selAnn.boxWidth
-                )
+                commitTextFontSize(selAnn, selAnn.fontSize + accModelDelta)
                 activePathVersion++
                 pressedHandleCenter = null
                 return
