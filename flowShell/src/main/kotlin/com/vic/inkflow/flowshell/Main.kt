@@ -591,6 +591,21 @@ private fun FrameWindowScope.ShellApp(
     // 標題列跟隨 App 主題（不是跟隨系統）。
     LaunchedEffect(dark) { DarkTitleBar.apply(window, dark) }
 
+    // 視窗／工作列圖示：jpackage 只設定 exe 資源，執行中的視窗仍是 JVM 預設圖示，
+    // 這裡明確換成與平板相同的 launcher 圖。提供多尺寸，16px 的標題列才不會糊成一團。
+    LaunchedEffect(Unit) {
+        runCatching {
+            javaClass.getResourceAsStream("/inkflow-icon.png")?.use { stream ->
+                val base = javax.imageio.ImageIO.read(stream)
+                if (base != null) {
+                    window.iconImages = listOf(16, 24, 32, 48, 64, 128, 256).map { size ->
+                        base.getScaledInstance(size, size, java.awt.Image.SCALE_SMOOTH)
+                    }
+                }
+            }
+        }.onFailure { DebugLog.w("Icon", "載入失敗：${it.message}") }
+    }
+
     MaterialTheme(colorScheme = scheme) {
         Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize()) {
