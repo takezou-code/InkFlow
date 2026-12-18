@@ -371,41 +371,30 @@ val allowSinglePan = startedBlank || fingerPanOnPaperAllowed(
                 //（dispatchRawDelta 會跟框架原生保持疊加、每幀 1.8 倍飛走——禁，見 AGENTS）。
                 val paperHOld = paperHAtZoom(old)
                 val paperHNew = paperHAtZoom(new)
-                if (paperHOld > 0f && paperHNew > 0f) {
-                    val topPadPx = with(density) { 18.dp.toPx() }
+                val anchor = anchorScrollForZoom(
+                    fy = fy,
+                    firstIndex = mainListState.firstVisibleItemIndex,
+                    firstOffset = mainListState.firstVisibleItemScrollOffset,
+                    totalItems = mainListState.layoutInfo.totalItemsCount,
+                    paperHOld = paperHOld,
+                    paperHNew = paperHNew,
+                    pageGapPx = pageGapPx,
+                    topPadPx = with(density) { 18.dp.toPx() }
+                )
+                if (anchor != null) {
                     val itemFullOld = paperHOld + pageGapPx
-                    val scrollOld = topPadPx +
-                        mainListState.firstVisibleItemIndex * itemFullOld +
-                        mainListState.firstVisibleItemScrollOffset
-                    val relOld = (scrollOld + fy - topPadPx).coerceAtLeast(0f)
-                    val idx = (relOld / itemFullOld).toInt().coerceAtLeast(0)
-                    val fracOld = relOld - idx * itemFullOld
-                    val fracNew = if (fracOld <= paperHOld) {
-                        fracOld * paperHNew / paperHOld
-                    } else {
-                        // 落在縫裡：紙部縮放、縫部不動
-                        paperHNew + (fracOld - paperHOld)
-                    }
-                    val scrollNew = topPadPx + idx * (paperHNew + pageGapPx) + fracNew
-                    // S_new = P_new − fy：在新版式下分解成 (index, offset) 直接定狀態。
-                    val relNew = (scrollNew - fy - topPadPx).coerceAtLeast(0f)
-                    val itemFullNew = paperHNew + pageGapPx
-                    val totalItems = mainListState.layoutInfo.totalItemsCount
-                    val idxNew = (relNew / itemFullNew).toInt().coerceAtLeast(0)
-                        .coerceAtMost((totalItems - 1).coerceAtLeast(0))
-                    val offNew = (relNew - idxNew * itemFullNew).coerceAtLeast(0f).toInt()
                     // 捏合的垂直錨定是唯一允許「一步定態」的程式化寫入；**跳一頁等級**的位移要留痕，
                     // 否則「捏合時忽然跳一頁」只會看到結果、看不到是誰寫的。逐幀微調不記（太吵）。
-                    val pageSized = kotlin.math.abs(scrollNew - scrollOld) >= itemFullOld * 0.5f
-                    if (idxNew != mainListState.firstVisibleItemIndex || pageSized) {
+                    val pageSized = kotlin.math.abs(anchor.newScroll - anchor.oldScroll) >= itemFullOld * 0.5f
+                    if (anchor.index != mainListState.firstVisibleItemIndex || pageSized) {
                         ScrollWriters.log(
                             "PINCH-anchor",
-                            "z=${old}->${new} idx=$idxNew off=$offNew" +
+                            "z=${old}->${new} idx=${anchor.index} off=${anchor.offset}" +
                                 " cur=(${mainListState.firstVisibleItemIndex},${mainListState.firstVisibleItemScrollOffset})" +
-                                " scrollOld=${scrollOld.toInt()} scrollNew=${scrollNew.toInt()} fy=${fy.toInt()}"
+                                " scrollOld=${anchor.oldScroll.toInt()} scrollNew=${anchor.newScroll.toInt()} fy=${fy.toInt()}"
                         )
                     }
-                    mainListState.requestScrollToItem(idxNew, offNew)
+                    mainListState.requestScrollToItem(anchor.index, anchor.offset)
                 }
                 lastZoomFx = fx
                 lastZoomFy = fy
@@ -1356,4 +1345,62 @@ internal fun panAfterZoom(
     val leftOld = (viewportWpx - paperOld) / 2f + panX
     val leftNew = focusX - (focusX - leftOld) * (paperNew / paperOld)
     return leftNew - (viewportWpx - paperNew) / 2f
+}
+
+/**
+ * 垂直捏合錨定的結果：舊/新版的錨點文件座標（供 log），以及新版式下
+ * `requestScrollToItem` 要的 (index, offset)。
+ *
+ * [newScroll] 是錨點本身（= topPad + idx × itemFull_new + frac_new），不是最終 scroll；
+ * 最終 scroll = newScroll − fy，再分解成 [index] / [offset]。
+ */
+internal data class ZoomAnchor(
+    val oldScroll: Float,
+    val newScroll: Float,
+    val index: Int,
+    val offset: Int,
+)
+
+/**
+ * 捏合縮放時的垂直錨定：回傳能讓 [fy] 底下的紙面點留在原位的清單位置。
+ *
+ * 逐行照抄原本寫在 `applyZoom` 裡的算式，不改任何 coerce／邊界：
+ * 紙高隨 zoom 縮放、頁縫與頂墊固定；`fy` 落在縫裡時只縮放紙部。
+ * 回傳 null 代表紙高量不到（[paperHOld]/[paperHNew] <= 0），呼叫端跳過錨定。
+ */
+internal fun anchorScrollForZoom(
+    fy: Float,
+    firstIndex: Int,
+    firstOffset: Int,
+    totalItems: Int,
+    paperHOld: Float,
+    paperHNew: Float,
+    pageGapPx: Float,
+    topPadPx: Float,
+): ZoomAnchor? {
+    if (!(paperHOld > 0f) || !(paperHNew > 0f)) return null
+    val itemFullOld = paperHOld + pageGapPx
+    val scrollOld = topPadPx + firstIndex * itemFullOld + firstOffset
+    val relOld = (scrollOld + fy - topPadPx).coerceAtLeast(0f)
+    val idx = (relOld / itemFullOld).toInt().coerceAtLeast(0)
+    val fracOld = relOld - idx * itemFullOld
+    val fracNew = if (fracOld <= paperHOld) {
+        fracOld * paperHNew / paperHOld
+    } else {
+        // 落在縫裡：紙部縮放、縫部不動
+        paperHNew + (fracOld - paperHOld)
+    }
+    val scrollNew = topPadPx + idx * (paperHNew + pageGapPx) + fracNew
+    // S_new = P_new − fy：在新版式下分解成 (index, offset) 直接定狀態。
+    val relNew = (scrollNew - fy - topPadPx).coerceAtLeast(0f)
+    val itemFullNew = paperHNew + pageGapPx
+    val idxNew = (relNew / itemFullNew).toInt().coerceAtLeast(0)
+        .coerceAtMost((totalItems - 1).coerceAtLeast(0))
+    val offNew = (relNew - idxNew * itemFullNew).coerceAtLeast(0f).toInt()
+    return ZoomAnchor(
+        oldScroll = scrollOld,
+        newScroll = scrollNew,
+        index = idxNew,
+        offset = offNew
+    )
 }
