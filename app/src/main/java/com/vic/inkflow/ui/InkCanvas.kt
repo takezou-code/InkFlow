@@ -967,39 +967,45 @@ fun InkCanvas(
                     axisPressure     = lastAxisPressure
                 )
 
-                // --- STYLUS_ONLY: any Touch-type contact → pass through for pan (Box handles) ---
-                if (inputMode == InputMode.STYLUS_ONLY && down.type == PointerType.Touch) {
-                    return@awaitEachGesture
-                }
-
-                // --- Universal palm rejection: applies to ALL modes ---
-                // A palm-sized contact is silently dropped (no draw, no pan) in every mode.
-                if (down.type == PointerType.Touch &&
+                // --- Down routing: the decision is a pure function (TouchRouting.kt, full
+                // matrix tested); this site only does the side effects (log / consume) and
+                // returns. The rule order there is this branch order, line for line.
+                val isPalmSized = down.type == PointerType.Touch &&
                     PalmRejectionFilter.shouldReject(
                         touchMajorPx = touchMajorPx,
                         pressure = down.pressure,
                         concurrentPointers = downEvent.changes.size,
                         density = density
                     )
-                ) {
-                    TouchEventLogger.logOutcome(
-                        sessionId       = sessionId,
-                        outcome         = "REJECTED_PALM",
-                        pointCount      = 0,
-                        maxPressure     = down.pressure,
-                        maxSizeWidthPx  = touchMajorPx,
-                        maxSizeHeightPx = touchMinorPx
+                val isFingerSized = down.type == PointerType.Touch &&
+                    PalmRejectionFilter.isFinger(touchMajorPx, density)
+                when (
+                    routeInitialDown(
+                        inputMode = inputMode,
+                        tool = activeTool,
+                        pointerType = down.type,
+                        isPalmSized = isPalmSized,
+                        isFingerSized = isFingerSized,
+                        inlineTextOpen = inlineTextNewPosRef.value != null || inlineTextEditIdRef.value != null
                     )
-                    return@awaitEachGesture
-                }
-
-                // --- PALM_REJECTION only: finger zone → pass through for single-finger pan ---
-                // FREE mode: finger (non-palm) falls through and draws — no zone filtering needed.
-                if (inputMode == InputMode.PALM_REJECTION && down.type == PointerType.Touch) {
-                    if (PalmRejectionFilter.isFinger(touchMajorPx, density)) {
-                        // Finger: do NOT consume — bubbles up to Workspace Box for pan.
-                        // Exception: Eraser works with finger contacts; let it fall through.
-                        if (activeTool != Tool.ERASER) {
+                ) {
+                    DownRoute.REJECT -> {
+                        // Universal palm rejection: applies to ALL modes.
+                        // A palm-sized contact is silently dropped (no draw, no pan) in every mode.
+                        TouchEventLogger.logOutcome(
+                            sessionId       = sessionId,
+                            outcome         = "REJECTED_PALM",
+                            pointCount      = 0,
+                            maxPressure     = down.pressure,
+                            maxSizeWidthPx  = touchMajorPx,
+                            maxSizeHeightPx = touchMinorPx
+                        )
+                        return@awaitEachGesture
+                    }
+                    DownRoute.PASS_TO_HUB -> {
+                        // PALM_REJECTION finger (non-eraser): do NOT consume — bubbles up to
+                        // the Workspace Box for pan. STYLUS_ONLY touch: same pass-through.
+                        if (inputMode == InputMode.PALM_REJECTION && down.type == PointerType.Touch) {
                             TouchEventLogger.logOutcome(
                                 sessionId       = sessionId,
                                 outcome         = "FINGER_PAN",
@@ -1008,10 +1014,10 @@ fun InkCanvas(
                                 maxSizeWidthPx  = touchMajorPx,
                                 maxSizeHeightPx = touchMinorPx
                             )
-                            return@awaitEachGesture
                         }
+                        return@awaitEachGesture
                     }
-                    // Stylus (small touchMajor): fall through to draw
+                    DownRoute.CLAIM_INK -> Unit
                 }
 
                 // --- Inline text editor open: this new contact commits it (tap-outside-to-commit).
