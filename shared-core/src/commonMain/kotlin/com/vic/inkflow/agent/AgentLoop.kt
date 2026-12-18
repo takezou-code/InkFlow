@@ -792,12 +792,11 @@ class AgentLoop(
         appendLine("""{"ops": [ ...operations... ]}""")
         appendLine()
         appendLine("Every operation has the same shape:")
-        appendLine("""{"op": "upsert_text" | "delete_text" | "upsert_stroke" | "delete_stroke", ...fields...}""")
+        appendLine("""{"op": "upsert_text" | "delete_text", ...fields...}""")
         appendLine()
         appendLine("For upsert_text: op, pageIndex (0-based), text, modelX, modelY, fontSize (default 16), " +
             "colorArgb (default black), boxWidth, alignment (0=left,1=centre,2=right), id (optional, to replace).")
         appendLine("For delete_text: op, id (required).")
-        appendLine("For upsert_stroke / delete_stroke: not yet implemented — do not emit.")
         appendLine()
         appendLine("Rules:")
         appendLine("- Each op targets one object by id (delete) or creates/replaces one object (upsert).")

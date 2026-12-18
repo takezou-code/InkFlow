@@ -47,7 +47,10 @@ data class EditPlan(val ops: List<EditOp>) {
                 SchemaProp(
                     name = "op",
                     schema = SchemaNode.Str(
-                        listOf("upsert_text", "delete_text", "upsert_stroke", "delete_stroke")
+                        // Only what decodeOp actually accepts: stroke ops exist in the
+                        // model (EditOp/PlanPreview) but are not decodable yet, so the
+                        // model must not be told it may emit them.
+                        listOf("upsert_text", "delete_text")
                     ),
                     description = "What this operation does."
                 ),
@@ -84,7 +87,7 @@ data class EditPlan(val ops: List<EditOp>) {
                 SchemaProp(
                     name = "modelX",
                     schema = SchemaNode.Num(),
-                    description = "The X position in model space for upsert_text / upsert_stroke.",
+                    description = "The X position in model space for upsert_text.",
                     required = false
                 ),
                 SchemaProp(
