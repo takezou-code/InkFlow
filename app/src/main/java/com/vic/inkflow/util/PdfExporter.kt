@@ -87,7 +87,9 @@ object PdfExporter {
                 }
 
                 context.contentResolver.openInputStream(originalPdfUri).use { inputStream ->
-                    val document = PDDocument.load(inputStream)
+                    // 與 PdfManager 同一套混合記憶體策略：預設的 main-memory-only 模式
+                    // 在整本教科書上會直接 OOM。
+                    val document = PDDocument.load(inputStream, PdfManager.pdfMemoryUsage())
                     try {
                         // 分頁模式才建 groupBy（整批常駐）；逐頁模式每頁取完即棄。
                         val strokesByPage = if (pageDataProvider == null) strokes.groupBy { it.stroke.pageIndex } else null
@@ -228,7 +230,7 @@ object PdfExporter {
         val ratioY = pageHeight / modelH
 
         val color = android.graphics.Color.valueOf(stroke.stroke.color)
-        val fillAlpha = if (stroke.stroke.isHighlighter) HIGHLIGHTER_ALPHA else color.alpha()
+        val fillAlpha = if (stroke.stroke.isHighlighter) HIGHLIGHTER_ALPHA else color.alpha() / 255f
 
         fun mx(x: Float) = x * ratioX
         fun my(y: Float) = pageHeight - y * ratioY
@@ -396,9 +398,8 @@ object PdfExporter {
         val ratioY = pageHeight / modelH
 
         val color = android.graphics.Color.valueOf(stroke.stroke.color)
-        // Fix #2 + #5: apply stroke alpha.
-        // color.alpha() already returns [0.0, 1.0] — do NOT divide by 255.
-        val alpha = color.alpha()
+        // android.graphics.Color.alpha() 回傳 0..255（不是 0..1！）；PDF 的 alpha 常數要 0..1。
+        val alpha = color.alpha() / 255f
 
         val s = stroke.stroke
         val pdfLeft   = s.boundsLeft * ratioX
