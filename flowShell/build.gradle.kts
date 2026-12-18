@@ -25,10 +25,6 @@ dependencies {
     // JSON-RPC（與 Android 端同一線格式；gson 為桌面既有依賴）
     implementation(libs.gson)
 
-    // Windows 深色標題列（DWM API）。JNA 只做 user32／dwmapi 呼叫，不含額外原生碼。
-    implementation("net.java.dev.jna:jna:5.6.0")
-    implementation("net.java.dev.jna:jna-platform:5.6.0")
-
     // SQLite（與 legacy 同一 ~/.inkflow/inkflow.db）
     implementation(libs.sqlite.jdbc)
 

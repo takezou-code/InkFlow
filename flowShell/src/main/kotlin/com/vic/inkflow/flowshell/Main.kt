@@ -189,9 +189,15 @@ fun main(args: Array<String>) {
                 if (workspace.tabs.any { it.dirty }) pendingExit = true else quit()
             },
             title = "InkFlow Flow",
+            undecorated = true,
             state = windowState
         ) {
-            ShellApp(
+            // 自繪標題列＋自己做的邊緣縮放熱區（見 WindowResizeOverlay）。
+            Box(Modifier.fillMaxSize()) {
+                Column(Modifier.fillMaxSize()) {
+                    ShellTitleBar()
+                    Box(Modifier.weight(1f)) {
+                        ShellApp(
                 workspace = workspace,
                 workspaceStore = workspaceStore,
                 // 一律以「當下最新的 workspace」為基準做轉換：
@@ -217,7 +223,11 @@ fun main(args: Array<String>) {
                 onExit = {
                     if (workspace.tabs.any { it.dirty }) pendingExit = true else quit()
                 }
-            )
+                        )
+                    }
+                }
+                WindowResizeOverlay(window)
+            }
         }
     }
 }
@@ -588,9 +598,6 @@ private fun FrameWindowScope.ShellApp(
     val scheme = inkColorScheme(dark, settings.accentColor.toInkColorOrNull() ?: BrandIndigo)
     val tokens = inkTokensParam(scheme)
 
-    // 標題列跟隨 App 主題（不是跟隨系統）。
-    LaunchedEffect(dark) { DarkTitleBar.apply(window, dark) }
-
     // 視窗／工作列圖示：jpackage 只設定 exe 資源，執行中的視窗仍是 JVM 預設圖示，
     // 這裡明確換成與平板相同的 launcher 圖。提供多尺寸，16px 的標題列才不會糊成一團。
     LaunchedEffect(Unit) {
@@ -934,7 +941,13 @@ private fun FrameWindowScope.ShellApp(
             if (showAbout) {
                 AlertDialog(
                     onDismissRequest = { showAbout = false },
-                    title = { Text("InkFlow Flow") },
+                    title = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            AppIcon(32.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text("InkFlow Flow")
+                        }
+                    },
                     text = {
                         Text(
                             "桌面版 1.0.0\nJCEF / Chromium 152\n\n" +

@@ -2,6 +2,7 @@ package com.vic.inkflow.flowshell
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -50,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -168,13 +170,19 @@ fun ShellSidebar(
                     .background(MaterialTheme.colorScheme.surface)
                     .padding(horizontal = 10.dp, vertical = 12.dp)
             ) {
-                Text(
-                    "InkFlow Flow",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                )
+                ) {
+                    AppIcon(28.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "InkFlow Flow",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
                 Spacer(Modifier.height(8.dp))
                 NavItem(Icons.Filled.Home, "首頁", activeId == WorkspaceState.LIBRARY_TAB_ID) {
                     onActivate(WorkspaceState.LIBRARY_TAB_ID)
@@ -231,6 +239,27 @@ fun ShellSidebar(
                 )
             }
         }
+    }
+}
+
+/**
+ * App 圖示（側欄／關於）。標題列的圖示由 Windows 決定大小（16px），
+ * 要看得到細節就必須在 App 內容裡另外畫一個大的。
+ */
+private object AppIconLoader
+
+@Composable
+fun AppIcon(size: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier) {
+    val bitmap = remember {
+        runCatching {
+            AppIconLoader::class.java.getResourceAsStream("/inkflow-icon.png")?.use { stream ->
+                org.jetbrains.skia.Image.makeFromEncoded(stream.readBytes())
+                    .toComposeImageBitmap()
+            }
+        }.getOrNull()
+    }
+    if (bitmap != null) {
+        Image(bitmap = bitmap, contentDescription = null, modifier = modifier.size(size))
     }
 }
 
