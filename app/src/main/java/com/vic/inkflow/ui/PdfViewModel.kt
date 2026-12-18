@@ -2285,6 +2285,13 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
                             bitmap.recycle()
                             return@let null
                         }
+                        // 頁面圖在捏合縮放中會被 Compose 以連續變化的倍率重採樣。
+                        // 沒有 mipmap 的雙線性在縮小時等於抽樣丟點，文字邊緣會逐幀
+                        // 閃爍／蠕動；開 mipmap 後硬體 Canvas 會用三線性過濾。
+                        // 只對高清頁開（縮圖永遠是被放大、用不到 mipmap，也省記憶體）。
+                        if (highQuality) {
+                            bitmap.setHasMipMap(true)
+                        }
 
                         cache.put(pageIndex, bitmap)
                         // 記下事實倍率：applyRenderPlan 靠它判斷「夠清楚了沒」。

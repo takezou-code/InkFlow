@@ -44,6 +44,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -58,6 +60,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,6 +77,7 @@ import com.vic.inkflow.agent.OpenDocument
 import com.vic.inkflow.agent.ProposedEdit
 import com.vic.inkflow.agent.projectReadTools
 import com.vic.inkflow.agent.projectWriteTools
+import com.vic.inkflow.ai.AiRunBus
 import com.vic.inkflow.data.AppDatabase
 import com.vic.inkflow.data.repository.InkFlowRepositories
 import com.vic.inkflow.ui.theme.ShapeLg
@@ -85,6 +89,7 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.coroutines.resume
+
 
 /**
  * Flow 文件編輯器（M2）：Compose 殼 ＋ 內嵌 WebView 載入 webui bundle。
@@ -313,7 +318,10 @@ fun FlowEditorScreen(
         val outcome = AgentLoop(
             provider = provider,
             tools = projectReadTools(corpus) + writeTools,
-            maxSteps = 8,
+            // 額度要留給「提出修改／作答」：實測 8 次工具常被搜尋與翻閱吃光，
+            // 提案被拒（例如 SEARCH 空）後就沒有重試機會，只能被迫整理現有資料。
+            maxSteps = 10,
+            maxToolCalls = 12,
             answerMode = true
         ).run(
             AgentGoal(
@@ -401,19 +409,10 @@ fun FlowEditorScreen(
     var aiPreviewDone by remember { mutableStateOf<Triple<Int, String, Int>?>(null) }
     var aiPreviewError by remember { mutableStateOf<String?>(null) }
 
-    // ── 原生頂欄狀態（由 webui 的 inkState / flowStats 通知驅動）──────────────
-    var writeMode by remember { mutableStateOf(true) }
-    var inkTool by remember { mutableStateOf("pen") }
-    var inkHand by remember { mutableStateOf(false) }
-    var inkColor by remember { mutableStateOf("") }
-    var canUndoInk by remember { mutableStateOf(false) }
-    var canRedoInk by remember { mutableStateOf(false) }
-    var penWidth by remember { mutableStateOf(3f) }
-    var flowReady by remember { mutableStateOf(false) }
-    var charCount by remember { mutableStateOf(0) }
-    var mathWarnings by remember { mutableStateOf(0) }
-    var saveState by remember { mutableStateOf("saved") }
-    var saveError by remember { mutableStateOf<String?>(null) }
+    // ── 原生頂欄狀態：單一快照（由 webui 的 inkState / flowStats 通知驅動）──────
+    // 一個 immutable state 一次更新：不會出現「模式換了、顏色還沒」的中間畫面，
+    // 工具列只重組一次。型別在 FlowEditorTopBar.kt（頂欄自己消費）。
+    var flowUiState by remember { mutableStateOf(FlowEditorUiState()) }
 
     val bridge = remember(repos, context) {
         FlowBridge(
@@ -429,25 +428,31 @@ fun FlowEditorScreen(
             },
             onFlowStats = { chars, warnings, save, error ->
                 Handler(Looper.getMainLooper()).post {
-                    charCount = chars
-                    mathWarnings = warnings
-                    saveState = save
-                    saveError = error
+                    flowUiState = flowUiState.copy(
+                        chars = chars,
+                        warnings = warnings,
+                        saveState = save,
+                        saveError = error
+                    )
                 }
             },
             onInkState = { write, tool, hand, color, undo, redo, width ->
                 Handler(Looper.getMainLooper()).post {
-                    writeMode = write
-                    inkTool = tool
-                    inkHand = hand
-                    inkColor = color
-                    canUndoInk = undo
-                    canRedoInk = redo
-                    penWidth = width
+                    flowUiState = flowUiState.copy(
+                        write = write,
+                        tool = tool,
+                        hand = hand,
+                        color = color,
+                        canUndo = undo,
+                        canRedo = redo,
+                        penWidth = width
+                    )
                 }
             },
             onFlowReady = {
-                Handler(Looper.getMainLooper()).post { flowReady = true }
+                Handler(Looper.getMainLooper()).post {
+                    flowUiState = flowUiState.copy(ready = true)
+                }
             },
             onApplyResult = { _, applied, failedJson, length, error ->
                 Handler(Looper.getMainLooper()).post {
@@ -523,27 +528,27 @@ fun FlowEditorScreen(
     fun jsFloat(value: Float): String = String.format(java.util.Locale.US, "%.2f", value)
 
     fun applyMode(write: Boolean) {
-        writeMode = write
+        flowUiState = flowUiState.copy(write = write)
         evalJs("window.inkSetMode&&window.inkSetMode($write)")
     }
 
     fun applyTool(tool: String) {
-        inkTool = tool
+        flowUiState = flowUiState.copy(tool = tool)
         evalJs("window.inkSetTool&&window.inkSetTool(${JSONObject.quote(tool)})")
     }
 
     fun applyHand(hand: Boolean) {
-        inkHand = hand
+        flowUiState = flowUiState.copy(hand = hand)
         evalJs("window.inkSetHand&&window.inkSetHand($hand)")
     }
 
     fun applyColor(color: String) {
-        inkColor = color
+        flowUiState = flowUiState.copy(color = color)
         evalJs("window.inkSetColor&&window.inkSetColor(${JSONObject.quote(color)})")
     }
 
     fun applyWidth(width: Float) {
-        penWidth = width
+        flowUiState = flowUiState.copy(penWidth = width)
         evalJs("window.inkSetWidth&&window.inkSetWidth(${jsFloat(width)})")
     }
 
@@ -629,7 +634,9 @@ fun FlowEditorScreen(
     // 校正值是 dp；WebView 的 clientX/Y 是 CSS px，而 1dp = 1 CSS px——
     // 直接傳 dp，不要乘 density（乘了會放大 density 倍，實機回報「offset 太多」）。
     // 原生 InkCanvas 才需要 toPx()（它的座標是 view px）。
-    val webSettings = remember(docId, isDarkTheme, accentArgb, inputModeVersion) {
+    // 必須在 remember 外讀：MaterialTheme.colorScheme 是 @Composable 存取。
+    val cssTokens = com.vic.inkflow.ui.theme.InkTokens.cssTokensParam(MaterialTheme.colorScheme)
+    val webSettings = remember(docId, isDarkTheme, accentArgb, inputModeVersion, cssTokens) {
         val touchCal = prefs.getBoolean("default_touch_cal_enabled", false)
         val inputMode = prefs.getString("default_input_mode", InputMode.FREE.name) ?: InputMode.FREE.name
         FlowEditorWebSettings(
@@ -645,7 +652,9 @@ fun FlowEditorScreen(
             velocityWidth = FlowEditorParams.velocityWidth(
                 prefs.getFloat("default_stroke_speed_sensitivity", 1f)
             ),
-            stylusOnly = inputMode == InputMode.STYLUS_ONLY.name
+            stylusOnly = inputMode == InputMode.STYLUS_ONLY.name,
+            // 原生主題 → 網頁 CSS 變數：兩邊不可能漂移（見 InkTokens）。
+            tokens = cssTokens
         )
     }
     val url = remember(docId, isDarkTheme, webSettings) {
@@ -739,10 +748,10 @@ fun FlowEditorScreen(
 
     // ── 自動選站：目前來源打得通就留著，打不通才換（Basalt 優先，再試 NVIDIA）──
     // 開文件後背景探測一次；結果只反映在頂欄（模型鈕／模型清單），不跳任何訊息。
-    var aiAutoProbed by remember(docId) { mutableStateOf(false) }
-    LaunchedEffect(aiAutoProbed) {
-        if (aiAutoProbed || aiSource == 1) return@LaunchedEffect
-        aiAutoProbed = true
+    // 注意：key 只能是 docId。以前 key 用 aiAutoProbed 並在 effect 內設 true，
+    // 會把自己取消重啟 → 探測永遠不執行（2026-12-18 實測）。
+    LaunchedEffect(docId) {
+        if (aiSource == 1) return@LaunchedEffect // 使用者選了網頁站：不搶
         val current = aiSource
         val basalt = LocalAiConfig.read(prefs)
         val nvidia = nvidiaLocalAiConfig(prefs)
@@ -751,14 +760,19 @@ fun FlowEditorScreen(
             2 -> nvidia.ready && LocalAiClient.listModels(nvidia).isSuccess
             else -> basalt.ready && LocalAiClient.listModels(basalt).isSuccess
         }
-        if (currentOk) return@LaunchedEffect
-        val target = when {
-            basalt.ready && LocalAiClient.listModels(basalt).isSuccess -> 0
-            nvidia.ready && LocalAiClient.listModels(nvidia).isSuccess -> 2
+        if (currentOk) {
+            Log.i("FlowAi", "auto-pick: source=$current ok")
+            return@LaunchedEffect
+        }
+        // 剛剛已驗證失敗的站不再重試一輪；換試另一個。
+        val target = when (current) {
+            0 -> if (nvidia.ready && LocalAiClient.listModels(nvidia).isSuccess) 2 else null
+            2 -> if (basalt.ready && LocalAiClient.listModels(basalt).isSuccess) 0 else null
             else -> null
         }
+        Log.i("FlowAi", "auto-pick: source=$current failed, target=$target")
         // 使用者在探測期間手動選了站就不搶。
-        if (target != null && target != current && aiSource == current) {
+        if (target != null && aiSource == current) {
             aiSource = target
         }
     }
@@ -952,6 +966,9 @@ fun FlowEditorScreen(
                 JSONObject(result).optInt("planned", 0)
             }.getOrDefault(0)
             if (planned > 0) {
+                // diff 畫在 CodeMirror（編輯模式）上；平板預設是手寫模式，編輯器整個
+                // 隱藏，不切換就會「AI 改了東西但什麼都看不到」（實機回報）。
+                applyMode(false)
                 aiPreviewJson = editsJson
                 aiReviewPlanned = planned
                 aiReviewActive = true
@@ -1137,6 +1154,23 @@ fun FlowEditorScreen(
             }.getOrDefault(emptyList())
             stored.forEach { localAiMessages.add(it.toChatMessage()) }
         }
+        // 上次 process 在 AI 執行中被系統殺掉：標記還在就補一則可重試的說明，不留孤兒。
+        // 標記由面板在 run 開始時寫、結束時清；別段對話的標記先留著，等它被開啟。
+        val inFlight = prefs.getString(AiRunBus.KEY_IN_FLIGHT, null)
+        if (inFlight != null && !AiRunBus.active && aiConversationId > 0L) {
+            val markerConversation = inFlight.toLongOrNull() ?: 0L
+            if (markerConversation == aiConversationId) {
+                prefs.edit().remove(AiRunBus.KEY_IN_FLIGHT).apply()
+                if (localAiMessages.lastOrNull()?.role == "user") {
+                    localAiMessages.add(
+                        LocalChatMessage(
+                            role = "assistant",
+                            error = "已中斷（背景被系統停止），可以重試。"
+                        )
+                    )
+                }
+            }
+        }
     }
     // 開文件時回到最近使用的那段對話（沒有就 0＝空的，等第一則訊息再建列）。
     LaunchedEffect(docId) {
@@ -1155,24 +1189,29 @@ fun FlowEditorScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    // 整屏（含頂欄）等 webui 全部 ready 才淡入：開文件只看得到一次進場。
+    // 背景放在不被 alpha 影響的外層，淡入過程才不會透出視窗的灰色底。
+    // 2 秒保險：webui 載入失敗（flowReady 永遠不來）也要看得到畫面。
+    var revealFallback by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(2_000)
+        revealFallback = true
+    }
+    val screenAlpha by animateFloatAsState(
+        targetValue = if (flowUiState.ready || revealFallback) 1f else 0f,
+        animationSpec = tween(200),
+        label = "flowScreenAlpha"
+    )
+
+    Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .alpha(screenAlpha)
+        ) {
             FlowEditorTopBar(
                 title = title,
-                state = FlowEditorUiState(
-                    write = writeMode,
-                    tool = inkTool,
-                    hand = inkHand,
-                    color = inkColor,
-                    canUndo = canUndoInk,
-                    canRedo = canRedoInk,
-                    penWidth = penWidth,
-                    ready = flowReady,
-                    chars = charCount,
-                    warnings = mathWarnings,
-                    saveState = saveState,
-                    saveError = saveError
-                ),
+                state = flowUiState,
                 isDarkTheme = isDarkTheme,
                 palette = palette,
                 aiOpen = showAi,
@@ -1186,7 +1225,7 @@ fun FlowEditorScreen(
                 onInkUndo = { evalJs("window.inkUndo&&window.inkUndo()") },
                 onInkRedo = { evalJs("window.inkRedo&&window.inkRedo()") },
                 onInsertBlank = {
-                    evalJs("window.inkInsertBlank&&window.inkInsertBlank(160, $writeMode)")
+                    evalJs("window.inkInsertBlank&&window.inkInsertBlank(160, ${flowUiState.write})")
                 },
                 onDocUndo = { evalJs("window.inkDocUndo&&window.inkDocUndo()") },
                 onDocRedo = { evalJs("window.inkDocRedo&&window.inkDocRedo()") },
@@ -1226,6 +1265,9 @@ fun FlowEditorScreen(
             // 內容區：WebView 吃掉頂欄以外的高度；AI 抽屜只覆蓋內容，不蓋頂欄
             // （否則「再按一次 AI 鈕關閉」會按不到）。
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            // 已載入的完整 URL：載入完成前任何 URL 變動都忽略（重載＝整個畫面重置＝閃爍），
+            // 只有 flowReady 之後、設定／主題真的不同時才重新載入。
+            var webLoadedUrl by remember { mutableStateOf<String?>(null) }
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
@@ -1281,15 +1323,30 @@ fun FlowEditorScreen(
                         }
                         addJavascriptInterface(bridge, "flowBridge")
                         setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                        tag = url
+                        // tag 記的是「已載入的文件」，不是完整 URL：主題／設定變更
+                        // 不該把整頁重開（重開＝工具列與內容全部重置，就是閃爍）。
+                        tag = docId
+                        webLoadedUrl = url
                         webViewHolder[0] = this
                         loadUrl(url)
                     }
                 },
                 update = { view ->
-                    if (view.tag != url) {
-                        view.tag = url
-                        view.loadUrl(url)
+                    when {
+                        view.tag != docId -> {
+                            // 換文件：一定要重載。
+                            Log.i(TAG, "reload for doc switch ${view.tag} -> $docId")
+                            view.tag = docId
+                            webLoadedUrl = url
+                            view.loadUrl(url)
+                        }
+                        // 同一份文件、設定或主題真的變了：等這一頁 ready 再重載，
+                        // 不在載入途中把它重開（那正是開文件時閃爍的來源）。
+                        flowUiState.ready && webLoadedUrl != url -> {
+                            Log.i(TAG, "reload for settings change")
+                            webLoadedUrl = url
+                            view.loadUrl(url)
+                        }
                     }
                 }
             )
@@ -1489,6 +1546,12 @@ fun FlowEditorScreen(
                 color = MaterialTheme.colorScheme.onSurface
             )
             Spacer(Modifier.width(10.dp))
+            GlassTextButton(
+                text = "下一處",
+                onClick = { evalJs("window.inkPreviewNext&&window.inkPreviewNext()") },
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.width(2.dp))
             GlassTextButton(
                 text = "全部套用",
                 onClick = { evalJs("window.inkPreviewAcceptAll&&window.inkPreviewAcceptAll()") },

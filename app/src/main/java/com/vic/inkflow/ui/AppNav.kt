@@ -384,6 +384,57 @@ fun InkLayerApp(db: AppDatabase) {
     // 編輯器沒有「流光」這個選項：寫字畫面一律走輕量渲染，否則 PDF 上寫字會被
     // 真折射玻璃＋動態背景拖慢（2026-11 使用者回報）。首頁/設定才跟使用者開關。
     val navBackStackEntry by navController.currentBackStackEntryAsState()
+    // 上次停留的位置（冷啟動還原用）。必須在 effects 之前先讀起來：
+    // 下面的追蹤 effect 在冷啟動第一幀就會把 "home" 寫回去。
+    val lastLocationKey = "last_location"
+    val lastLocation = remember { prefs.getString(lastLocationKey, null) }
+    // 冷啟動且 backstack 沒有被系統還原（還停在 home）時，回到上次的文件／頁面。
+    // 有還原時 currentBackStackEntry 已經不是 home，不要蓋掉。
+    LaunchedEffect(Unit) {
+        val saved = lastLocation ?: return@LaunchedEffect
+        if (saved == "home") return@LaunchedEffect
+        if (navController.currentBackStackEntry?.destination?.route != "home") return@LaunchedEffect
+        // 文件可能已被刪除／搬走：先驗證，壞路徑不要硬開（否則回來是一個空白編輯器）。
+        val stillExists = when {
+            saved.startsWith("flow/") -> runCatching {
+                db.flowDocumentDao().getById(saved.removePrefix("flow/")) != null
+            }.getOrDefault(false)
+            saved.startsWith("editor/") -> {
+                val uri = Uri.parse(saved.removePrefix("editor/"))
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching {
+                        when (uri.scheme) {
+                            "content" -> context.contentResolver
+                                .openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+                            "file" -> uri.path?.let { java.io.File(it).exists() } ?: false
+                            else -> true
+                        }
+                    }.getOrDefault(false)
+                }
+            }
+            else -> true
+        }
+        if (!stillExists) return@LaunchedEffect
+        runCatching { navController.navigate(saved) }
+    }
+    // 記錄目前位置（含參數的實際 route；還原時直接 navigate）。回 home 就清掉，
+    // 下次冷啟動不會又自己跳回文件。
+    LaunchedEffect(navBackStackEntry) {
+        val entry = navBackStackEntry ?: return@LaunchedEffect
+        val route = entry.destination.route ?: return@LaunchedEffect
+        val location = when (route) {
+            "flow/{flowDocId}" -> {
+                val id = entry.arguments?.getString("flowDocId") ?: return@LaunchedEffect
+                "flow/$id"
+            }
+            "editor/{pdfUri}" -> {
+                val uri = entry.arguments?.getString("pdfUri") ?: return@LaunchedEffect
+                "editor/${Uri.encode(uri)}"
+            }
+            else -> route
+        }
+        prefs.edit().putString(lastLocationKey, location).apply()
+    }
     // Flow 編輯器也是「寫字畫面」：WebView 上頭蓋著動態極光只會掉幀，
     // 和 PDF editor 一樣一律輕量渲染（不能只看 editor 前綴，flow/{id} 會漏）。
     val onEditorScreen = navBackStackEntry?.destination?.route?.let { route ->
@@ -486,6 +537,9 @@ fun InkLayerApp(db: AppDatabase) {
                 ?.let { Uri.parse(it) }
 
             if (pdfUri != null) {
+                // 與 Flow 編輯器同一個進場元件：統一 200ms 淡入。
+                // PDF 沒有 WebView ready 訊號，ready 預設 true；頁碼由 EditorScreen 恢復。
+                ReadyFade {
                 TabletEditorScreen(
                     navController = navController,
                     uri = pdfUri,
@@ -498,6 +552,7 @@ fun InkLayerApp(db: AppDatabase) {
                     backdropScene = backdropScene,
                     backdropImageUri = backdropImageUri
                 )
+                }
             }
         }       // if (pdfUri != null) ＋ composable editor
         }       // NavHost

@@ -69,6 +69,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
@@ -935,7 +936,11 @@ val allowSinglePan = startedBlank || fingerPanOnPaperAllowed(
                     bitmap = shownBitmap.asImageBitmap(),
                     contentDescription = "PDF Page $pageIndex",
                     modifier = Modifier.fillMaxSize(),
-                    contentScale = androidx.compose.ui.layout.ContentScale.Fit
+                    contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                    // 捏合縮放時紙面每幀換尺寸，低品質雙線性在縮小取樣會讓文字邊緣
+                    // 逐幀走樣（crawling）。配合 PdfViewModel 對 hi 頁面圖開 mipmap，
+                    // 硬體 Canvas 會用三線性過濾（縮小不再跳像素）。
+                    filterQuality = FilterQuality.High
                 )
             }
             // 背景紙紋（ruled / grid / dot）統一由 InkCanvas 的 onDrawBehind 繪製——
