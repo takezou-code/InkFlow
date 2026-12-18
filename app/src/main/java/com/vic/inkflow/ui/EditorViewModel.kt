@@ -1623,7 +1623,10 @@ class EditorViewModel(
                         // S1 雙寫：docY 與座標同步算。
                         docY = old.pageIndex * docStride + newModelY
                     )
-                    repos.texts.update(updated)
+                    // 一定要 bump 版本：這是同步的合併依據，也是畫面熱流重發的訊號。
+                    // 只寫 update() 的話，UI 收不到新位置（預覽差值永遠清不掉、文字看起來亂跳），
+                    // 桌面端同步也會把它當成沒改過。
+                    repos.texts.updateAndBump(updated)
                     withContext(Dispatchers.Main) { pushUndo(DrawCommand.MoveTextAnnotation(old, updated)) }
                     return@launchEdit
                 }
