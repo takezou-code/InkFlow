@@ -1,4 +1,5 @@
 import { capFrameDelta, PointerArbiter } from './pdf/touchContractPdf';
+import { widthFor, sensitivityFromVelocityWidth } from './ink/inkWidth';
 
 /**
  * M4b 原型：PDF 頁面的手寫覆蓋層。
@@ -13,7 +14,9 @@ const PRESSURE_TAPER = Math.max(0, Math.min(100, Number(INK_CFG.get('pressureTap
 const FINGER_DX = Number(INK_CFG.get('fingerOffsetX')) || 0;
 const FINGER_DY = Number(INK_CFG.get('fingerOffsetY')) || 0;
 const AUTO_SWITCH_BACK = INK_CFG.get('autoSwitchBack') === 'true';
-const VELOCITY_WIDTH = Math.max(0, Math.min(100, Number(INK_CFG.get('velocityWidth')) || 0)) / 100;
+/** 殼層「粗細跟手速度」0..100；曲線本體在 inkWidth.ts（鏡射平板 InkWidthModel）。 */
+const VELOCITY_WIDTH_PERCENT = Number(INK_CFG.get('velocityWidth')) || 0;
+const WIDTH_SENSITIVITY = sensitivityFromVelocityWidth(VELOCITY_WIDTH_PERCENT);
 
 export interface PdfInkPoint {
   x: number; // 0..1，相對頁寬
@@ -251,11 +254,13 @@ export function createPdfInk(
       const now = performance.now();
       const dt = Math.max(1, now - lastMoveAt);
       lastMoveAt = now;
-      const speed = Math.hypot(capped.dx, capped.dy) / dt;
-      const velocityW = 1 - VELOCITY_WIDTH * Math.min(1, speed / 2);
+      // 與平板同一條寬度曲線（inkWidth.ts = InkWidthModel 的鏡射）：
+      // 上一個樣本的實際寬度做平滑，速度越快越細。
+      const dist = Math.hypot(capped.dx, capped.dy);
+      const nextW = widthFor(dist, dt, last.w, p.w, false, WIDTH_SENSITIVITY);
       active.points.push({
         x: last.x + capped.dx / w, y: last.y + capped.dy / h,
-        w: Math.max(0.15, p.w * velocityW),
+        w: nextW,
       });
       redrawPage(page);
     });

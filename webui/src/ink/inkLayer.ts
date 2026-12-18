@@ -12,6 +12,7 @@ import type { StrokeStore } from './strokeStore';
 import { createSaveQueue } from './saveQueue';
 import { applyDeltaToBaseline, diffStrokes, snapshotStrokes } from './strokeDelta';
 import { capFrameDelta, isForeignPointerMove, PointerArbiter } from '../touch/touchContract';
+import { widthFor, sensitivityFromVelocityWidth } from './inkWidth';
 import { TwoFingerPan } from '../touch/twoFingerPan';
 import {
   FlingVelocity,
@@ -83,7 +84,9 @@ const PALM_MIN = Number(INK_CFG.get('palmThreshold')) || 88;
 const AUTO_SWITCH_BACK = INK_CFG.get('autoSwitchBack') === 'true';
 /** `?input=stylus`：只認觸控筆；手指用來捲動（手掌不會落墨）。Android「僅觸控筆」設定走這條。 */
 const STYLUS_ONLY = INK_CFG.get('input') === 'stylus';
-const VELOCITY_WIDTH = Math.max(0, Math.min(100, Number(INK_CFG.get('velocityWidth')) || 0)) / 100;
+/** 殼層「粗細跟手速度」0..100；曲線本體在 inkWidth.ts（鏡射平板 InkWidthModel）。 */
+const VELOCITY_WIDTH_PERCENT = Number(INK_CFG.get('velocityWidth')) || 0;
+const WIDTH_SENSITIVITY = sensitivityFromVelocityWidth(VELOCITY_WIDTH_PERCENT);
 const ERASER_RADIUS = FAST_ERASER ? 28 : 14;
 
 function emptyBox(): BlockBox {
@@ -690,11 +693,13 @@ export function createInkLayer(
       const now = performance.now();
       const dt = Math.max(1, now - lastMoveAt);
       lastMoveAt = now;
-      const speed = Math.hypot(capped.dx, capped.dy) / dt;
-      const velocityW = 1 - VELOCITY_WIDTH * Math.min(1, speed / 2);
+      // 與平板同一條寬度曲線（inkWidth.ts 鏡射 InkWidthModel）：
+      // 上一個樣本的實際寬度做平滑，速度越快越細。
+      const dist = Math.hypot(capped.dx, capped.dy);
+      const w = widthFor(dist, dt, last.w, pressureWeight(e), false, WIDTH_SENSITIVITY);
       active.points.push({
         dx: last.dx + capped.dx, dy: last.dy + capped.dy,
-        w: Math.max(0.15, pressureWeight(e) * velocityW),
+        w,
       });
     }
     drawActiveTail();

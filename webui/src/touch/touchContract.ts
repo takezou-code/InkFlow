@@ -4,6 +4,9 @@
  */
 
 export const MAX_FRAME_DELTA_PX = 96;
+// 第二份常數，因為 JS 不能 import Kotlin：必須等於
+// shared-core/.../util/GestureStateMachine.kt 的 MAX_FRAME_DELTA_PX。
+// touchContract.test.ts 釘住這個數字；改平板的值時這裡也要改。
 export const LOCK_TIMEOUT_MS = 10_000;
 
 /**
