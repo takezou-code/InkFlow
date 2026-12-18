@@ -102,6 +102,8 @@ import com.vic.inkflow.data.StrokeWithSamples
 import com.vic.inkflow.data.TextAnnotation
 import com.vic.inkflow.util.InkWidthModel
 import com.vic.inkflow.util.PalmRejectionFilter
+import com.vic.inkflow.ui.gesture.ShapeGestureHost
+import com.vic.inkflow.ui.gesture.shapeGesture
 import com.vic.inkflow.util.TouchEventLogger
 import com.vic.inkflow.util.EnvelopeUtils
 import com.vic.inkflow.util.StrokePoint
@@ -1620,62 +1622,32 @@ fun InkCanvas(
 
                 // Shape tool: drag to define bounding box (rectangular lasso 已由上面接手)
                 if (activeTool == Tool.SHAPE) {
-                    activeShapeStart = startOffset
-                    activeShapeEnd   = startOffset
-                    activePathVersion++
-                    val shapeGestureStartTime = down.uptimeMillis
-                    var shapeLastEventTime = down.uptimeMillis
-                    val shapeGestureTrace = mutableListOf(startOffset)
-                    down.consume()
-                    var drag = awaitDragOrCancellation(down.id)
-                    while (drag != null && drag.pressed) {
-                        if (pinchActive) {
-                            activeShapeStart = null
-                            activeShapeEnd = null
-                            activePathVersion++
-                            return@awaitEachGesture
-                        }
-                        activeShapeEnd = drag.position
-                        shapeGestureTrace.add(drag.position)
-                        shapeLastEventTime = drag.uptimeMillis
-                        activePathVersion++
-                        drag.consume()
-                        drag = awaitDragOrCancellation(drag.id)
-                    }
-                    val end = activeShapeEnd
-                    if (end != null) {
-                        if (activeTool == Tool.SHAPE) {
-                            val quickSwipeTriggered = quickSwipeEraserEnabled &&
-                                shouldTriggerQuickSwipeEraser(
-                                    points = shapeGestureTrace,
-                                    elapsedMs = shapeLastEventTime - shapeGestureStartTime,
-                                    density = density
-                                )
-                            if (quickSwipeTriggered) {
-                                val points = if (startOffset == end) {
-                                    listOf(startOffset, Offset(startOffset.x + 0.01f, startOffset.y))
-                                } else {
-                                    listOf(startOffset, end)
-                                }
-                                // 形狀工具的快滑擦除是「手勢結束才刪一次」＝本來就一格 undo。
-                                // markEraseHit 必須明示 false：預設 true 會把切筆旗標留給下一次
-                                // 真正的橡皮擦手勢，讓它沒擦到東西也自動切回畫筆。
+                    shapeGesture(
+                        host = object : ShapeGestureHost {
+                            override fun showShape(start: Offset?, end: Offset?) {
+                                activeShapeStart = start
+                                activeShapeEnd = end
+                            }
+                            override fun bumpPathVersion() { activePathVersion++ }
+                            override fun isPinchActive(): Boolean = pinchActive
+                            override val quickSwipeEraserEnabled: Boolean
+                                get() = quickSwipeEraserEnabled
+                            override val density: Density get() = density
+                            override fun deleteStrokesIntersecting(points: List<Offset>) =
                                 viewModel.deleteStrokesIntersecting(
                                     points,
                                     page = pageIndexRef.value,
                                     markEraseHit = false
                                 )
-                            } else {
+                            override fun saveShape(start: Offset, end: Offset) =
                                 viewModel.saveShape(
-                                    startOffset, end, selectedColor, strokeWidth,
+                                    start, end, selectedColor, strokeWidth,
                                     targetPage = pageIndexRef.value
                                 )
-                            }
-                        }
-                    }
-                    activeShapeStart = null
-                    activeShapeEnd   = null
-                    activePathVersion++
+                        },
+                        down = down,
+                        start = startOffset
+                    )
                     return@awaitEachGesture
                 }
 
