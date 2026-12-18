@@ -1,24 +1,25 @@
-# InkFlow Local LAN Sync Protocol — v5
+# InkFlow Local LAN Sync Protocol — v6
 
 > 本文件是 Android 平板端與 Windows 桌面端之間的**唯一協定真相來源（single source of truth）**。
 >
 > 實作（2026-10-21 起，兩端共用同一份程式碼）：
-> - **協定的程式碼**：`shared/src/commonMain/kotlin/com/vic/inkflow/sync/`
+> - **協定的程式碼**：`shared-core/src/commonMain/kotlin/com/vic/inkflow/sync/`
 >   （常數、wire DTO、幀格式、`docVersion`／`pskProof`、SHA-256），
->   以及 `shared/src/androidJvmMain/kotlin/com/vic/inkflow/sync/SyncWire.kt`
+>   以及 `shared-core/src/androidJvmMain/kotlin/com/vic/inkflow/sync/SyncWire.kt`
 >   （java.io 串流與檔案讀取，只有 Android 與 Windows 看得見）。
-> - **文件的模型**：`shared/src/commonMain/kotlin/com/vic/inkflow/data/Model.kt`
+> - **文件的模型**：`shared-core/src/commonMain/kotlin/com/vic/inkflow/data/Model.kt`
 >   —— wire 上一筆／文字／圖片／文件就是這個形狀，兩端的儲存（Room / JDBC）
 >   各自映射到它。
-> - 桌面端：原 `desktopApp/.../LocalSyncManager.kt`（legacy 桌面已移除；此文件保留作協定歷史）
+> - 桌面端：`flowShell/src/main/kotlin/com/vic/inkflow/flowshell/DesktopSync.kt`
+>   （舊 `LocalSyncManager` 已隨 legacy 桌面移除）
 > - 平板端：`app/src/main/java/com/vic/inkflow/sync/`
 >
 > 這兩份 `SyncProtocol.kt` 曾在兩端各留一份，而且已經漂移過（DTO 的 nullability、
 > 幀長度上限的例外型別、`docVersion` 的所在位置都不一樣）。現在常數、DTO、幀格式、
-> 雜湊都在 `:shared`，一份檔案不會漂移。
+> 雜湊都在 `:shared-core`，一份檔案不會漂移。
 >
-> 同目錄 `SYNC_GUIDE.md` 描述的是已廢棄的 v1（行分隔 JSON、`get_documents` 動詞），
-> 與本文件矛盾，已刪除。不要參考它。
+> 同目錄 `SYNC_GUIDE.md` 是舊的桌面端建置／防火牆說明（v1 時代的動詞描述已過時）；
+> 協定內容以本文件為準。
 
 ---
 

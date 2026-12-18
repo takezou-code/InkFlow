@@ -103,22 +103,22 @@ C:\Users\<你的用戶名>\.inkflow\inkflow.db
 
 ### 前置條件
 - JDK 17 或更高版本
-- Gradle 8.x
+- Gradle 9.7.1（用 repo 內的 wrapper，不必自己裝）
 
 ### 開發模式運行
 ```bash
-cd desktopApp
+cd flowShell
 ./gradlew run
 ```
 
 ### 打包發布版本
 ```bash
-cd desktopApp
+cd flowShell
 ./gradlew packageReleaseDistributionForCurrentOS
 ```
 
 生成的安裝包位於：
-`desktopApp/build/compose/binaries/main-release/msi/`
+`flowShell/build/compose/binaries/main-release/msi/`
 
 ## 防火牆設置
 
@@ -183,7 +183,7 @@ C:\Users\<你的用戶名>\.inkflow\logs\
 ## 技術棧
 
 - **UI 框架**: Jetpack Compose for Desktop
-- **PDF 處理**: Apache PDFBox 3.0.4
+- **PDF 處理**: Apache PDFBox 3.0.8
 - **數據庫**: SQLite (JDBC)
 - **網絡通信**: Java Socket (UDP/TCP)
 - **序列化**: Gson

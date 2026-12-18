@@ -51,27 +51,28 @@ Kotlin 2.4.21 · Compose BOM 2026.08.00 · Compose Multiplatform 1.12.2 · Room 
 ```
 app/          Android 平板（真相來源：唯一的寫入者）
 flowShell/    Windows 桌面（薄殼 + JCEF）：Flow 文件／PDF 檢視／手寫
-shared/       跨平臺共用（KMP）：協定、文件模型、儲存契約、幾何、繪製、設計系統
+shared/       跨平臺共用（KMP，UI 層）：幾何、繪製、玻璃設計系統
+shared-core/  跨平臺共用（KMP，無 UI 的核心）：同步協定、文件模型、儲存契約、agent、undo
 ```
 
 - **Android**：Room、SAF、haze 真折射玻璃、筆壓與傾斜
 - **Windows**：SQLite JDBC、PDFBox、jpackage 打包、faux 玻璃
-- **iOS**：進行中（`:shared` 已經能編譯成 iOS framework；App 本身待做）
+- **iOS**：進行中（`:shared`／`:shared-core` 已經能編譯成 iOS framework；App 本身待做）
 
 平板是唯一寫入者。桌面在同一個 Wi-Fi 下單向 pull：拉取平板的文件、PDF 與筆跡，
 並可在本地加註（本地加註**不**推回平板——要改平板的內容要走提案）。
 
-### `:shared` 裡有什麼
+### 共用模組（`:shared` / `:shared-core`）裡有什麼
 
 一份規則只寫一次，兩個平臺共用同一份實作：
 
 | 內容 | 位置 |
 |---|---|
-| 同步協定（幀格式、wire DTO、雜湊、版本） | `shared/.../sync/` |
-| 文件模型（Document / Stroke / Text / Image） | `shared/.../data/Model.kt` |
-| 儲存契約（`StrokeStore` / `DocumentStore` …）與平台實作 | `shared/.../data/store/` ＋ 各平臺 |
+| 同步協定（幀格式、wire DTO、雜湊、版本） | `shared-core/.../sync/` |
+| 文件模型（Document / Stroke / Text / Image） | `shared-core/.../data/Model.kt` |
+| 儲存契約（`StrokeStore` / `DocumentStore` …）與平台實作 | `shared-core/.../data/store/` ＋ 各平臺 |
 | 幾何（選取命中、形狀、座標換算、折行、筆寬） | `shared/.../util/` ＋ `shared/.../ui/SelectionGeometry.kt` |
-| 繪製（包絡路徑、畫法、高亮混合） | `shared/.../ui/PageInk.kt`、`StrokePaint.kt` |
+| 繪製（畫法、高亮混合、跨頁畫布） | `shared/.../ui/StrokePaint.kt`、`CrossPageCanvas.kt` |
 | 設計系統（玻璃、主題、動態背景） | `shared/.../ui/` |
 
 三個平臺各自要做的只有「這個平台怎麼存檔、怎麼開檔、怎麼畫 PDF」——
@@ -98,7 +99,8 @@ shared/       跨平臺共用（KMP）：協定、文件模型、儲存契約、
 │   └── src/{main,debug}/
 ├── flowShell/             Windows 桌面（薄殼 + JCEF）
 ├── webui/                 Flow 編輯器 + PDF.js（單一 bundle，兩平台共用）
-└── shared/                跨平臺共用（KMP：android / jvm("desktop") / iosArm64 / iosSimulatorArm64）
+├── shared/                跨平臺共用（KMP，UI 層：android / jvm("desktop") / iosArm64 / iosSimulatorArm64）
+└── shared-core/           跨平臺共用（KMP，無 UI 的核心；shared 以 api() 轉出）
 ```
 
 ---
@@ -145,7 +147,7 @@ ink build :app:testDebugUnitTest
 
 ### 共用模組（三個平臺都跑）
 ```powershell
-ink build :shared:desktopTest :shared:testAndroidHostTest
+ink build :shared:desktopTest :shared:testAndroidHostTest :shared-core:desktopTest
 ```
 
 `commonTest` 放的是**兩端必須逐位元一致**的東西：協定的黃金向量（`docVersion` 的分隔符與
@@ -162,14 +164,11 @@ ink build :flowShell:createDistributable
 打包的 EXE 看起來會啟動但編輯器／PDF 是空白，開發時 classpath 卻一切正常。
 
 ### 對真實平板的同步測試
-```powershell
-$env:INKFLOW_PAIRING_CODE = <平板設定頁顯示的 8 位配對碼>
-$env:INKFLOW_TABLET_HOST = <平板區網 IP>
-ink build :app:testDebugUnitTest
-```
 
-平板的探索廣播跟著 app 走：**平板 app 退到背景就同步不到**（桌面端會印
-"No tablets discovered yet"）。
+沒有自動化入口：協定本身由 `:shared-core` 的黃金向量與 `:flowShell:test` 釘住，
+實機同步則是手動的——平板開著 app（背景就探索不到），桌面啟動後在同一 Wi-Fi 下配對，
+配對碼在平板設定頁。舊文件寫的 `INKFLOW_PAIRING_CODE`／`INKFLOW_TABLET_HOST` 環境變數
+目前沒有任何程式讀取，已移除。
 
 ---
 
