@@ -211,18 +211,37 @@ object BackupManager {
         val prefs = backupPrefs(context)
         val stagingPath = prefs.getString(KEY_PENDING_RESTORE_DIR, null) ?: return
         val staging = File(stagingPath)
+        if (!staging.isDirectory || !File(staging, DB_ENTRY).exists()) {
+            Log.e(TAG, "Staged restore missing - clearing marker")
+            prefs.edit()
+                .remove(KEY_PENDING_RESTORE_DIR)
+                .remove("pending_restore_base_dir")
+                .apply()
+            staging.deleteRecursively()
+            return
+        }
         Log.w(TAG, "Applying pending restore from $stagingPath")
         try {
-            if (!staging.isDirectory || !File(staging, DB_ENTRY).exists()) {
-                Log.e(TAG, "Staged restore missing — aborting")
-                return
-            }
             val dbFile = context.getDatabasePath(DB_NAME)
             listOf("-wal", "-shm").forEach { suffix ->
                 File(dbFile.absolutePath + suffix).delete()
             }
-            FileInputStream(File(staging, DB_ENTRY)).use { input ->
-                FileOutputStream(dbFile).use { output -> input.copyTo(output) }
+            // 先寫同目錄暫存檔再原子替換：直接 FileOutputStream(dbFile) 會先截斷原檔，
+            // 複製中途死掉（斷電、磁碟滿）就得到半個 DB。
+            dbFile.parentFile?.mkdirs()
+            val tmpDb = File(dbFile.parentFile, "${DB_NAME}.restore_${System.currentTimeMillis()}")
+            try {
+                FileInputStream(File(staging, DB_ENTRY)).use { input ->
+                    FileOutputStream(tmpDb).use { output -> input.copyTo(output) }
+                }
+                java.nio.file.Files.move(
+                    tmpDb.toPath(),
+                    dbFile.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                )
+            } catch (t: Throwable) {
+                tmpDb.delete()
+                throw t
             }
 
             val targetBase = workingDir(context)
@@ -244,14 +263,15 @@ object BackupManager {
             // 搬進 workingDir 並重寫該列；檔案還在的一律不碰。
             repairOrphanedImageUris(dbFile, File(staging, "images"), targetBase)
         } catch (e: Exception) {
-            Log.e(TAG, "applyPendingRestoreIfNeeded failed", e)
-        } finally {
-            prefs.edit()
-                .remove(KEY_PENDING_RESTORE_DIR)
-                .remove("pending_restore_base_dir")
-                .apply()
-            staging.deleteRecursively()
+            // 保留 marker 與 staging：下次啟動可以重試，而不是把唯一的備份來源刪掉。
+            Log.e(TAG, "applyPendingRestoreIfNeeded failed; keeping staged backup for retry", e)
+            return
         }
+        prefs.edit()
+            .remove(KEY_PENDING_RESTORE_DIR)
+            .remove("pending_restore_base_dir")
+            .apply()
+        staging.deleteRecursively()
     }
 
     /** Document/annotation URIs embed the absolute working dir; remap after cross-device restore. */
