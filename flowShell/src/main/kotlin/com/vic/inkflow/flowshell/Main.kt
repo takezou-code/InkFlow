@@ -595,13 +595,35 @@ private fun FrameWindowScope.ShellApp(
     // 這裡明確換成與平板相同的 launcher 圖。提供多尺寸，16px 的標題列才不會糊成一團。
     LaunchedEffect(Unit) {
         runCatching {
-            fun load(name: String): java.awt.Image? =
-                javaClass.getResourceAsStream(name)?.use { javax.imageio.ImageIO.read(it) }
+            // getScaledInstance(SCALE_SMOOTH) 會掉 alpha（小圖變白底），
+            // 所以自己用 Graphics2D 縮到 ARGB 影像上。
+            fun scale(
+                src: java.awt.image.BufferedImage,
+                size: Int
+            ): java.awt.image.BufferedImage {
+                val out = java.awt.image.BufferedImage(
+                    size, size, java.awt.image.BufferedImage.TYPE_INT_ARGB
+                )
+                val g = out.createGraphics()
+                g.setRenderingHint(
+                    java.awt.RenderingHints.KEY_INTERPOLATION,
+                    java.awt.RenderingHints.VALUE_INTERPOLATION_BICUBIC
+                )
+                g.setRenderingHint(
+                    java.awt.RenderingHints.KEY_ANTIALIASING,
+                    java.awt.RenderingHints.VALUE_ANTIALIAS_ON
+                )
+                g.drawImage(src, 0, 0, size, size, null)
+                g.dispose()
+                return out
+            }
 
             // 與平板相同的 launcher 圖，所有尺寸都用它。
-            val large = load("/inkflow-icon.png")
-            window.iconImages = listOf(16, 24, 32, 48, 64, 128, 256).mapNotNull {
-                large?.getScaledInstance(it, it, java.awt.Image.SCALE_SMOOTH)
+            val large = javaClass.getResourceAsStream("/inkflow-icon.png")?.use {
+                javax.imageio.ImageIO.read(it)
+            }
+            if (large != null) {
+                window.iconImages = listOf(16, 24, 32, 48, 64, 128, 256).map { scale(large, it) }
             }
         }.onFailure { DebugLog.w("Icon", "載入失敗：${it.message}") }
     }
