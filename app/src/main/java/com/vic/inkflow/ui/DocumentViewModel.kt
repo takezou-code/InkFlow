@@ -430,7 +430,8 @@ class DocumentViewModel(
                     }
                 }
             bitmap
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            android.util.Log.w("InkFlowThumb", "drawing thumbnail failed for $documentUri", e)
             null
         }
     }

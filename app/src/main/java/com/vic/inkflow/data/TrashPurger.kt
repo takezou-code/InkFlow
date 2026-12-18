@@ -1,6 +1,7 @@
 package com.vic.inkflow.data
 
 import android.content.Context
+import android.util.Log
 import com.vic.inkflow.data.repository.InkFlowRepositories
 import com.vic.inkflow.ui.AiProvider
 import com.vic.inkflow.ui.aiDocProviderKey
@@ -20,6 +21,8 @@ import com.vic.inkflow.ui.aiDocUrlKey
  * means the user (or the retention policy) really meant it.
  */
 object TrashPurger {
+
+    private const val TAG = "TrashPurger"
 
     suspend fun purge(context: Context, repos: InkFlowRepositories, uri: String) {
         val appContext = context.applicationContext
@@ -44,7 +47,9 @@ object TrashPurger {
                 val file = java.io.File(parsed.path!!)
                 if (file.exists()) file.delete()
             }
-        } catch (_: Exception) { }
+        } catch (e: Exception) {
+            Log.w(TAG, "purge: document file delete failed for $uri", e)
+        }
 
         // 連帶清圖檔，但只清「已經沒有任何一份文件引用」的。
         // 套圈貼／複製選取會讓同一個 uri 字串出現在多份文件裡（DrawCommand.AddSelectionCopies
@@ -56,7 +61,9 @@ object TrashPurger {
                 val path = parsed.path ?: continue
                 if (repos.images.countByUri(imageUri) > 0) continue
                 java.io.File(path).takeIf { it.exists() }?.delete()
-            } catch (_: Exception) { }
+            } catch (e: Exception) {
+                Log.w(TAG, "purge: image file delete failed for $imageUri", e)
+            }
         }
 
         // AI 記憶 key（AiContract.aiDocProviderKey／aiDocUrlKey）：同一份
@@ -70,6 +77,8 @@ object TrashPurger {
             prefsEdit.remove(aiDocProviderKey(uri))
             AiProvider.entries.forEach { p -> prefsEdit.remove(aiDocUrlKey(uri, p)) }
             prefsEdit.apply()
-        } catch (_: Exception) { }
+        } catch (e: Exception) {
+            Log.w(TAG, "purge: AI prefs cleanup failed for $uri", e)
+        }
     }
 }
