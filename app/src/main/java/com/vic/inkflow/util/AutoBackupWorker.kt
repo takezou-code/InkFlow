@@ -2,7 +2,6 @@ package com.vic.inkflow.util
 
 import android.content.Context
 import android.net.Uri
-import android.os.Environment
 import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
@@ -36,15 +35,6 @@ class AutoBackupWorker(
         val statusKey = AutoBackupScheduler.lastStatusKey(target)
         val fpKey = AutoBackupScheduler.lastFpKey(target)
         return try {
-            // 公開目錄在 文件/InkFlow，沒有「所有檔案存取」就寫不進去：
-            // 明確記下原因，不要留下半殘檔或誤導性的成功狀態。
-            if (target == AutoBackupScheduler.TARGET_PUBLIC &&
-                !Environment.isExternalStorageManager()
-            ) {
-                finish(prefs, runKey, statusKey, false,
-                    "未授權「所有檔案存取」，已跳過自動備份", null, fpKey)
-                return Result.success()
-            }
             val force = inputData.getBoolean(AutoBackupScheduler.KEY_FORCE, false)
             val fingerprint = computeFingerprint(ctx)
             if (!force && fingerprint == prefs.getString(fpKey, null)) {
@@ -53,19 +43,32 @@ class AutoBackupWorker(
                 return Result.success()
             }
 
-            val dir = if (target == AutoBackupScheduler.TARGET_PUBLIC) BackupManager.publicBackupDir()
-            else AutoBackupScheduler.autoBackupDir(ctx)
-            dir.mkdirs()
-            if (dir.usableSpace < AutoBackupScheduler.MIN_FREE_BYTES) {
+            val isPublic = target == AutoBackupScheduler.TARGET_PUBLIC
+            val freeDir = if (isPublic) {
+                BackupManager.workingDir(ctx)
+            } else {
+                AutoBackupScheduler.autoBackupDir(ctx).also { it.mkdirs() }
+            }
+            if (freeDir.usableSpace < AutoBackupScheduler.MIN_FREE_BYTES) {
                 finish(prefs, runKey, statusKey, false, "空間不足，已跳過自動備份", null, fpKey)
                 return Result.success()
             }
 
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val dest = File(dir, "auto_${stamp}.zip")
-            val result = BackupManager.createBackup(ctx, Uri.fromFile(dest)) {}
+            val fileName = "auto_${stamp}.zip"
+            val destUri: Uri = if (isPublic) {
+                // 免「所有檔案存取」：透過 MediaStore 寫入 文件/InkFlow
+                AutoBackupScheduler.createPendingPublicBackup(ctx, fileName) ?: run {
+                    finish(prefs, runKey, statusKey, false, "無法建立備份檔（文件/InkFlow）", null, fpKey)
+                    return Result.success()
+                }
+            } else {
+                Uri.fromFile(File(AutoBackupScheduler.autoBackupDir(ctx), fileName))
+            }
+            val result = BackupManager.createBackup(ctx, destUri) {}
             result.fold(
                 onSuccess = { count ->
+                    if (isPublic) AutoBackupScheduler.publishPublicBackup(ctx, destUri)
                     AutoBackupScheduler.pruneOldBackups(ctx, target)
                     finish(
                         prefs, runKey, statusKey, true,
@@ -74,7 +77,11 @@ class AutoBackupWorker(
                     )
                 },
                 onFailure = { e ->
-                    dest.delete()
+                    if (isPublic) {
+                        runCatching { ctx.contentResolver.delete(destUri, null, null) }
+                    } else {
+                        File(destUri.path ?: "").delete()
+                    }
                     finish(prefs, runKey, statusKey, false, "自動備份失敗：${e.message}", null, fpKey)
                 }
             )

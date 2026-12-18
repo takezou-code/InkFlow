@@ -3,7 +3,6 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
     <!-- AI 面板語音輸入：WebView 麥克風（WebRTC）要 RECORD_AUDIO；MODIFY_AUDIO_SETTINGS 保迴音消除不斷鏈。 -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />

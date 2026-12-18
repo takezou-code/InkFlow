@@ -327,7 +327,7 @@ fun GlobalSettingsScreen(
     var isBackupBusy by remember { mutableStateOf(false) }
     var backupStatus by remember { mutableStateOf<String?>(null) }
     var showRestartDialog by remember { mutableStateOf(false) }
-    var confirmRestoreFile by remember { mutableStateOf<java.io.File?>(null) }
+    var confirmRestoreFile by remember { mutableStateOf<AutoBackupScheduler.BackupItem?>(null) }
     var showAllBackups by remember { mutableStateOf(false) }
     var confirmClearLegacy by remember { mutableStateOf(false) }
 
@@ -337,11 +337,6 @@ fun GlobalSettingsScreen(
     var publicLine by remember { mutableStateOf("讀取中…") }
     var allBackups by remember { mutableStateOf(emptyList<AutoBackupScheduler.BackupItem>()) }
     var isRefreshing by remember { mutableStateOf(false) }
-    // 新安裝抓不到公開備份，幾乎都是缺「所有檔案存取」權限：
-    // 沒它就讀不到 文件/InkFlow，列表永遠是空的。每次刷新順手更新狀態。
-    var hasAllFilesAccess by remember {
-        mutableStateOf(android.os.Environment.isExternalStorageManager())
-    }
     fun lineFor(target: String): String {
         val backupPrefs = BackupManager.backupPrefs(context)
         val runMs = backupPrefs.getLong(AutoBackupScheduler.lastRunKey(target), 0L)
@@ -360,7 +355,6 @@ fun GlobalSettingsScreen(
         }
         publicLine = pub
         allBackups = files
-        hasAllFilesAccess = android.os.Environment.isExternalStorageManager()
     }
     // 背景任務完成後自動刷新狀態，不用手動按
     LaunchedEffect(autoEnabled) {
@@ -1024,7 +1018,7 @@ fun GlobalSettingsScreen(
 
                     SettingsSwitchRow(
                         title = "自動備份",
-                        subtitle = "每天檢查一次；資料沒變不寫檔，低電量、低儲存或缺資料夾權限會跳過",
+                        subtitle = "每天檢查一次；資料沒變不寫檔，低電量或低儲存會跳過",
                         checked = autoEnabled,
                         onCheckedChange = {
                             autoEnabled = it
@@ -1051,7 +1045,7 @@ fun GlobalSettingsScreen(
                     SettingsStatusRow("公開", publicLine)
 
                     if (allBackups.isNotEmpty()) {
-                        val legacyCount = allBackups.count { it.source == "舊私有" }
+                        val legacyCount = allBackups.count { it.source == AutoBackupScheduler.SOURCE_LEGACY }
                         val visible = if (showAllBackups) allBackups else allBackups.take(4)
                         SettingsCaption("最近的備份（${allBackups.size}）")
                         visible.forEach { item ->
@@ -1060,7 +1054,7 @@ fun GlobalSettingsScreen(
                                 isDark = isDarkSettings,
                                 isBusy = isBackupBusy,
                                 isLatest = item == allBackups.firstOrNull(),
-                                onRestore = { confirmRestoreFile = item.file }
+                                onRestore = { confirmRestoreFile = item }
                             )
                         }
                         if (allBackups.size > 4 || legacyCount > 0) {
@@ -1085,38 +1079,14 @@ fun GlobalSettingsScreen(
                         }
                     }
 
-                    // 新安裝看不到公開備份時，先授權再重新整理（缺權限列表永遠是空的）
-                    if (!hasAllFilesAccess) {
-                        SettingsHint(
-                            "尚未授權「所有檔案存取」，備份寫不進 文件/InkFlow，也讀不到既有備份。",
-                            isError = true
-                        )
-                    }
-
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        if (!hasAllFilesAccess) {
-                            SettingsPillButton(
-                                text = "授權資料夾",
-                                isDark = isDarkSettings,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    runCatching {
-                                        val intent = android.content.Intent(
-                                            android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                                            android.net.Uri.parse("package:${context.packageName}")
-                                        )
-                                        context.startActivity(intent)
-                                    }
-                                }
-                            )
-                        }
                         SettingsPillButton(
                             text = "立即備份",
                             isDark = isDarkSettings,
-                            enabled = hasAllFilesAccess && !isBackupBusy && !isRefreshing,
+                            enabled = !isBackupBusy && !isRefreshing,
                             modifier = Modifier.weight(1f),
                             onClick = {
                                 backupStatus = "已排入立即備份，完成後會自動更新狀態。"
@@ -1250,7 +1220,7 @@ fun GlobalSettingsScreen(
                 backupStatus = "正在驗證備份檔…"
                 coroutineScope.launch {
                     val result = BackupManager.stageRestore(
-                        context, android.net.Uri.fromFile(target)
+                        context, target.uri
                     )
                     result.fold(
                         onSuccess = { count ->
@@ -2143,14 +2113,14 @@ private fun BackupRow(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = item.file.name,
+                text = item.name,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "［${item.source}］${String.format("%.1f", item.file.length() / 1024.0 / 1024.0)}MB",
+                text = "［${item.source}］${String.format("%.1f", item.sizeBytes / 1024.0 / 1024.0)}MB",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

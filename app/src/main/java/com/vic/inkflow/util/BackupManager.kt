@@ -65,14 +65,6 @@ object BackupManager {
         }.onFailure { Log.e(TAG, "createBackup failed", it) }
     }
 
-    /** 公開備份目錄：檔案管理→文件→InkFlow（自動備份公開軌用）。 */
-    fun publicBackupDir(): File = File(
-        android.os.Environment.getExternalStoragePublicDirectory(
-            android.os.Environment.DIRECTORY_DOCUMENTS
-        ),
-        "InkFlow"
-    )
-
     /** 寫 zip 本體；呼叫方負責開/關 stream。傳回文件數。 */
     suspend fun writeBackupZip(
         context: Context,

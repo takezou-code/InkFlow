@@ -1,6 +1,11 @@
 package com.vic.inkflow.util
 
+import android.content.ContentValues
 import android.content.Context
+import android.net.Uri
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Log
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
@@ -13,7 +18,8 @@ import java.util.concurrent.TimeUnit
 
 /**
  * 自動備份排程器。現在只有公開軌：
- *  - 公開（文件/InkFlow）：每天一次，保留份數由使用者設定（預設 1 份），負責換機遷移
+ *  - 公開（文件/InkFlow）：每天一次，保留份數由使用者設定（預設 1 份），負責換機遷移。
+ *    經 MediaStore（API 29+，免任何儲存權限）寫入／列出／刪除自己的備份 zip。
  *  - 私有軌已停用；舊版留下的 auto_backups 仍可列出／還原，但不再新增
  * 沒變更不寫檔；公開區輪替只砍 auto_*，手動匯出的包永遠保留。
  */
@@ -22,6 +28,14 @@ object AutoBackupScheduler {
     const val TARGET_PUBLIC = "public"
     const val KEY_TARGET = "backup_target"
     const val KEY_FORCE = "backup_force"
+    const val SOURCE_PUBLIC = "公開"
+    const val SOURCE_LEGACY = "舊私有"
+
+    private const val TAG = "AutoBackupScheduler"
+    private val PUBLIC_BACKUP_DIR = Environment.DIRECTORY_DOCUMENTS + "/InkFlow"
+    private const val MIME_ZIP = "application/zip"
+    private val publicCollection: Uri
+        get() = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
 
     const val PRIVATE_WORK_NAME = "inkflow_auto_backup_private"
     const val PUBLIC_WORK_NAME = "inkflow_auto_backup_public"
@@ -38,7 +52,14 @@ object AutoBackupScheduler {
     /** 舊私有軌固定 1 份；只為讀取舊檔保留。 */
     private const val LEGACY_PRIVATE_KEEP = 1
 
-    data class BackupItem(val source: String, val file: File)
+    data class BackupItem(
+        val source: String,
+        /** 還原用 URI：公開＝MediaStore content URI；舊私有＝file URI。 */
+        val uri: Uri,
+        val name: String,
+        val sizeBytes: Long,
+        val lastModified: Long
+    )
 
     private fun constraints() = Constraints.Builder()
         .setRequiresStorageNotLow(true)
@@ -143,22 +164,85 @@ object AutoBackupScheduler {
     /** 舊私有軌（App 內 auto_backups）；升級後不再新增。 */
     fun listBackups(context: Context): List<File> = listZips(autoBackupDir(context))
 
-    /** 公開區（讀不到就當作沒有，不報錯）。 */
-    fun listPublicBackups(context: Context): List<File> =
-        listZips(BackupManager.publicBackupDir())
+    /**
+     * 在 MediaStore（文件/InkFlow）建立還未完成的備份項目（IS_PENDING=1）。
+     * 免儲存權限；寫完後呼叫 [publishPublicBackup] 才對外可見。
+     */
+    fun createPendingPublicBackup(context: Context, displayName: String): Uri? = runCatching {
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+            put(MediaStore.MediaColumns.MIME_TYPE, MIME_ZIP)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, PUBLIC_BACKUP_DIR)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        context.contentResolver.insert(publicCollection, values)
+    }.onFailure { Log.w(TAG, "createPendingPublicBackup failed", it) }.getOrNull()
+
+    /** 完成寫入：清掉 IS_PENDING，讓備份出現在清單與檔案管理。 */
+    fun publishPublicBackup(context: Context, uri: Uri) {
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.IS_PENDING, 0)
+        }
+        runCatching { context.contentResolver.update(uri, values, null, null) }
+            .onFailure { Log.w(TAG, "publishPublicBackup failed", it) }
+    }
+
+    /** 公開區（MediaStore，讀不到就當作沒有，不報錯）。新到舊。 */
+    fun listPublicBackups(context: Context): List<BackupItem> = runCatching {
+        val projection = arrayOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.DATE_MODIFIED
+        )
+        val selection = "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? AND " +
+            "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?"
+        val args = arrayOf("$PUBLIC_BACKUP_DIR%", "auto_%.zip")
+        val items = ArrayList<BackupItem>()
+        context.contentResolver.query(
+            publicCollection, projection, selection, args,
+            "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+        )?.use { c ->
+            val idCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+            val nameCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+            val sizeCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+            val dateCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
+            while (c.moveToNext()) {
+                val name = c.getString(nameCol) ?: continue
+                items += BackupItem(
+                    source = SOURCE_PUBLIC,
+                    uri = android.content.ContentUris.withAppendedId(publicCollection, c.getLong(idCol)),
+                    name = name,
+                    sizeBytes = if (c.isNull(sizeCol)) 0L else c.getLong(sizeCol),
+                    lastModified = c.getLong(dateCol) * 1000L
+                )
+            }
+        }
+        items.sortedByDescending { it.lastModified }
+    }.onFailure { Log.w(TAG, "listPublicBackups failed", it) }.getOrDefault(emptyList())
 
     /** 兩邊合併、由新到舊，附來源標籤；私有標成「舊私有」。 */
     fun listAllBackups(context: Context): List<BackupItem> =
-        (listPublicBackups(context).map { BackupItem("公開", it) } +
-            listBackups(context).map { BackupItem("舊私有", it) })
-            .sortedByDescending { it.file.lastModified() }
+        (listPublicBackups(context) + listBackups(context).map { f ->
+            BackupItem(SOURCE_LEGACY, Uri.fromFile(f), f.name, f.length(), f.lastModified())
+        }).sortedByDescending { it.lastModified }
 
     /** 刪除超過上限的最舊自動備份（只砍 auto_*，手動匯出的不動）。傳回刪掉的數量。 */
     fun pruneOldBackups(context: Context, target: String): Int {
-        val dir = if (target == TARGET_PUBLIC) BackupManager.publicBackupDir()
-        else autoBackupDir(context)
-        val files = listZips(dir).filter { it.name.startsWith("auto_") }
         val keep = keepFor(context, target)
+        if (target == TARGET_PUBLIC) {
+            val items = listPublicBackups(context).filter { it.name.startsWith("auto_") }
+            if (items.size <= keep) return 0
+            var deleted = 0
+            items.drop(keep).forEach { item ->
+                val ok = runCatching {
+                    context.contentResolver.delete(item.uri, null, null) > 0
+                }.onFailure { Log.w(TAG, "prune public backup failed", it) }.getOrDefault(false)
+                if (ok) deleted++
+            }
+            return deleted
+        }
+        val files = listZips(autoBackupDir(context)).filter { it.name.startsWith("auto_") }
         if (files.size <= keep) return 0
         var deleted = 0
         files.drop(keep).forEach { if (it.delete()) deleted++ }
@@ -175,9 +259,14 @@ object AutoBackupScheduler {
     }
 
     fun describeBackups(context: Context, target: String): String {
-        val files = if (target == TARGET_PUBLIC) listPublicBackups(context) else listBackups(context)
-        val mb = files.sumOf { it.length() } / 1024.0 / 1024.0
         val keep = keepFor(context, target)
+        if (target == TARGET_PUBLIC) {
+            val items = listPublicBackups(context)
+            val mb = items.sumOf { it.sizeBytes } / 1024.0 / 1024.0
+            return "保留${items.size}/$keep 份（共${String.format("%.1f", mb)}MB）"
+        }
+        val files = listBackups(context)
+        val mb = files.sumOf { it.length() } / 1024.0 / 1024.0
         return "保留${files.size}/$keep 份（共${String.format("%.1f", mb)}MB）"
     }
 }
