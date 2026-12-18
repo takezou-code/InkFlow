@@ -59,7 +59,16 @@ object PageOpJournal {
                 .put("toIndex", entry.toIndex)
                 .put("pageCountBefore", entry.pageCountBefore)
                 .put("stage", entry.stage)
-            journalFile(context).writeText(json.toString())
+            // 原子寫入：中途死掉不能留下截斷的 JSON（read() 會把它當成「沒有 journal」，
+            // 已完成的 DB 位移就永遠不會重放）。同目錄暫存＋replacement。
+            val f = journalFile(context)
+            val tmp = File(f.parentFile, "${f.name}.tmp")
+            tmp.writeText(json.toString())
+            java.nio.file.Files.move(
+                tmp.toPath(),
+                f.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING
+            )
         }.onFailure { Log.e(TAG, "write failed", it) }
     }
 
@@ -81,7 +90,11 @@ object PageOpJournal {
             pageCountBefore = json.optInt("pageCountBefore", -1),
             stage = json.optString("stage", "prepared")
         )
-    }.getOrNull()
+    }.getOrElse {
+        // 壞掉的 journal 不能被當成「沒有 journal」：那會靜默跳過待重放的位移。
+        Log.e(TAG, "read failed - journal is corrupt", it)
+        null
+    }
 
     fun clear(context: Context) {
         runCatching { journalFile(context).delete() }
@@ -96,13 +109,15 @@ object PageOpJournal {
 
     /** Restores [backup] over [target]. Returns true when the target is guaranteed intact. */
     fun restoreBackup(context: Context, backup: File, target: File): Boolean = runCatching {
-        if (!backup.exists()) return true
+        // 備份不存在時不能回 true：呼叫端以為 target 已被還原，其實沒有。
+        if (!backup.exists()) return false
         val tmp = File(target.parent, "${target.nameWithoutExtension}.restore_${System.currentTimeMillis()}.pdf")
         backup.copyTo(tmp, overwrite = true)
-        if (!tmp.renameTo(target)) {
-            tmp.copyTo(target, overwrite = true)
-            tmp.delete()
-        }
+        java.nio.file.Files.move(
+            tmp.toPath(),
+            target.toPath(),
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING
+        )
         true
     }.getOrElse { Log.e(TAG, "restoreBackup failed", it); false }
 
