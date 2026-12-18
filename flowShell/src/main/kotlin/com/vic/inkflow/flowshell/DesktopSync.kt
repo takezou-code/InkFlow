@@ -13,6 +13,7 @@ import com.vic.inkflow.sync.SyncPorts
 import com.vic.inkflow.sync.SyncRequest
 import com.vic.inkflow.sync.SyncResponse
 import com.vic.inkflow.sync.SyncRoles
+import com.vic.inkflow.sync.SyncWire
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -160,12 +161,12 @@ object DesktopSync {
                                     output, "file_data",
                                     mapOf("documentUri" to uri, "offset" to offset, "limit" to 1024 * 1024)
                                 )
-                                val len = input.readInt()
-                                if (len <= 0) break
-                                val buf = ByteArray(len)
-                                input.readFully(buf)
-                                fileOut.write(buf)
-                                offset += len
+                                // 幀上限住在 SyncWire（共用線格式）：壞掉/惡意的長度前綴
+                                // 不能讓我們一次配置數 GB。
+                                val chunk = SyncWire.readFrame(input) ?: break
+                                if (chunk.isEmpty()) break
+                                fileOut.write(chunk)
+                                offset += chunk.size
                             }
                         }
                         if (offset == 0L) { target.delete(); skipped++; continue }
@@ -288,10 +289,7 @@ object DesktopSync {
             put("type", type)
             put("deviceId", identity().deviceId)
         }
-        val bytes = gson.toJson(map).toByteArray(StandardCharsets.UTF_8)
-        out.writeInt(bytes.size)
-        out.write(bytes)
-        out.flush()
+        SyncWire.writeText(out, gson.toJson(map))
     }
 
     private fun request(
@@ -304,15 +302,11 @@ object DesktopSync {
             put("type", type)
             put("deviceId", identity().deviceId)
         }
-        val bytes = gson.toJson(map).toByteArray(StandardCharsets.UTF_8)
-        out.writeInt(bytes.size)
-        out.write(bytes)
-        out.flush()
-        val len = input.readInt()
-        if (len <= 0) return SyncResponse(type = type, ok = false, error = "空的同步回應")
-        val payload = ByteArray(len)
-        input.readFully(payload)
-        return gson.fromJson(String(payload, StandardCharsets.UTF_8), SyncResponse::class.java)
+        SyncWire.writeText(out, gson.toJson(map))
+        val text = SyncWire.readText(input)
+            ?: return SyncResponse(type = type, ok = false, error = "連線已關閉")
+        if (text.isEmpty()) return SyncResponse(type = type, ok = false, error = "空的同步回應")
+        return gson.fromJson(text, SyncResponse::class.java)
             ?: SyncResponse(type = type, ok = false, error = "無法解析同步回應")
     }
 }
