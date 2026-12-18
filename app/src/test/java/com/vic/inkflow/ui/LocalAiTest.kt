@@ -1,6 +1,7 @@
 package com.vic.inkflow.ui
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -16,12 +17,12 @@ class LocalAiTest {
     @Test
     fun `位址會補上v1並去掉尾斜線`() {
         assertEquals(
-            "http://100.71.34.84:1234/v1",
-            normalizeLocalAiBaseUrl("http://100.71.34.84:1234")
+            "http://192.168.1.50:1234/v1",
+            normalizeLocalAiBaseUrl("http://192.168.1.50:1234")
         )
         assertEquals(
-            "https://gigabyte-vic.tail766876.ts.net:8443/v1",
-            normalizeLocalAiBaseUrl("https://gigabyte-vic.tail766876.ts.net:8443/v1/")
+            "https://ai-host:8443/v1",
+            normalizeLocalAiBaseUrl("https://ai-host:8443/v1/")
         )
     }
 
@@ -40,6 +41,15 @@ class LocalAiTest {
     @Test
     fun `沒寫scheme時預設https`() {
         assertEquals("https://host:1234/v1", normalizeLocalAiBaseUrl("host:1234"))
+    }
+
+    @Test
+    fun `舊版明文AI金鑰可相容讀取且空值回空字串`() {
+        assertEquals("", AiSecretCrypto.decrypt(null))
+        assertEquals("", AiSecretCrypto.decrypt(""))
+        assertEquals("nvapi-legacy", AiSecretCrypto.decrypt("nvapi-legacy"))
+        assertTrue(AiSecretCrypto.isEncrypted("enc1:abc"))
+        assertFalse(AiSecretCrypto.isEncrypted("nvapi-legacy"))
     }
 
     @Test

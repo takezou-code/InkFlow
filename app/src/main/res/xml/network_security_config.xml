@@ -1,13 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    Android 9+ 預設禁止明文 HTTP。本地模型常跑在 http://區網IP:1234/v1，
-    這裡只放行「本機／模擬器／目前這台筆電的 Tailscale IP」，不是全 App 放行。
+    Android 9+ 預設禁止明文 HTTP。本地模型常跑在 http://本機位址:1234/v1，
+    這裡只放行「本機／模擬器」（adb reverse 走 localhost），不是全 App 放行。
     Tailscale 的 HTTPS 入口（https://…:8443/v1）不受此限，也不需要列在這裡。
 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="false" />
     <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">100.71.34.84</domain>
         <domain includeSubdomains="false">localhost</domain>
         <domain includeSubdomains="false">127.0.0.1</domain>
         <domain includeSubdomains="false">10.0.2.2</domain>

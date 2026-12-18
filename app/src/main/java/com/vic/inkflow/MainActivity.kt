@@ -58,6 +58,8 @@ PDFBoxResourceLoader.init(applicationContext)
         // 用行程級 scope（不是 activity scope）：Activity 重建不該讓搬遷重來，
         // 重複啟動由 StrokeSamplesBackfill 內部的 AtomicBoolean 擋掉。
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            // AI key 靜態加密遷移（明文 → Keystore AES-GCM；冪等）。
+            com.vic.inkflow.ui.migratePlaintextAiSecrets(settings)
             com.vic.inkflow.util.StrokeSamplesBackfill.run(applicationContext)
         }
         setContent {

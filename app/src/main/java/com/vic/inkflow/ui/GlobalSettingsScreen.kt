@@ -204,7 +204,7 @@ fun GlobalSettingsScreen(
     var localAiBaseInput by remember { mutableStateOf(localAiSavedBase) }
     var localAiModelInput by remember { mutableStateOf(localAiSavedModel) }
     var localAiKeyInput by remember {
-        mutableStateOf(prefs.getString(KEY_LOCAL_AI_API_KEY, "").orEmpty())
+        mutableStateOf(prefs.getAiSecret(KEY_LOCAL_AI_API_KEY))
     }
     // NVIDIA 站（雲端 OpenAI 相容，自己的 key/模型槽；key 留白就沒有這一站）。
     var nvidiaModelInput by remember {
@@ -213,7 +213,7 @@ fun GlobalSettingsScreen(
         )
     }
     var nvidiaKeyInput by remember {
-        mutableStateOf(prefs.getString(KEY_NVIDIA_API_KEY, "").orEmpty())
+        mutableStateOf(prefs.getAiSecret(KEY_NVIDIA_API_KEY))
     }
     // NVIDIA 模型清單：連上 endpoint 後自動判斷有哪些模型可選（進頁面時 key 已存就拉一次；
     // 打字填 key 時不逐字拉——會撞 40 RPM 上限，改由按鈕手動拉）。
@@ -247,7 +247,7 @@ fun GlobalSettingsScreen(
     }
 
     LaunchedEffect(Unit) {
-        if (prefs.getString(KEY_NVIDIA_API_KEY, "").orEmpty().isNotBlank()) loadNvidiaModels()
+        if (prefs.getAiSecret(KEY_NVIDIA_API_KEY).isNotBlank()) loadNvidiaModels()
     }
 
     /** 點模型下拉箭頭：還沒拉到清單就先拉（選單開著會顯示「載入中」那項），拉到就直接選。 */
@@ -778,7 +778,7 @@ fun GlobalSettingsScreen(
                         onClick = {
                             localAiBaseInput = localAiSavedBase
                             localAiModelInput = localAiSavedModel
-                            localAiKeyInput = prefs.getString(KEY_LOCAL_AI_API_KEY, "").orEmpty()
+                            localAiKeyInput = prefs.getAiSecret(KEY_LOCAL_AI_API_KEY)
                             localAiTest = null
                             localAiEditing = true
                         }
@@ -793,7 +793,7 @@ fun GlobalSettingsScreen(
                         value = nvidiaKeyInput,
                         onValueChange = { value ->
                             nvidiaKeyInput = value
-                            prefs.edit().putString(KEY_NVIDIA_API_KEY, value.trim()).apply()
+                            prefs.edit().putAiSecret(KEY_NVIDIA_API_KEY, value.trim()).apply()
                             // key 換了，之前拉的模型清單是舊 key 拿的，先清掉等重新拉。
                             nvidiaModels = emptyList()
                             nvidiaModelsError = null
@@ -1540,7 +1540,7 @@ fun GlobalSettingsScreen(
                         prefs.edit()
                             .putString(KEY_LOCAL_AI_BASE_URL, base)
                             .putString(KEY_LOCAL_AI_MODEL, model)
-                            .putString(KEY_LOCAL_AI_API_KEY, localAiKeyInput.trim())
+                            .putAiSecret(KEY_LOCAL_AI_API_KEY, localAiKeyInput.trim())
                             .putString(KEY_LOCAL_AI_EFFORT, localAiEffort)
                             .apply()
                         localAiSavedBase = base

@@ -30,8 +30,8 @@ import java.nio.charset.StandardCharsets
  * 一格開不起來的 AI。Flow 編輯器另外給它一個原生面板（[LocalAiPanel]），
  * 回覆仍是純 Markdown，照樣走既有的預覽＋`inkAppendMarkdown` 管線。
  *
- * 預設端點是使用者的 Tailscale HTTPS 入口（`tailscale serve --https=8443`），
- * 平板與筆電在同一個 tailnet 就能用；也可改成 `http://區網IP:1234/v1`。
+ * 預設端點是中性本機位址（LM Studio 預設埠）；實際伺服器位址由設定頁填，
+ * 也可改成 `http://區網IP:1234/v1` 或自己的 HTTPS 入口。
  */
 
 const val KEY_LOCAL_AI_BASE_URL = "local_ai_base_url"
@@ -39,8 +39,8 @@ const val KEY_LOCAL_AI_MODEL = "local_ai_model"
 const val KEY_LOCAL_AI_API_KEY = "local_ai_api_key"
 const val KEY_LOCAL_AI_EFFORT = "local_ai_effort"
 
-/** Basalt（本機 AI 引擎）的 Tailscale 入口；8443 是舊的 LM Studio，已退役。 */
-const val DEFAULT_LOCAL_AI_BASE_URL = "https://gigabyte-vic.tail766876.ts.net:8080/v1"
+/** 中性預設端點（LM Studio 本機預設）；不是任何人的私有主機位址。 */
+const val DEFAULT_LOCAL_AI_BASE_URL = "http://localhost:1234/v1"
 
 /**
  * 預設模型：Basalt 引擎的 Qwen4-35B-A3B（MoE，NVFP4）。
@@ -64,10 +64,6 @@ val LEGACY_DEFAULT_LOCAL_AI_MODELS: Set<String> = setOf(
     "lfm2.5-8b-a1b",
     "qwen/qwen3.5-9b"
 )
-
-/** 舊版預設端點（LM Studio 8443，已退役）：同樣視為「沒設過」，跟著新預設升級。 */
-const val LEGACY_DEFAULT_LOCAL_AI_BASE_URL =
-    "https://gigabyte-vic.tail766876.ts.net:8443/v1"
 
 /** NVIDIA NIM 雲端端點（OpenAI 相容、Bearer `nvapi-` key）：與本地 Basalt 走同一條客戶端，設定存自己一格。 */
 const val KEY_NVIDIA_API_KEY = "nvidia_api_key"
@@ -318,10 +314,10 @@ data class LocalAiConfig(
     companion object {
         fun read(prefs: SharedPreferences): LocalAiConfig {
             val base = prefs.getString(KEY_LOCAL_AI_BASE_URL, DEFAULT_LOCAL_AI_BASE_URL)
-                ?.takeUnless { it == LEGACY_DEFAULT_LOCAL_AI_BASE_URL } ?: DEFAULT_LOCAL_AI_BASE_URL
+                ?: DEFAULT_LOCAL_AI_BASE_URL
             val model = prefs.getString(KEY_LOCAL_AI_MODEL, DEFAULT_LOCAL_AI_MODEL)
                 ?.takeUnless { it in LEGACY_DEFAULT_LOCAL_AI_MODELS } ?: DEFAULT_LOCAL_AI_MODEL
-            val key = prefs.getString(KEY_LOCAL_AI_API_KEY, "").orEmpty()
+            val key = prefs.getAiSecret(KEY_LOCAL_AI_API_KEY)
             val effort = prefs.getString(KEY_LOCAL_AI_EFFORT, DEFAULT_LOCAL_AI_EFFORT)
                 ?: DEFAULT_LOCAL_AI_EFFORT
             return LocalAiConfig(
@@ -343,13 +339,13 @@ data class LocalAiConfig(
 fun nvidiaLocalAiConfig(prefs: SharedPreferences): LocalAiConfig = LocalAiConfig(
     baseUrl = NVIDIA_BASE_URL,
     model = prefs.getString(KEY_NVIDIA_MODEL, DEFAULT_NVIDIA_MODEL)?.trim().orEmpty(),
-    apiKey = prefs.getString(KEY_NVIDIA_API_KEY, "").orEmpty().trim(),
+    apiKey = prefs.getAiSecret(KEY_NVIDIA_API_KEY).trim(),
     reasoningEffort = ""
 )
 
 /** 抽屜循環裡 NVIDIA 這一站存不存在：以 key 為準（模型有預設值，填了 key 就有這一站）。 */
 fun nvidiaStationConfigured(prefs: SharedPreferences): Boolean =
-    prefs.getString(KEY_NVIDIA_API_KEY, "").orEmpty().isNotBlank()
+    prefs.getAiSecret(KEY_NVIDIA_API_KEY).isNotBlank()
 
 /** 講義概覽快篩（ProjectOverviewGenerator）走哪一站：設定頁可選 NVIDIA／本地。 */
 const val KEY_OVERVIEW_STATION = "overview_station"
