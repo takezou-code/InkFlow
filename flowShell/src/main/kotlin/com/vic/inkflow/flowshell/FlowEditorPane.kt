@@ -53,10 +53,13 @@ import javax.swing.JPanel
 fun FlowEditorPane(
     docId: String,
     repository: JdbcFlowDocumentRepository,
+    db: SerialDb,
     rpc: FlowRpc,
     isDarkTheme: Boolean,
     penWidth: Float = 2.5f,
     settings: AppSettings = AppSettings(),
+    /** `inkTokensParam(scheme)`：原生主題 → 網頁 CSS 變數。 */
+    tokens: String = "",
     onBack: () -> Unit
 ) {
     var title by remember { mutableStateOf("Flow 文件") }
@@ -67,7 +70,7 @@ fun FlowEditorPane(
     val routerHolder = remember { arrayOfNulls<CefMessageRouter>(1) }
 
     LaunchedEffect(docId) {
-        title = withContext(Dispatchers.IO) { repository.getById(docId)?.title } ?: "Flow 文件"
+        title = withContext(Dispatchers.IO) { db.io { repository.getById(docId)?.title } } ?: "Flow 文件"
     }
 
     val bundleFile = remember {
@@ -77,7 +80,7 @@ fun FlowEditorPane(
     }
     val url = remember(docId, isDarkTheme, settings) {
         val base = "file:///" + bundleFile.absolutePath.replace('\\', '/')
-        "$base?docId=${java.net.URLEncoder.encode(docId, Charsets.UTF_8)}&theme=${if (isDarkTheme) "dark" else "light"}&mode=write&penWidth=${settings.penWidth}&fastEraser=${settings.fastEraser}&autoSwitchBack=${settings.autoSwitchBack}&pressureTaper=${settings.pressureTaper}&fingerOffsetX=${settings.fingerOffsetX}&fingerOffsetY=${settings.fingerOffsetY}&hlColor=${java.net.URLEncoder.encode(settings.highlighterColor, Charsets.UTF_8)}&hlWidth=${settings.highlighterWidth}&accent=${java.net.URLEncoder.encode(settings.accentColor, Charsets.UTF_8)}&palette=${java.net.URLEncoder.encode(settings.paletteCsv, Charsets.UTF_8)}&velocityWidth=${settings.velocityWidth}"
+        "$base?docId=${java.net.URLEncoder.encode(docId, Charsets.UTF_8)}&theme=${if (isDarkTheme) "dark" else "light"}&mode=write&penWidth=${settings.penWidth}&fastEraser=${settings.fastEraser}&autoSwitchBack=${settings.autoSwitchBack}&pressureTaper=${settings.pressureTaper}&fingerOffsetX=${settings.fingerOffsetX}&fingerOffsetY=${settings.fingerOffsetY}&hlColor=${java.net.URLEncoder.encode(settings.highlighterColor, Charsets.UTF_8)}&hlWidth=${settings.highlighterWidth}&accent=${java.net.URLEncoder.encode(settings.accentColor, Charsets.UTF_8)}&palette=${java.net.URLEncoder.encode(settings.paletteCsv, Charsets.UTF_8)}&velocityWidth=${settings.velocityWidth}&$tokens"
     }
 
     // 離開編輯器（返回書庫）→ 只關 browser。
@@ -106,9 +109,7 @@ fun FlowEditorPane(
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回書庫")
-            }
+            // 不再放返回鍵：分頁列就是導航（關分頁＝返回）。
             Spacer(Modifier.width(4.dp))
             Text(
                 text = title,

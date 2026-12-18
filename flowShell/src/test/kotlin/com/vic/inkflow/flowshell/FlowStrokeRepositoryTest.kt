@@ -30,7 +30,7 @@ class FlowStrokeRepositoryTest {
         }
 
         try {
-            val repo = JdbcFlowStrokeRepository(connection)
+            val repo = JdbcFlowStrokeRepository(SerialDb.direct(connection))
             val input = JsonParser.parseString(
                 """[{"id":"s1","anchor":{"key":"tA","hint":"牛頓法的迭代式","left":10,"top":20},""" +
                     """"color":"#0969da","width":2.5,"points":[{"dx":5,"dy":8,"w":1},{"dx":9,"dy":12,"w":1}]}]"""
@@ -86,7 +86,7 @@ class FlowStrokeRepositoryTest {
             )
         }
         try {
-            val repo = JdbcFlowStrokeRepository(connection)
+            val repo = JdbcFlowStrokeRepository(SerialDb.direct(connection))
             val input = JsonParser.parseString(
                 """[{"id":"good","anchor":{"key":"k"},"points":[{"dx":1,"dy":2,"w":1}]},""" +
                     """{"id":"","anchor":{},"points":[]}]"""
@@ -130,7 +130,7 @@ class FlowStrokeRepositoryTest {
             return out
         }
         try {
-            val repo = JdbcFlowStrokeRepository(connection)
+            val repo = JdbcFlowStrokeRepository(SerialDb.direct(connection))
             repo.replaceFromJson(
                 "doc-1",
                 JsonParser.parseString(

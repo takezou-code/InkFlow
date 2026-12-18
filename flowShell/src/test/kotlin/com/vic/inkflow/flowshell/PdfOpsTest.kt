@@ -33,7 +33,7 @@ class PdfOpsTest {
             )
         }
         try {
-            val pdfs = PdfRepository(connection, mirror)
+            val pdfs = PdfRepository(SerialDb.direct(connection), mirror)
             val ops = PdfOps(pdfs)
             val uri = pdfs.importFile(source, "測試.pdf", null).uri
 
@@ -70,7 +70,7 @@ class PdfOpsTest {
             )
         }
         try {
-            val pdfs = PdfRepository(connection, mirror)
+            val pdfs = PdfRepository(SerialDb.direct(connection), mirror)
             val ops = PdfOps(pdfs)
             val a5 = ops.createBlankPdf("A5", "測試 A5", null)
             assertEquals(1, ops.pageCount(a5))
@@ -98,7 +98,7 @@ class PdfOpsTest {
             )
         }
         try {
-            val pdfs = PdfRepository(connection, mirror)
+            val pdfs = PdfRepository(SerialDb.direct(connection), mirror)
             val ops = PdfOps(pdfs)
             val uri = pdfs.importFile(source, "測試.pdf", null).uri
             val strokes = com.google.gson.JsonParser.parseString("""
@@ -132,7 +132,7 @@ class PdfOpsTest {
             )
         }
         try {
-            val repo = JdbcPdfAnnotationRepository(connection)
+            val repo = JdbcPdfAnnotationRepository(SerialDb.direct(connection))
             val json = com.google.gson.JsonParser.parseString("""
                 [{"id":"a1","page":2,"kind":"text","data":{"x":0.5,"y":0.25,"text":"你好"}},
                  {"id":"a2","page":3,"kind":"bookmark","data":{"x":0.9,"y":0.1}}]

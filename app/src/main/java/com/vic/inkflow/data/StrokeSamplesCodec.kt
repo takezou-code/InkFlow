@@ -1,8 +1,6 @@
 package com.vic.inkflow.data
 
 import com.vic.inkflow.data.Point
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 
 /**
  * 點位打包：一筆筆跡的所有點壓成**一個 BLOB**（每點 3 個 little-endian float32：x, y, width）。
@@ -24,45 +22,10 @@ import java.nio.ByteOrder
  */
 internal object StrokeSamplesCodec {
 
-    /** x, y, width 各 4 bytes。 */
-    const val BYTES_PER_POINT: Int = 12
+    /** x, y, width 各 4 bytes；位元組格式的唯一定義在 :shared-core 的 [InkPointCodec]。 */
+    const val BYTES_PER_POINT: Int = InkPointCodec.BYTES_PER_POINT
 
-    /** model 點 → BLOB。呼叫端保證 [points] 屬於同一筆（同一個 strokeId）。 */
-    fun pack(points: List<Point>): ByteArray {
-        if (points.isEmpty()) return EMPTY
-        val buf = ByteBuffer.allocate(points.size * BYTES_PER_POINT).order(ByteOrder.LITTLE_ENDIAN)
-        for (p in points) {
-            buf.putFloat(p.x)
-            buf.putFloat(p.y)
-            buf.putFloat(p.width)
-        }
-        return buf.array()
-    }
+    fun pack(points: List<Point>): ByteArray = InkPointCodec.pack(points)
 
-    /**
-     * BLOB → model 點。[strokeId] 由呼叫端提供（BLOB 裡不存，省 4 bytes/點 的長度前綴與重複字串）。
-     *
-     * 容錯：`data` 長度不是 12 的倍數時，只解到最後一個完整點——寧可少畫一點，
-     * 也不要在開檔路徑拋例外（這條路徑過去就是閃退的來源）。
-     */
-    fun unpack(strokeId: String, data: ByteArray?): List<Point> {
-        if (data == null || data.size < BYTES_PER_POINT) return emptyList()
-        val count = data.size / BYTES_PER_POINT
-        val buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
-        val out = ArrayList<Point>(count)
-        for (i in 0 until count) {
-            out.add(
-                Point(
-                    id = i.toLong(),
-                    strokeId = strokeId,
-                    x = buf.getFloat(),
-                    y = buf.getFloat(),
-                    width = buf.getFloat()
-                )
-            )
-        }
-        return out
-    }
-
-    private val EMPTY = ByteArray(0)
+    fun unpack(strokeId: String, data: ByteArray?): List<Point> = InkPointCodec.unpack(strokeId, data)
 }

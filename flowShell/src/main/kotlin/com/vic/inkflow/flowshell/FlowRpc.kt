@@ -22,7 +22,9 @@ class FlowRpc(
     private val pdfStrokes: JdbcPdfStrokeRepository,
     private val library: LibraryRepository,
     private val annotations: JdbcPdfAnnotationRepository? = null,
-    private val pdfOps: PdfOps? = null
+    private val pdfOps: PdfOps? = null,
+    // 所有 RPC 的 JDBC 存取都序列化在這條連線上（見 SerialDb）。
+    private val db: SerialDb
 ) {
     /** 書庫點開文件時由殼層接管導航。 */
     var onOpenDoc: ((id: String) -> Unit)? = null
@@ -31,7 +33,17 @@ class FlowRpc(
     var onOpenAi: (() -> Unit)? = null
     var onAiText: ((String) -> Unit)? = null
     var onAiReply: ((String) -> Unit)? = null
-    val libraryRepo: LibraryRepository get() = library
+    // webui 的 AI 寫入/套用「真正結果」通知（Android 用 Toast；桌面預設沒有消費者）。
+    var onAppendResult: ((id: String, ok: Boolean, message: String) -> Unit)? = null
+    var onApplyResult: ((id: String, applied: Int, failed: String, index: Int, error: String?) -> Unit)? = null
+    /** 文件未存檔狀態（web 回報）：docId、dirty、時間。 */
+    var onDocState: ((docId: String, dirty: Boolean, at: Long) -> Unit)? = null
+    // 應用層：FlowRpc 只分派 method，規則在這些 service 裡（才測試得到）。
+    private val pdfPages = PdfPageService(pdfs, pdfOps, strokes, annotations)
+    private val libraryService = LibraryService(library, repository, pdfs)
+
+    /** 殼層導航用：解析 id 是 Flow 還是 PDF。 */
+    fun resolveDoc(id: String): LibraryRepository.DocTarget? = libraryService.resolveDoc(id)
 
     private val gson = Gson()
     private val ok: String get() = JsonObject().apply { addProperty("ok", true) }.toString()
@@ -45,7 +57,11 @@ class FlowRpc(
         val method = runCatching {
             JsonParser.parseString(request).asJsonObject.get("method")?.asString
         }.getOrNull() ?: "?"
-        val result = dispatchInner(request)
+        val result = try {
+            db.io { dispatchInner(request) }
+        } catch (e: Exception) {
+            err("橋內部錯誤：${e.message}")
+        }
         val failed = runCatching {
             val o = JsonParser.parseString(result).asJsonObject
             o.has("error") || (o.has("ok") && !o.get("ok").asBoolean)
@@ -135,73 +151,49 @@ class FlowRpc(
                         ?: throw FlowDocumentException("註解儲存庫未初始化")
                     ok
                 }
-                // PDF 頁面操作（Android PageOps 對等，PDFBox 實作）。
+                // PDF 頁面操作（Android PageOps 對等，PDFBox 實作）——規則在 PdfPageService。
                 "pdfPageCount" -> JsonObject().apply {
-                    addProperty("count", pdfOps?.pageCount(args.str(0) ?: "") ?: 0)
+                    addProperty("count", pdfPages.pageCount(args.str(0) ?: ""))
                 }.toString()
                 "pdfInsertPage" -> JsonObject().apply {
+                    addProperty("count", pdfPages.insertPage(args.str(0) ?: "", args.get(1)?.asInt ?: 0))
+                }.toString()
+                "pdfInsertPageSized" -> JsonObject().apply {
                     addProperty(
-                        "count", pdfOps?.insertBlankPage(args.str(0) ?: "", args.get(1)?.asInt ?: 0) ?: 0
+                        "count",
+                        pdfPages.insertPageSized(
+                            args.str(0) ?: "", args.get(1)?.asInt ?: 0, args.str(2) ?: "A4"
+                        )
                     )
                 }.toString()
-                "pdfInsertPageSized" -> {
-                    val paper = args.str(2) ?: "A4"
-                    val size = when (paper.uppercase()) {
-                        "A5" -> 420f to 595f
-                        "LETTER" -> 612f to 792f
-                        else -> 595f to 842f
-                    }
-                    JsonObject().apply {
-                        addProperty(
-                            "count", pdfOps?.insertBlankPageSized(
-                                args.str(0) ?: "", args.get(1)?.asInt ?: 0, size.first, size.second
-                            ) ?: 0
-                        )
-                    }.toString()
-                }
                 "pdfDeletePages" -> JsonObject().apply {
-                    addProperty(
-                        "count", pdfOps?.deletePages(args.str(0) ?: "", intArray(args, 1)) ?: 0
-                    )
+                    addProperty("count", pdfPages.deletePages(args.str(0) ?: "", intArray(args, 1)))
                 }.toString()
                 "pdfMovePage" -> JsonObject().apply {
                     addProperty(
-                        "count", pdfOps?.movePage(
+                        "count", pdfPages.movePage(
                             args.str(0) ?: "", args.get(1)?.asInt ?: 1, args.get(2)?.asInt ?: 1
-                        ) ?: 0
+                        )
                     )
                 }.toString()
                 "pdfRotatePage" -> JsonObject().apply {
                     addProperty(
-                        "count", pdfOps?.rotatePage(
+                        "count", pdfPages.rotatePage(
                             args.str(0) ?: "", args.get(1)?.asInt ?: 1, args.get(2)?.asInt ?: 90
-                        ) ?: 0
+                        )
                     )
                 }.toString()
                 "pdfExportPages" -> JsonObject().apply {
                     addProperty(
-                        "uri", pdfOps?.exportPages(args.str(0) ?: "", intArray(args, 1), args.str(2))
-                            ?: throw FlowDocumentException("PDF 操作未初始化")
+                        "uri", pdfPages.exportPages(args.str(0) ?: "", intArray(args, 1), args.str(2))
                     )
                 }.toString()
                 "pdfSetPageBackground" -> {
-                    val uri = args.str(0) ?: throw FlowDocumentException("缺少 uri")
-                    val page = args.get(1)?.asInt ?: 1
-                    val style = args.str(2) ?: "BLANK"
-                    val list = JsonParser.parseString(annotations?.listJson(uri) ?: "[]").asJsonArray
-                    val kept = com.google.gson.JsonArray()
-                    for (el in list) {
-                        val o = el.asJsonObject
-                        if (o.get("kind")?.asString == "background" && o.get("page")?.asInt == page) continue
-                        kept.add(o)
-                    }
-                    kept.add(JsonObject().apply {
-                        addProperty("id", "bg-$page")
-                        addProperty("page", page)
-                        addProperty("kind", "background")
-                        add("data", JsonObject().apply { addProperty("style", style) })
-                    })
-                    annotations?.replaceAll(uri, kept)
+                    pdfPages.setPageBackground(
+                        args.str(0) ?: throw FlowDocumentException("缺少 uri"),
+                        args.get(1)?.asInt ?: 1,
+                        args.str(2) ?: "BLANK"
+                    )
                     ok
                 }
                 "pdfExtractRegion" -> {
@@ -210,41 +202,28 @@ class FlowRpc(
                     val b64 = args.str(2) ?: throw FlowDocumentException("缺少圖片")
                     val png = java.util.Base64.getDecoder().decode(b64.substringAfter("base64,"))
                     JsonObject().apply {
-                        addProperty("count", pdfOps?.insertImagePage(uri, page, png) ?: 0)
+                        addProperty("count", pdfPages.extractRegion(uri, page, png))
                     }.toString()
                 }
                 "pdfExportWithInk" -> {
                     val uri = args.str(0) ?: throw FlowDocumentException("缺少 uri")
-                    val pages = intArray(args, 1)
-                    val exported = pdfOps?.exportWithInk(
-                        uri, pages, strokes.listJson(uri),
-                        JsonParser.parseString(annotations?.listJson(uri) ?: "[]").asJsonArray,
-                        args.str(2)
-                    ) ?: throw FlowDocumentException("PDF 操作未初始化")
+                    val exported = pdfPages.exportWithInk(uri, intArray(args, 1), args.str(2))
                     JsonObject().apply { addProperty("uri", exported) }.toString()
                 }
                 "pdfMerge" -> JsonObject().apply {
                     val uris = args.get(0)?.takeIf { it.isJsonArray }?.asJsonArray
                         ?.map { it.asString } ?: emptyList()
+                    addProperty("uri", pdfPages.merge(uris, args.str(1)))
+                }.toString()
+                // 書庫主畫面（與 Android 對等）——資料動作在 LibraryService，導航回呼留在這裡。
+                "libraryState" -> libraryService.stateJson()
+                "libraryCreateBlankPdf" -> JsonObject().apply {
                     addProperty(
-                        "uri", pdfOps?.mergePdfs(uris, args.str(1))
-                            ?: throw FlowDocumentException("PDF 操作未初始化")
+                        "id", pdfPages.createBlankPdf(
+                            args.str(1) ?: "A4", args.str(0) ?: "未命名筆記", args.str(2)
+                        )
                     )
                 }.toString()
-                // 書庫主畫面（與 Android 對等）
-                "libraryState" -> JsonParser.parseString(library.stateJson()).asJsonObject.toString()
-                "libraryCreateBlankPdf" -> {
-                    val title = args.str(0) ?: "未命名筆記"
-                    val paper = args.str(1) ?: "A4"
-                    val folder = args.str(2)
-                    val r = JsonObject().apply {
-                        addProperty(
-                            "id", pdfOps?.createBlankPdf(paper, title, folder)
-                                ?: throw FlowDocumentException("PDF 操作未初始化")
-                        )
-                    }
-                    r.toString()
-                }
                 "libraryCreateDoc" -> {
                     val kind = args.str(0) ?: "flow"
                     val title = args.str(1) ?: "未命名"
@@ -252,45 +231,46 @@ class FlowRpc(
                     if (kind == "pdf") {
                         // ＋PDF：開本機選檔對話框 → 複製進 ~/.inkflow/documents → 註冊到書庫。
                         runCatching {
-                            val file = pickPdfFile() ?: return err("取消")
-                            val dto = pdfs.importFile(file, title, folder)
-                            JsonObject().apply { addProperty("id", dto.uri) }.toString()
+                            val file = DesktopDialogs.pickPdfFile() ?: return err("取消")
+                            JsonObject().apply {
+                                addProperty("id", libraryService.createPdfDoc(file, title, folder))
+                            }.toString()
                         }.getOrElse { err(it.message ?: "匯入失敗") }
                     } else {
                         runCatching {
-                            JsonObject().apply { addProperty("id", library.createDoc(kind, title, folder)) }.toString()
+                            JsonObject().apply {
+                                addProperty("id", libraryService.createFlowDoc(kind, title, folder))
+                            }.toString()
                         }.getOrElse { err(it.message ?: "建立失敗") }
                     }
                 }
-                "libraryRenameDoc" -> { library.renameDoc(args.str(0) ?: "", args.str(1) ?: ""); ok }
-                "libraryMoveDoc" -> { library.moveDoc(args.str(0) ?: "", args.str(1)); ok }
-                "libraryFavorite" -> { library.toggleFavorite(args.str(0) ?: "", args.get(1)?.asBoolean ?: false); ok }
-                "libraryTrash" -> { library.trashDoc(args.str(0) ?: ""); ok }
-                "libraryRestore" -> { library.restoreDoc(args.str(0) ?: ""); ok }
-                "libraryPurge" -> { library.purgeDoc(args.str(0) ?: ""); ok }
-                "libraryPurgeAll" -> { library.purgeAll(); ok }
+                "libraryRenameDoc" -> { libraryService.renameDoc(args.str(0) ?: "", args.str(1) ?: ""); ok }
+                "libraryMoveDoc" -> { libraryService.moveDoc(args.str(0) ?: "", args.str(1)); ok }
+                "libraryFavorite" -> {
+                    libraryService.toggleFavorite(args.str(0) ?: "", args.get(1)?.asBoolean ?: false); ok
+                }
+                "libraryTrash" -> { libraryService.trashDoc(args.str(0) ?: ""); ok }
+                "libraryRestore" -> { libraryService.restoreDoc(args.str(0) ?: ""); ok }
+                "libraryPurge" -> { libraryService.purgeDoc(args.str(0) ?: ""); ok }
+                "libraryPurgeAll" -> { libraryService.purgeAll(); ok }
                 "libraryCreateFolder" -> runCatching {
-                    JsonObject().apply {
-                        addProperty("id", library.createFolder(args.str(0) ?: "新資料夾"))
-                        addProperty("name", args.str(0) ?: "新資料夾")
-                        addProperty("sortOrder", 0); addProperty("color", "#7c8cff")
-                    }.toString()
+                    libraryService.createFolder(args.str(0) ?: "新資料夾")
                 }.getOrElse { err(it.message ?: "建立失敗") }
-                "libraryRenameFolder" -> { library.renameFolder(args.str(0) ?: "", args.str(1) ?: ""); ok }
-                "libraryDeleteFolder" -> { library.deleteFolder(args.str(0) ?: ""); ok }
-                "libraryMoveFolder" -> { library.moveFolder(args.str(0) ?: "", args.get(1)?.asBoolean ?: true); ok }
+                "libraryRenameFolder" -> {
+                    libraryService.renameFolder(args.str(0) ?: "", args.str(1) ?: ""); ok
+                }
+                "libraryDeleteFolder" -> { libraryService.deleteFolder(args.str(0) ?: ""); ok }
+                "libraryMoveFolder" -> {
+                    libraryService.moveFolder(args.str(0) ?: "", args.get(1)?.asBoolean ?: true); ok
+                }
                 "libraryMoveFolderToParent" -> {
-                    library.moveFolderToParent(args.str(0) ?: "", args.str(1)); ok
+                    libraryService.moveFolderToParent(args.str(0) ?: "", args.str(1)); ok
                 }
                 "libraryExportDoc" -> {
                     val id = args.str(0) ?: throw FlowDocumentException("缺少文件 id")
                     val kind = args.str(1) ?: "flow"
-                    val target = pickSaveFile()
-                    if (target != null) {
-                        if (kind == "pdf") pdfs.resolveFile(id).copyTo(target, overwrite = true)
-                        else target.writeText(repository.getById(id)?.markdown ?: "")
-                        DebugLog.w("libraryExportDoc", "$id -> ${target.path}")
-                    }
+                    val target = DesktopDialogs.pickSaveFile()
+                    if (target != null) libraryService.exportDoc(id, kind, target)
                     ok
                 }
                 "libraryOpenDoc" -> {
@@ -316,6 +296,49 @@ class FlowRpc(
                     }
                     arr.toString()
                 }
+                // webui 的狀態通知：桌面墨跡 UI 與頂欄都在 webui 自己身上，原生不顯示，
+                // 但必須明確回 ok，不能落入「未知 method」。
+                "inkState", "flowStats", "flowReady" -> ok
+                // AI 寫入/套用結果：有回呼才轉發，沒有就當通知收下（與 Android Toast 對等）。
+                "appendResult" -> {
+                    onAppendResult?.invoke(
+                        args.str(0) ?: "", args.get(1)?.takeIf { !it.isJsonNull }?.asBoolean ?: false,
+                        args.str(2) ?: ""
+                    )
+                    ok
+                }
+                "docState" -> {
+                    onDocState?.invoke(
+                        args.str(0) ?: "",
+                        args.get(1)?.takeIf { !it.isJsonNull }?.asBoolean ?: false,
+                        args.get(2)?.takeIf { !it.isJsonNull }?.asLong ?: 0L
+                    )
+                    ok
+                }
+                "applyResult" -> {
+                    onApplyResult?.invoke(
+                        args.str(0) ?: "", args.get(1)?.takeIf { !it.isJsonNull }?.asInt ?: 0,
+                        args.str(2) ?: "[]", args.get(3)?.takeIf { !it.isJsonNull }?.asInt ?: -1,
+                        args.str(4)
+                    )
+                    ok
+                }
+                // Android 是 logcat；桌面落到 webui-debug.log，語義對等。
+                "log" -> {
+                    DebugLog.w("JS", args.str(0) ?: "")
+                    ok
+                }
+                // 桌面沒有 WebView 的 blob 下載問題：真的存成 .md 檔（取消＝ok）。
+                "exportMarkdown" -> {
+                    val target = DesktopDialogs.pickSaveFile(
+                        suggestedName = markdownFileName(args.str(0)), title = "匯出 Markdown"
+                    )
+                    if (target != null) {
+                        target.writeText(args.str(1) ?: "", Charsets.UTF_8)
+                        DebugLog.w("Export", "markdown -> ${target.path}")
+                    }
+                    ok
+                }
                 "aiAppendToDoc" -> {
                     val id = args.str(0) ?: throw FlowDocumentException("缺少文件 id")
                     val text = args.str(1) ?: ""
@@ -331,25 +354,6 @@ class FlowRpc(
             System.err.println("[FlowRpc] dispatch failed: ${e.message}")
             err("橋內部錯誤：${e.message}")
         }
-    }
-
-    /** 必須在 EDT 開 Swing 選檔對話框；JCEF 的 JS 橋呼叫發生在非 EDT。 */
-    private fun pickPdfFile(): File? {
-        var chosen: File? = null
-        val show = Runnable {
-            val chooser = javax.swing.JFileChooser().apply {
-                dialogTitle = "選擇要匯入的 PDF"
-                fileSelectionMode = javax.swing.JFileChooser.FILES_ONLY
-                fileFilter = javax.swing.filechooser.FileNameExtensionFilter("PDF 檔案 (*.pdf)", "pdf")
-                isMultiSelectionEnabled = false
-            }
-            if (chooser.showOpenDialog(null) == javax.swing.JFileChooser.APPROVE_OPTION) {
-                chosen = chooser.selectedFile
-            }
-        }
-        if (javax.swing.SwingUtilities.isEventDispatchThread()) show.run()
-        else javax.swing.SwingUtilities.invokeAndWait(show)
-        return chosen
     }
 
     private fun PdfDocumentDto.toJson() = JsonObject().apply {
@@ -372,18 +376,12 @@ class FlowRpc(
     private fun JsonArray.str(index: Int): String? =
         get(index)?.takeIf { !it.isJsonNull }?.asString
 
-    /** 必須在 EDT 開存檔對話框；JCEF 橋呼叫不在 EDT。 */
-    private fun pickSaveFile(): java.io.File? {
-        var chosen: java.io.File? = null
-        val show = Runnable {
-            val chooser = javax.swing.JFileChooser().apply { dialogTitle = "匯出／分享文件" }
-            if (chooser.showSaveDialog(null) == javax.swing.JFileChooser.APPROVE_OPTION) {
-                chosen = chooser.selectedFile
-            }
-        }
-        if (javax.swing.SwingUtilities.isEventDispatchThread()) show.run()
-        else javax.swing.SwingUtilities.invokeAndWait(show)
-        return chosen
+    /** 匯出 .md 的預設檔名：去掉 Windows 不接受的字元，空標題有後備。 */
+    internal fun markdownFileName(title: String?): String {
+        val safe = (title ?: "").trim()
+            .replace(Regex("""[\\/:*?"<>|]"""), "_")
+            .ifBlank { "Flow 文件" }
+        return if (safe.endsWith(".md", ignoreCase = true)) safe else "$safe.md"
     }
 
     /** webui 有些橋呼叫傳 JSON 字串（整份註解），有些傳真正的 array，這裡都收。 */

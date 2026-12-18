@@ -27,6 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 /** 工程計算機（Android CalcPanel / CalcEngine 的 Windows 對等）。 */
 @Composable
@@ -92,19 +93,41 @@ fun CalculatorPanel(onBack: () -> Unit, initialExpr: String = "", autoEval: Bool
         for (row in keys) {
             Row(modifier = Modifier.fillMaxWidth()) {
                 for (key in row) {
-                    Button(
+                    // 函式名（sin/cos/tan/log/ln）比單字元長：縮字級並禁止折行，
+                    // 否則 7 欄寬度下會變成「s / in」兩行。
+                    OutlinedButton(
                         onClick = { expr += key },
-                        modifier = Modifier.weight(1f).padding(end = 4.dp)
-                    ) { Text(key) }
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                            .padding(end = 4.dp)
+                    ) {
+                        Text(
+                            key,
+                            maxLines = 1,
+                            softWrap = false,
+                            fontSize = if (key.length > 1) 10.sp else 14.sp
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(6.dp))
         }
 
         Row(modifier = Modifier.fillMaxWidth()) {
-            OutlinedButton(onClick = { expr = ""; result = "0" }, modifier = Modifier.weight(1f)) { Text("AC") }
-            OutlinedButton(onClick = { expr = expr.dropLast(1) }, modifier = Modifier.weight(1f)) { Text("⌫") }
-            Button(onClick = ::evaluateNow, modifier = Modifier.weight(2f)) { Text("=") }
+            OutlinedButton(
+                onClick = { expr = ""; result = "0" },
+                modifier = Modifier.weight(1f).height(34.dp).padding(end = 4.dp)
+            ) { Text("AC") }
+            OutlinedButton(
+                onClick = { expr = expr.dropLast(1) },
+                modifier = Modifier.weight(1f).height(34.dp).padding(end = 4.dp)
+            ) { Text("⌫") }
+            Button(
+                onClick = ::evaluateNow,
+                modifier = Modifier.weight(2f).height(34.dp)
+            ) { Text("=") }
         }
 
         Spacer(Modifier.height(16.dp))

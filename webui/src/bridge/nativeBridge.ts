@@ -97,7 +97,8 @@ export function notifyNative(method: string, args: unknown[] = []): void {
         request: payload,
         persistent: false,
         onSuccess: () => undefined,
-        onFailure: () => undefined,
+        // 通知失敗不影響存檔，但也不該靜默：殼層缺這個 method 時要留下線索。
+        onFailure: (_code, message) => console.warn(`[bridge] ${method} 未處理：${message}`),
       });
     }
   } catch {

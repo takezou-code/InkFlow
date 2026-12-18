@@ -23,7 +23,9 @@ data class FlowEditorWebSettings(
     val fingerOffsetX: Float,
     val fingerOffsetY: Float,
     val velocityWidth: Int,
-    val stylusOnly: Boolean
+    val stylusOnly: Boolean,
+    /** `InkTokens.cssTokensParam()`：殼層主題 → CSS 變數；null 時網頁維持自己的預設。 */
+    val tokens: String? = null
 )
 
 object FlowEditorParams {
@@ -92,6 +94,7 @@ object FlowEditorParams {
             add("fingerOffsetY" to format(settings.fingerOffsetY))
             add("velocityWidth" to settings.velocityWidth.toString())
             add("input" to if (settings.stylusOnly) "stylus" else "free")
+            settings.tokens?.takeIf { it.isNotBlank() }?.let { add("tokens" to it) }
         }
         val query = params.joinToString("&") { (key, value) -> "$key=${encode(value)}" }
         return if (baseUrl.contains('?')) "$baseUrl&$query" else "$baseUrl?$query"

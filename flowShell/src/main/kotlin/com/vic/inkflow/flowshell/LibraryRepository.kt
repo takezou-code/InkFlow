@@ -8,7 +8,14 @@ import java.sql.Connection
  * 書庫統一資料來源（與 Android 相同功能：首頁/資料夾/收藏/垃圾桶）。
  * Flow 文件在 flow_documents，PDF 在 documents；兩邊都對應到同一個 LibraryDoc。
  */
-class LibraryRepository(private val connection: Connection) {
+class LibraryRepository(private val db: SerialDb) {
+
+    // 只在 SerialDb.io 的 DB 執行緒上取用；違反即拋錯（見 SerialDb 說明）。
+    private val connection: Connection
+        get() {
+            db.checkOnDbThread()
+            return db.connection
+        }
     private val gson = GsonBuilder().serializeNulls().create()
 
     fun stateJson(): String {

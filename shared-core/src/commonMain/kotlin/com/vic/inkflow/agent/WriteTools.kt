@@ -79,7 +79,7 @@ class ProposeEditTool(
         "提出修改目前這份文件（畫面左邊的文件）的提案。每一處用一段 SEARCH（逐字複製文件原文，只出現一次）" +
             "與 REPLACE（新內容，留空代表刪除）表示。提案不會立刻寫入，使用者會在對話下方逐段確認。" +
             "要新增內容時，SEARCH 放相鄰原文，REPLACE 保留原文再接新內容。文件目前是空的時，用單一處 search 留空字串、" +
-            "replace 放整份 Markdown。一次最多 $maxEdits 處。"
+            "replace 放整份 Markdown。一次最多 $maxEdits 處；所有修改放在同一個呼叫裡，整輪只呼叫一次，成功後不要再重提。"
 
     override val inputSchema: SchemaNode = SchemaNode.Obj(
         listOf(

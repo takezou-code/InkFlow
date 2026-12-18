@@ -1,178 +1,310 @@
-/* InkFlow 書庫主畫面：與 Android 對等的左 Dock + 頂部工具 + 文件網格。 */
+/*
+  InkFlow 書庫（桌面）── 重寫版。
+
+  顏色來源：殼層把 :shared-core 的 InkTokens 以 `tokens=` 注入成 CSS 變數
+  （--bg／--fg／--panel／--panel2／--muted／--divider／--accent／--danger）。
+  下面的 :root 只是 standalone 開發時的後備值。
+
+  佈局不依賴 flex：JCEF windowed 對 flex 計算有缺陷（見 pitfalls），
+  主區用絕對定位，內容用一般區塊流。
+*/
 
 :root {
-  --bg: #0d1117;
-  --panel: #161b22;
-  --panel2: #1c2230;
-  --fg: #e6edf3;
-  --muted: #8b949e;
-  --divider: #30363d;
-  --accent: #7c8cff;
-  --accent2: #a06bff;
-  --danger: #f85149;
-}
-
-:root[data-theme="light"] {
-  --bg: #eef1f6;
-  --panel: #ffffff;
-  --panel2: #f6f8fa;
-  --fg: #1f2328;
-  --muted: #57606a;
-  --divider: #d0d7de;
-  --accent: #4f5bd5;
-  --accent2: #7a4fd5;
+  --bg: #0b0f1e;
+  --panel: #18181b;
+  --panel2: #27272a;
+  --fg: #f8fafc;
+  --muted: #94a3b8;
+  --divider: #334155;
+  --accent: #6366f1;
+  --danger: #ef4444;
 }
 
 * { box-sizing: border-box; }
-/* JCEF windowed 對 flex 支援有缺陷：#app 的 display:flex 被當成 block，
-   導致 #main 被排到 #dock 下方（heroTop=487 而非 12）。改用絕對定位，完全不依賴 flex。 */
-html, body { height: 100vh; max-height: 100vh; margin: 0; overflow: hidden; }
-#app { position: relative; height: 100vh; max-height: 100vh; display: block; }
-body {
-  font-family: 'Microsoft JhengHei', '微軟正黑體', 'Noto Sans TC', system-ui, sans-serif;
-  background: linear-gradient(135deg, var(--bg), var(--panel2));
+
+html, body {
+  height: 100vh;
+  max-height: 100vh;
+  margin: 0;
+  overflow: hidden;
+  background: var(--bg);
   color: var(--fg);
-}
-#app { display: flex; height: 100%; }
-
-#dock {
-  position: absolute; left: 12px; top: 12px; bottom: 12px; z-index: 1;
-  width: 76px; margin: 0; padding: 12px 8px;
-  display: flex; flex-direction: column; align-items: center; gap: 8px;
-  background: var(--panel); border: 1px solid var(--divider); border-radius: 20px;
-  box-shadow: 0 8px 30px rgba(0,0,0,.25);
-}
-.brand {
-  width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center;
-  background: linear-gradient(135deg, var(--accent), var(--accent2));
-  color: #fff; font-weight: 800; font-size: 14px; margin-bottom: 8px;
-}
-.nav-item {
-  width: 100%; border: 0; border-radius: 14px; background: transparent; color: var(--muted);
-  padding: 10px 4px; display: flex; flex-direction: column; align-items: center; gap: 3px;
-  font: inherit; font-size: 11px; cursor: pointer;
-}
-.nav-item .ic { font-size: 20px; line-height: 1; }
-.nav-item:hover { background: var(--panel2); color: var(--fg); }
-.nav-item.active { background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #fff; }
-.dock-spacer { flex: 1; }
-.dock-bottom {
-  width: 44px; height: 44px; border: 0; border-radius: 12px; background: transparent;
-  color: var(--muted); font-size: 20px; cursor: pointer;
-}
-.dock-bottom:hover { background: var(--panel2); color: var(--fg); }
-
-/* 絕對定位到 Dock 右側（Dock 寬 76 + margin 12*2 = 100）。 */
-#main { position: absolute; left: 100px; top: 0; right: 0; bottom: 0; overflow: hidden; }
-#hero {
-  position: absolute; top: 12px; left: 4px; right: 16px;
-  display: flex; align-items: center; justify-content: space-between; gap: 16px;
-  padding: 4px 0 14px;
-}
-.hero-title { font-size: 26px; font-weight: 700; }
-.hero-tools { display: flex; align-items: center; gap: 8px; }
-.search-wrap { position: relative; }
-.search-ic { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--muted); }
-#search {
-  width: 200px; padding: 8px 10px 8px 30px; border-radius: 10px;
-  border: 1px solid var(--divider); background: var(--panel); color: var(--fg); font: inherit; font-size: 13px;
-}
-#sort, .view-btn {
-  padding: 8px 10px; border-radius: 10px; border: 1px solid var(--divider);
-  background: var(--panel); color: var(--fg); font: inherit; font-size: 13px; cursor: pointer;
-}
-.primary {
-  padding: 9px 14px; border: 0; border-radius: 10px; cursor: pointer; font: inherit; font-size: 13px;
-  background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #fff; font-weight: 600;
-}
-.primary.ghost { background: var(--panel); color: var(--fg); border: 1px solid var(--divider); }
-
-#content { position: absolute; top: 64px; left: 4px; right: 16px; bottom: 8px; overflow-y: auto; overflow-x: hidden; padding-bottom: 40px; }
-
-/* 多選批次操作列（Android 對等：Shift 點選後出現）。 */
-#batch-bar {
-  position: absolute; bottom: 18px; left: 50%; transform: translateX(-50%); z-index: 6;
-  display: none; padding: 8px 12px; border-radius: 14px;
-  background: var(--panel2); border: 1px solid var(--accent);
-  box-shadow: 0 8px 30px rgba(0, 0, 0, .35);
+  font-family: 'Inter', 'Microsoft JhengHei', '微軟正黑體', 'Noto Sans TC', system-ui, sans-serif;
   font-size: 13px;
+}
+
+#app { position: relative; height: 100vh; }
+
+#main { position: absolute; inset: 0; overflow: hidden; }
+
+/* ── 標頭 ─────────────────────────────────────────── */
+#hero {
+  position: absolute;
+  top: 0;
+  left: 24px;
+  right: 24px;
+  height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  border-bottom: 1px solid color-mix(in srgb, var(--divider) 45%, transparent);
+}
+.hero-title {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: .2px;
+  white-space: nowrap;
+}
+.hero-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+.search-wrap { position: relative; }
+.search-ic {
+  position: absolute; left: 10px; top: 50%; transform: translateY(-50%);
+  color: var(--muted); font-size: 13px; pointer-events: none;
+}
+#search {
+  width: 210px;
+  height: 30px;
+  padding: 0 10px 0 28px;
+  border-radius: 8px;
+  border: 1px solid var(--divider);
+  background: var(--panel);
+  color: var(--fg);
+  font: inherit;
+  outline: none;
+}
+#search:focus { border-color: var(--accent); }
+
+.select, .icon-btn, .ghost, .primary {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--divider);
+  background: var(--panel);
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+.select { padding: 0 8px; }
+.icon-btn { width: 30px; padding: 0; }
+.ghost:hover, .icon-btn:hover, .select:hover { border-color: var(--accent); }
+.primary {
+  border: 0;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+.primary:hover { filter: brightness(1.08); }
+.ghost.danger { color: var(--danger); }
+.ghost.danger:hover { border-color: var(--danger); }
+
+/* ── 內容 ─────────────────────────────────────────── */
+#content {
+  position: absolute;
+  top: 64px;
+  left: 24px;
+  right: 24px;
+  bottom: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 18px 0 48px;
+}
+
+.doc-list { display: grid; gap: 12px; }
+.doc-list.grid { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
+.doc-list.list { grid-template-columns: 1fr; }
+
+.doc-card {
+  position: relative;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+  padding: 14px;
+  border: 1px solid color-mix(in srgb, var(--divider) 70%, transparent);
+  border-radius: 12px;
+  background: var(--panel);
+  cursor: pointer;
+  transition: border-color .12s, background .12s;
+}
+.doc-card.grid { flex-direction: column; align-items: flex-start; min-height: 108px; }
+.doc-card:hover { border-color: var(--accent); background: color-mix(in srgb, var(--panel) 86%, var(--accent)); }
+.doc-card.selected { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 60%, transparent); }
+
+/* 文件類型徽章（取代舊的 emoji 圖示）。 */
+.doc-icon {
+  flex: none;
+  display: grid; place-items: center;
+  width: 34px; height: 34px;
+  border-radius: 8px;
+  font-size: 10px; font-weight: 800; letter-spacing: .5px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+.doc-icon.pdf {
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+  color: var(--danger);
+}
+.doc-info { flex: 1; min-width: 0; }
+.doc-card.grid .doc-info { width: 100%; }
+.doc-title {
+  max-width: 100%;
+  font-size: 13px; font-weight: 600;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.doc-meta { font-size: 11px; color: var(--muted); margin-top: 4px; }
+
+.doc-actions { display: flex; gap: 4px; }
+.grid .doc-actions {
+  position: absolute; top: 8px; right: 8px;
+  opacity: 0; transition: opacity .12s;
+}
+.grid .doc-card:hover .doc-actions, .grid .doc-card:focus-within .doc-actions { opacity: 1; }
+.doc-actions button {
+  width: 26px; height: 26px;
+  border: 0; border-radius: 7px;
+  background: var(--panel2); color: var(--fg);
+  cursor: pointer; font-size: 13px;
+}
+.doc-actions button:hover { background: var(--accent); color: #fff; }
+
+.folder-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 12px;
+}
+.folder-card {
+  position: relative;
+  padding: 18px;
+  border: 1px solid color-mix(in srgb, var(--divider) 70%, transparent);
+  border-radius: 12px;
+  background: var(--panel);
+  cursor: pointer;
+  transition: border-color .12s;
+}
+.folder-card:hover { border-color: var(--accent); }
+.folder-card.drop-target {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 60%, transparent);
+}
+.folder-card.add { border-style: dashed; display: flex; flex-direction: column; align-items: center; }
+.folder-ic { font-size: 26px; }
+.folder-name { margin-top: 8px; font-weight: 600; }
+.folder-count { margin-top: 4px; font-size: 11px; color: var(--muted); }
+.folder-btn {
+  position: absolute; top: 6px; right: 6px;
+  width: 24px; height: 24px;
+  border: 0; border-radius: 6px;
+  background: var(--panel2); color: var(--muted);
+  cursor: pointer;
+}
+.folder-btn:hover { background: var(--accent); color: #fff; }
+
+.empty {
+  display: grid;
+  place-items: center;
+  height: 60%;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+/* ── 批次列 ───────────────────────────────────────── */
+#batch-bar {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  display: none;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--panel2);
+  border: 1px solid var(--accent);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, .4);
+  font-size: 12px;
+  white-space: nowrap;
 }
 #batch-bar.show { display: block; }
 #batch-count { margin-right: 10px; color: var(--fg); font-weight: 600; }
 #batch-bar button {
-  height: 30px; padding: 0 10px; margin-right: 6px; border: 1px solid var(--divider);
-  border-radius: 8px; background: var(--panel); color: var(--fg); font: inherit; font-size: 12px; cursor: pointer;
+  height: 28px;
+  padding: 0 10px;
+  margin-right: 6px;
+  border: 1px solid var(--divider);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
 }
 #batch-bar button:hover { border-color: var(--accent); color: var(--accent); }
 #batch-bar #batch-trash:hover { border-color: var(--danger); color: var(--danger); }
-.hero-title { flex: none; white-space: nowrap; }
-.hero-tools { flex-wrap: wrap; }
-.doc-list { display: grid; gap: 14px; }
-.doc-list.grid { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
-.doc-list.list { grid-template-columns: 1fr; }
-.doc-card {
-  position: relative; display: flex; gap: 12px; align-items: center; padding: 14px;
-  border: 1px solid var(--divider); border-radius: 14px; background: var(--panel);
-  cursor: pointer; transition: transform .12s, border-color .12s;
-}
-.doc-card.grid { flex-direction: column; align-items: flex-start; }
-.doc-card:hover { transform: translateY(-2px); border-color: var(--accent); }
-.doc-card.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
-.doc-icon { font-size: 26px; }
-.doc-info { flex: 1; min-width: 0; }
-.doc-title { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.doc-meta { font-size: 11px; color: var(--muted); margin-top: 4px; }
-.doc-actions { display: flex; gap: 4px; }
-.grid .doc-actions { position: absolute; top: 8px; right: 8px; opacity: 0; transition: opacity .12s; }
-.grid .doc-card:hover .doc-actions, .grid .doc-card:focus-within .doc-actions { opacity: 1; }
-.doc-actions button {
-  width: 28px; height: 28px; border: 0; border-radius: 8px; background: var(--panel2);
-  color: var(--fg); cursor: pointer; font-size: 14px;
-}
-.doc-actions button:hover { background: var(--accent); color: #fff; }
 
-.folder-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 14px; }
-.folder-card.drop-target { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
-
-.folder-card {
-  position: relative; padding: 18px; border: 1px solid var(--divider); border-radius: 14px;
-  background: var(--panel); cursor: pointer;
-}
-.folder-card:hover { border-color: var(--accent); }
-.folder-card.add { border-style: dashed; display: flex; flex-direction: column; align-items: center; }
-.folder-ic { font-size: 28px; }
-.folder-name { margin-top: 8px; font-weight: 600; }
-.folder-count { margin-top: 4px; font-size: 11px; color: var(--muted); }
-.folder-btn {
-  position: absolute; top: 6px; right: 6px; width: 24px; height: 24px; border: 0;
-  border-radius: 6px; background: var(--panel2); color: var(--muted); cursor: pointer;
-}
-.folder-btn:hover { background: var(--accent); color: #fff; }
-
-.empty { display: grid; place-items: center; height: 60%; color: var(--muted); font-size: 15px; }
-
+/* ── Toast／對話框 ─────────────────────────────────── */
 #toast {
-  position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(80px);
-  display: flex; align-items: center; gap: 16px; padding: 12px 18px; border-radius: 12px;
-  background: var(--panel); border: 1px solid var(--divider); color: var(--fg);
-  box-shadow: 0 8px 30px rgba(0,0,0,.3); opacity: 0; transition: .25s; z-index: 100; font-size: 13px;
+  position: fixed;
+  left: 50%;
+  bottom: 22px;
+  transform: translateX(-50%) translateY(80px);
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 16px;
+  border-radius: 10px;
+  background: var(--panel);
+  border: 1px solid var(--divider);
+  color: var(--fg);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, .35);
+  opacity: 0;
+  transition: .22s;
+  z-index: 100;
+  font-size: 12px;
 }
 #toast.show { transform: translateX(-50%) translateY(0); opacity: 1; }
-#toast button { border: 0; background: transparent; color: var(--accent); cursor: pointer; font: inherit; font-weight: 600; }
+#toast button {
+  border: 0; background: transparent; color: var(--accent);
+  cursor: pointer; font: inherit; font-weight: 600;
+}
 
 .dialog-backdrop {
-  position: fixed; inset: 0; background: rgba(0,0,0,.5); display: grid; place-items: center; z-index: 200;
+  position: fixed; inset: 0;
+  background: rgba(0, 0, 0, .55);
+  display: grid; place-items: center;
+  z-index: 200;
 }
 .dialog {
-  width: 340px; padding: 22px; border-radius: 16px; background: var(--panel);
-  border: 1px solid var(--divider); box-shadow: 0 16px 50px rgba(0,0,0,.4);
+  width: 340px;
+  padding: 20px;
+  border-radius: 14px;
+  background: var(--panel);
+  border: 1px solid var(--divider);
+  box-shadow: 0 18px 54px rgba(0, 0, 0, .45);
 }
-.dialog-title { font-size: 17px; font-weight: 700; margin-bottom: 14px; }
+.dialog-title { font-size: 16px; font-weight: 700; margin-bottom: 14px; }
 .dialog-body input, .dialog-body select {
-  width: 100%; padding: 10px; border-radius: 10px; border: 1px solid var(--divider);
-  background: var(--panel2); color: var(--fg); font: inherit; font-size: 14px;
+  width: 100%;
+  padding: 9px;
+  border-radius: 8px;
+  border: 1px solid var(--divider);
+  background: var(--panel2);
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
 }
-.dialog-body p { color: var(--muted); font-size: 13px; }
-.dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
-.dialog-actions .btn { padding: 8px 16px; border-radius: 10px; border: 1px solid var(--divider); background: transparent; color: var(--fg); cursor: pointer; font: inherit; }
+.dialog-body p { color: var(--muted); font-size: 12px; }
+.dialog-actions {
+  display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px;
+}
+.dialog-actions .btn {
+  padding: 7px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--divider);
+  background: transparent;
+  color: var(--fg);
+  cursor: pointer;
+  font: inherit;
+}
 .dialog-actions .ok { background: var(--accent); border-color: var(--accent); color: #fff; }

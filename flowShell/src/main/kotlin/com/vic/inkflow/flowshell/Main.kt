@@ -1,34 +1,70 @@
 package com.vic.inkflow.flowshell
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.application
+import androidx.compose.ui.window.FrameWindowScope
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPlacement
+import androidx.compose.ui.window.WindowPosition
+import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
-import com.vic.inkflow.ui.theme.InkDarkScheme
-import com.vic.inkflow.ui.theme.InkLightScheme
+import com.vic.inkflow.ui.theme.BrandIndigo
+import com.vic.inkflow.ui.theme.inkColorScheme
+import com.vic.inkflow.ui.theme.toInkColorOrNull
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.awt.datatransfer.DataFlavor
+import java.awt.dnd.DnDConstants
+import java.awt.dnd.DropTarget
+import java.awt.dnd.DropTargetAdapter
+import java.awt.dnd.DropTargetDragEvent
+import java.awt.dnd.DropTargetDropEvent
+import java.awt.event.KeyEvent
+import java.io.File
 import javax.swing.JOptionPane
 import kotlin.system.exitProcess
 
 /**
- * InkFlow Flow（M3 新殼）入口：Compose Desktop 薄殼 ＋ JCEF windowed。
+ * InkFlow Flow 入口：Compose Desktop 桌面框架 ＋ JCEF 文件畫布。
  *
  * 啟動順序（D7）：
  *  1. SingleInstanceGuard — 鎖檔 ~/.inkflow/.flowshell.lock；第二實例直接拒絕。
  *  2. FlowDb — 直連 ~/.inkflow/inkflow.db；legacy/第二殼正在寫 → busy 失敗 → 拒絕啟動。
  *  3. CefHost — windowed 模式（native IME 通路）；natives 從 classpath 解壓，零下載。
  *
- * Flow 文件不做跨端同步（D4）。legacy 桌面包完全不受影響。
+ * 架構 C（2026-12-18）：原生 Compose 負責桌面框架（分頁／側欄／選單／狀態列），
+ * 網頁只負責文件畫布（書庫／Flow／PDF）。
  */
 fun main(args: Array<String>) {
     Thread.setDefaultUncaughtExceptionHandler { thread, err ->
@@ -41,6 +77,8 @@ fun main(args: Array<String>) {
     }
     // 自我測試用：--pdf=<documents.uri> 直接開指定 PDF（一般使用者不會用到）。
     val initialPdfUri = args.firstOrNull { it.startsWith("--pdf=") }?.removePrefix("--pdf=")
+    // 檔案關聯／命令列：其餘存在的檔案路徑在視窗開好後匯入。
+    val initialFiles = args.filter { !it.startsWith("--") && java.io.File(it).isFile }
     runCatching {
         java.io.File(FlowDb.inkflowDir, "webui-debug.log").appendText(
             "[${java.time.Instant.now()}] shell start, args=${args.joinToString(" ")}\n"
@@ -50,6 +88,9 @@ fun main(args: Array<String>) {
     // 1) 新殼單例
     val guard = SingleInstanceGuard(FlowDb.inkflowDir)
     if (!guard.acquired) {
+        // 已有實例：把檔案／聚焦要求轉交過去後靜默結束（桌面慣例）。
+        val handoff = args.filterNot { it.startsWith("--") }.ifEmpty { listOf(ShellIpc.FOCUS) }
+        if (ShellIpc.forward(handoff)) exitProcess(0)
         JOptionPane.showMessageDialog(
             null,
             "InkFlow Flow 已經在執行中。若沒看到視窗，請從工作管理員結束 InkFlow Flow 後再試。",
@@ -58,6 +99,11 @@ fun main(args: Array<String>) {
         )
         exitProcess(1)
     }
+    // 單例成立後立刻開轉交通道：第二個實例在啟動期間也能把檔案交給我們。
+    val incoming = MutableSharedFlow<List<String>>(extraBufferCapacity = 16)
+    val ipc = runCatching { ShellIpc.start { lines -> incoming.tryEmit(lines) } }
+        .onFailure { DebugLog.w("Ipc", "啟動失敗：${it.message}") }
+        .getOrNull()
 
     // 2) DB（含 D7 busy canary）
     val db = try {
@@ -69,21 +115,24 @@ fun main(args: Array<String>) {
             "InkFlow Flow",
             JOptionPane.ERROR_MESSAGE
         )
+        ipc?.close()
         guard.close()
         exitProcess(1)
     }
-    val repository = JdbcFlowDocumentRepository(db.connection)
-    val strokeRepository = JdbcFlowStrokeRepository(db.connection)
-    val pdfRepository = PdfRepository(db.connection)
-    val pdfStrokeRepository = JdbcPdfStrokeRepository(db.connection)
-    val libraryRepository = LibraryRepository(db.connection)
-    val pdfAnnotationRepository = JdbcPdfAnnotationRepository(db.connection)
+    // 唯一的 DB 閘門：所有 JDBC 存取都序列化在一條執行緒上（見 SerialDb）。
+    val serialDb = SerialDb(db.connection)
+    val repository = JdbcFlowDocumentRepository(serialDb)
+    val strokeRepository = JdbcFlowStrokeRepository(serialDb)
+    val pdfRepository = PdfRepository(serialDb)
+    val pdfStrokeRepository = JdbcPdfStrokeRepository(serialDb)
+    val libraryRepository = LibraryRepository(serialDb)
+    val pdfAnnotationRepository = JdbcPdfAnnotationRepository(serialDb)
     val pdfOps = PdfOps(pdfRepository)
     // 每日自動備份（失敗不影響啟動，BackupService 內部已 runCatching）。
     BackupService.autoBackupIfDue(SettingsStore().load())
     val rpc = FlowRpc(
         repository, strokeRepository, pdfRepository, pdfStrokeRepository, libraryRepository,
-        pdfAnnotationRepository, pdfOps
+        pdfAnnotationRepository, pdfOps, db = serialDb
     )
 
     // 3) JCEF（windowed）——在主視窗出現前完成安裝/啟動，失敗就明確報錯
@@ -96,111 +145,730 @@ fun main(args: Array<String>) {
             "InkFlow Flow",
             JOptionPane.ERROR_MESSAGE
         )
-        db.close()
+        ipc?.close()
+        serialDb.close()
         guard.close()
         exitProcess(1)
     }
 
+    val workspaceStore = WorkspaceStore()
+    val startup = workspaceStore.load()
+
     application {
+        val windowState = rememberWindowState(
+            placement = if (startup.window.maximized) WindowPlacement.Maximized else WindowPlacement.Floating,
+            position = startup.window.x?.let { x ->
+                startup.window.y?.let { y -> WindowPosition.Absolute(x.dp, y.dp) }
+            } ?: WindowPosition.PlatformDefault,
+            size = DpSize(startup.window.width.dp, startup.window.height.dp)
+        )
+        var workspace by remember { mutableStateOf(startup) }
+        var pendingExit by remember { mutableStateOf(false) }
+
+        fun quit() {
+            val abs = windowState.position as? WindowPosition.Absolute
+            val geometry = WindowGeometry(
+                x = abs?.x?.value?.toInt(),
+                y = abs?.y?.value?.toInt(),
+                width = windowState.size.width.value.toInt().takeIf { it > 400 } ?: startup.window.width,
+                height = windowState.size.height.value.toInt().takeIf { it > 300 } ?: startup.window.height,
+                maximized = windowState.placement == WindowPlacement.Maximized
+            )
+            workspaceStore.save(workspace.copy(window = geometry))
+            ipc?.close()
+            CefHost.shutdown()
+            serialDb.close()
+            guard.close()
+            exitApplication()
+        }
+
         Window(
             onCloseRequest = {
-                CefHost.shutdown()
-                db.close()
-                guard.close()
-                exitApplication()
+                // 未存的分頁先問；已存就照桌面慣例直接結束。
+                if (workspace.tabs.any { it.dirty }) pendingExit = true else quit()
             },
             title = "InkFlow Flow",
-            state = rememberWindowState(placement = WindowPlacement.Maximized)
+            state = windowState
         ) {
-            val settingsStore = remember { SettingsStore() }
-            var settings by remember { mutableStateOf(settingsStore.load()) }
-            var showSettings by remember { mutableStateOf(System.getenv("INKFLOW_TEST_SETTINGS") == "1") }
-            val dark = when (settings.mode()) {
-                ThemeMode.SYSTEM -> isSystemInDarkTheme()
-                ThemeMode.LIGHT -> false
-                ThemeMode.DARK -> true
+            ShellApp(
+                workspace = workspace,
+                workspaceStore = workspaceStore,
+                // 一律以「當下最新的 workspace」為基準做轉換：
+                // ShellApp 內的 workspace 是參數快照，非同步程式碼直接拿它
+                // read-modify-write 會用舊值蓋掉新分頁。
+                updateWorkspace = { transform -> workspace = transform(workspace) },
+                rpc = rpc,
+                repository = repository,
+                pdfRepository = pdfRepository,
+                pdfStrokes = pdfStrokeRepository,
+                pdfAnnotations = pdfAnnotationRepository,
+                serialDb = serialDb,
+                initialPdfUri = initialPdfUri,
+                initialFiles = initialFiles,
+                incoming = incoming,
+                exitRequested = pendingExit,
+                onExitConfirm = {
+                    pendingExit = false
+                    quit()
+                },
+                onExitCancel = { pendingExit = false },
+                onExit = {
+                    if (workspace.tabs.any { it.dirty }) pendingExit = true else quit()
+                }
+            )
+        }
+    }
+}
+
+/**
+ * 桌面框架本體：選單列＋分頁列＋側欄＋內容區＋狀態列。
+ *
+ * 分頁內容**全部保持組成**（非作用中只縮成 0 大小），所以切分頁不會重建 JCEF
+ * browser、也不會丢捲動位置與未存的編輯狀態。文件多時記憶體由 Phase 7 的池上限處理。
+ */
+@Composable
+private fun FrameWindowScope.ShellApp(
+    workspace: WorkspaceState,
+    workspaceStore: WorkspaceStore,
+    updateWorkspace: ((WorkspaceState) -> WorkspaceState) -> Unit,
+    rpc: FlowRpc,
+    repository: JdbcFlowDocumentRepository,
+    pdfRepository: PdfRepository,
+    pdfStrokes: JdbcPdfStrokeRepository,
+    pdfAnnotations: JdbcPdfAnnotationRepository,
+    serialDb: SerialDb,
+    initialPdfUri: String?,
+    initialFiles: List<String>,
+    incoming: MutableSharedFlow<List<String>>,
+    exitRequested: Boolean,
+    onExitConfirm: () -> Unit,
+    onExitCancel: () -> Unit,
+    onExit: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val settingsStore = remember { SettingsStore() }
+    var settings by remember { mutableStateOf(settingsStore.load()) }
+    var showSettings by remember { mutableStateOf(System.getenv("INKFLOW_TEST_SETTINGS") == "1") }
+    var showCalc by remember { mutableStateOf(System.getenv("INKFLOW_TEST_CALC") == "1") }
+    var showAi by remember { mutableStateOf(System.getenv("INKFLOW_TEST_AI") == "1") }
+    var showAbout by remember { mutableStateOf(false) }
+    var palette by remember { mutableStateOf<PaletteMode?>(null) }
+    // 關閉未存檔分頁前的確認（原生對話框，不用 web 的 beforeunload）。
+    var pendingClose by remember { mutableStateOf<String?>(null) }
+    // 原生側欄 → 書庫網頁內頁（home／folders／favorites／trash）。
+    var libraryNav by remember { mutableStateOf<String?>(null) }
+    // 非阻塞通知：顯示在狀態列上方，不蓋 JCEF。
+    var toast by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(toast) {
+        if (toast != null) {
+            delay(4000)
+            toast = null
+        }
+    }
+    var paletteDocs by remember { mutableStateOf<List<WorkspaceTab>>(emptyList()) }
+    var aiPrompt by remember { mutableStateOf("") }
+    var aiReply by remember { mutableStateOf("") }
+    // 只組成「曾被開啟過」的分頁；session 還原 8 個分頁時不會一次建 8 個 JCEF。
+    var visited by remember { mutableStateOf(setOf(workspace.activeTabId)) }
+
+    val dark = when (settings.mode()) {
+        ThemeMode.SYSTEM -> isSystemInDarkTheme()
+        ThemeMode.LIGHT -> false
+        ThemeMode.DARK -> true
+    }
+
+    val activeTab = workspace.tabs.firstOrNull { it.id == workspace.activeTabId }
+        ?: workspace.tabs.firstOrNull()
+
+    fun openTab(tab: WorkspaceTab) {
+        showSettings = false
+        showCalc = false
+        showAi = false
+        updateWorkspace { ws ->
+            if (ws.tabs.any { it.id == tab.id }) ws.copy(activeTabId = tab.id)
+            else ws.copy(tabs = ws.tabs + tab, activeTabId = tab.id)
+        }
+    }
+
+    fun closeTab(id: String) {
+        if (id == WorkspaceState.LIBRARY_TAB_ID) return
+        updateWorkspace { ws ->
+            val remaining = ws.tabs.filterNot { it.id == id }
+            val next = if (ws.activeTabId == id) {
+                remaining.lastOrNull()?.id ?: WorkspaceState.LIBRARY_TAB_ID
+            } else ws.activeTabId
+            ws.copy(tabs = remaining, activeTabId = next)
+        }
+    }
+
+    fun requestClose(id: String) {
+        val tab = workspace.tabs.firstOrNull { it.id == id } ?: return
+        if (tab.dirty) pendingClose = id else closeTab(id)
+    }
+
+    fun cycleTab(delta: Int) {
+        updateWorkspace { ws ->
+            if (ws.tabs.size < 2) ws
+            else {
+                val i = ws.tabs.indexOfFirst { it.id == ws.activeTabId }.coerceAtLeast(0)
+                ws.copy(activeTabId = ws.tabs[(i + delta + ws.tabs.size) % ws.tabs.size].id)
             }
-            MaterialTheme(colorScheme = if (dark) InkDarkScheme else InkLightScheme) {
-                // 啟動後延遲產生健康報告（等 bundle/DB 都就緒），供外部直接判讀是否正常。
-                LaunchedEffect(Unit) {
-                    kotlinx.coroutines.delay(3000)
-                    Diagnostics.writeReport()
+        }
+    }
+
+    fun toggleTheme() {
+        val next = if (dark) ThemeMode.LIGHT else ThemeMode.DARK
+        val s = settings.copy(theme = next.name)
+        settings = s
+        settingsStore.save(s)
+    }
+
+    fun newFlowTab() {
+        scope.launch {
+            val doc = withContext(Dispatchers.IO) { serialDb.io { repository.create("未命名") } }
+            openTab(WorkspaceState.flowTab(doc.id, doc.title))
+        }
+    }
+
+    fun importPdfTab() {
+        scope.launch {
+            val file = DesktopDialogs.pickPdfFile() ?: return@launch
+            val dto = withContext(Dispatchers.IO) {
+                serialDb.io { pdfRepository.importFile(file, null, null) }
+            }
+            openTab(WorkspaceState.pdfTab(dto.uri, dto.displayName))
+        }
+    }
+
+    fun openDoc(id: String, kind: String) {
+        if (kind == "pdf") {
+            openTab(WorkspaceState.pdfTab(id, id.substringAfterLast('/')))
+            return
+        }
+        openTab(WorkspaceState.flowTab(id))
+        scope.launch {
+            val title = withContext(Dispatchers.IO) { serialDb.io { repository.getById(id)?.title } }
+            if (title != null) {
+                updateWorkspace { ws ->
+                    ws.copy(tabs = ws.tabs.map { if (it.id == "flow:$id") it.copy(title = title) else it })
                 }
-                // Compose Desktop 的 Window 背景不會自動跟 MaterialTheme；
-                // 少了這層 Surface 就會「白底 + 深色主題的淺色字」＝看不到。
-                Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
-                var openFlowId by remember { mutableStateOf<String?>(null) }
-                var openPdfUri by remember { mutableStateOf<String?>(initialPdfUri) }
-                var showAi by remember { mutableStateOf(System.getenv("INKFLOW_TEST_AI") == "1") }
-            var aiPrompt by remember { mutableStateOf("") }
-            var aiReply by remember { mutableStateOf("") }
-            rpc.onAiText = { aiPrompt = it }
-            rpc.onAiReply = { aiReply = it }
-            var showCalc by remember { mutableStateOf(System.getenv("INKFLOW_TEST_CALC") == "1") }
-                rpc.onOpenAi = { showAi = true }
-                val pdfUri = openPdfUri
-                val flowId = openFlowId
-                // 一次只顯示一個畫面：JCEF 是 heavyweight Swing 元件，
-                // 兩個 browser 疊在同一畫面時圖層順序會失控（書庫穿透到編輯器上、Compose 返回列被蓋住）。
-                // 返回時只 close browser、不 dispose client/router（見 FlowEditorPane 註解），就不會 crash。
-                when {
-                    showCalc -> CalculatorPanel(
-                        onBack = { showCalc = false },
-                        initialExpr = System.getenv("INKFLOW_TEST_CALC_EXPR") ?: "",
-                        autoEval = System.getenv("INKFLOW_TEST_CALC_EXPR") != null
-                    )
-                    showAi -> AiPanel(onBack = { showAi = false }, initialPrompt = aiPrompt, reply = aiReply, rpc = rpc)
-                    showSettings -> SettingsView(
-                        settings = settings,
-                        store = settingsStore,
-                        onBack = { showSettings = false },
-                        onChanged = { settings = it },
-                        onRestore = { stagedDb ->
-                            db.close()
-                            runCatching { stagedDb.copyTo(FlowDb.defaultDbFile(), overwrite = true) }
-                            JOptionPane.showMessageDialog(
-                                null, "還原完成，請重新啟動 InkFlow Flow。", "InkFlow Flow",
-                                JOptionPane.INFORMATION_MESSAGE
+            }
+        }
+    }
+
+    /** 拖放／命令列匯入：PDF 進書庫並開分頁；Markdown 建成 Flow 文件；.inkbak 進設定頁還原。 */
+    fun importFiles(files: List<File>) {
+        DebugLog.w("Import", files.joinToString { it.name })
+        for (file in files) {
+            when (file.extension.lowercase()) {
+                "pdf" -> scope.launch {
+                    val dto = withContext(Dispatchers.IO) {
+                        serialDb.io { pdfRepository.importFile(file, null, null) }
+                    }
+                    openTab(WorkspaceState.pdfTab(dto.uri, dto.displayName))
+                }
+                "md", "markdown", "txt" -> scope.launch {
+                    val text = withContext(Dispatchers.IO) {
+                        runCatching { file.readText() }.getOrDefault("")
+                    }
+                    val title = file.nameWithoutExtension
+                    val doc = withContext(Dispatchers.IO) { serialDb.io { repository.create(title) } }
+                    if (text.isNotEmpty()) {
+                        withContext(Dispatchers.IO) { serialDb.io { repository.save(doc.id, text) } }
+                    }
+                    openTab(WorkspaceState.flowTab(doc.id, title))
+                }
+                "inkbak" -> showSettings = true
+                else -> DebugLog.w("Drop", "ignored ${file.name}")
+            }
+        }
+    }
+
+    // 檔案拖進視窗：用 AWT DropTarget（Compose 的跨平台 drag API 對桌面檔案不穩）。
+    DisposableEffect(window) {
+        val listener = object : DropTargetAdapter() {
+            override fun dragOver(dtde: DropTargetDragEvent) {
+                if (dtde.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) {
+                    dtde.acceptDrag(DnDConstants.ACTION_COPY)
+                } else {
+                    dtde.rejectDrag()
+                }
+            }
+
+            override fun drop(dtde: DropTargetDropEvent) {
+                try {
+                    dtde.acceptDrop(DnDConstants.ACTION_COPY)
+                    @Suppress("UNCHECKED_CAST")
+                    val files = dtde.transferable
+                        .getTransferData(DataFlavor.javaFileListFlavor) as? List<File>
+                    if (files != null) {
+                        importFiles(files)
+                        dtde.dropComplete(true)
+                    } else {
+                        dtde.dropComplete(false)
+                    }
+                } catch (e: Exception) {
+                    DebugLog.w("Drop", e)
+                    dtde.dropComplete(false)
+                }
+            }
+        }
+        val target = DropTarget(window, DnDConstants.ACTION_COPY, listener, true)
+        onDispose { target.isActive = false }
+    }
+
+    // 命令列帶入的檔案（檔案關聯／「用這個程式開啟」）。
+    LaunchedEffect(Unit) {
+        if (initialFiles.isNotEmpty()) importFiles(initialFiles.map(::File))
+    }
+
+    // 第二實例轉交：檔案開分頁；__focus__ 把視窗帶到前景。
+    LaunchedEffect(Unit) {
+        incoming.collect { lines ->
+            if (ShellIpc.FOCUS in lines) {
+                window.toFront()
+                window.requestFocus()
+            }
+            val files = lines.filterNot { it == ShellIpc.FOCUS }.map(::File).filter { it.isFile }
+            if (files.isNotEmpty()) importFiles(files)
+        }
+    }
+
+    // 快捷鍵：JCEF 有焦點時 Compose 收不到鍵盤，所以走全域 dispatcher（見 ShellShortcuts）。
+    DisposableEffect(Unit) {
+        ShellShortcuts.install { e ->
+            if (e.keyCode == KeyEvent.VK_ESCAPE) {
+                val open = palette != null
+                if (open) palette = null
+                return@install open
+            }
+            if (!e.isControlDown) return@install false
+            when (e.keyCode) {
+                KeyEvent.VK_TAB -> { cycleTab(if (e.isShiftDown) -1 else 1); true }
+                KeyEvent.VK_W -> {
+                    when {
+                        palette != null -> palette = null
+                        showSettings -> showSettings = false
+                        showCalc -> showCalc = false
+                        showAi -> showAi = false
+                        else -> requestClose(workspace.activeTabId)
+                    }
+                    true
+                }
+                KeyEvent.VK_P -> { palette = PaletteMode.OPEN_DOC; true }
+                KeyEvent.VK_K -> { palette = PaletteMode.COMMANDS; true }
+                KeyEvent.VK_N -> { newFlowTab(); true }
+                KeyEvent.VK_B -> {
+                    updateWorkspace { it.copy(sidebarVisible = !it.sidebarVisible) }; true
+                }
+                KeyEvent.VK_COMMA -> { showSettings = true; true }
+                KeyEvent.VK_T -> { newFlowTab(); true }
+                else -> false
+            }
+        }
+        onDispose { ShellShortcuts.uninstall() }
+    }
+
+    // 分頁／側欄變更 → 500ms 去抖後落盤（視窗幾何在關窗時另存）。
+    LaunchedEffect(workspace.tabs, workspace.activeTabId, workspace.sidebarVisible) {
+        delay(500)
+        workspaceStore.save(workspace)
+    }
+
+    // 只組成看過的分頁。
+    LaunchedEffect(workspace.activeTabId) {
+        visited = visited + workspace.activeTabId
+    }
+
+    // 快速開啟的清單：面板開啟時才查 DB（不佔啟動時間）。
+    LaunchedEffect(palette) {
+        if (palette == PaletteMode.OPEN_DOC) {
+            paletteDocs = withContext(Dispatchers.IO) {
+                val flows = serialDb.io { repository.listAlive() }
+                    .map { WorkspaceState.flowTab(it.id, it.title) }
+                val pdfs = serialDb.io { pdfRepository.list() }
+                    .map { WorkspaceState.pdfTab(it.uri, it.displayName) }
+                flows + pdfs
+            }
+        }
+    }
+
+    // session 還原：文件已不存在就丟掉那個分頁（不讓一個壞 id 擋住整個工作區）。
+    LaunchedEffect(Unit) {
+        val snapshot = workspace.tabs
+        val invalid = withContext(Dispatchers.IO) {
+            snapshot.filter { tab ->
+                when (tab.kind) {
+                    TabKind.LIBRARY -> false
+                    TabKind.FLOW -> runCatching {
+                        serialDb.io { repository.getById(tab.docId!!) == null }
+                    }.getOrDefault(false)
+                    TabKind.PDF -> runCatching {
+                        serialDb.io { !pdfRepository.resolveFile(tab.docId!!).isFile }
+                    }.getOrDefault(false)
+                }
+            }.map { it.id }.toSet()
+        }
+        if (invalid.isNotEmpty()) {
+            DebugLog.w("Workspace", "session 丟棄失效分頁：$invalid")
+            // 只移除「當初判定失效」的 id；期間新開的分頁不受影響。
+            updateWorkspace { ws ->
+                val tabs = ws.tabs.filterNot { it.id in invalid }
+                ws.copy(
+                    tabs = tabs,
+                    activeTabId = ws.activeTabId.takeIf { id -> tabs.any { it.id == id } }
+                        ?: WorkspaceState.LIBRARY_TAB_ID
+                )
+            }
+        }
+    }
+
+    // --pdf= 參數：直接開一個 PDF 分頁。
+    LaunchedEffect(Unit) {
+        if (initialPdfUri != null) openTab(WorkspaceState.pdfTab(initialPdfUri, initialPdfUri.substringAfterLast('/')))
+    }
+
+    // 網頁回報未存檔狀態 → 對應分頁顯示圓點（docId 對齊，不誤標作用中分頁）。
+    rpc.onDocState = { docId, dirty, _ ->
+        updateWorkspace { ws ->
+            ws.copy(tabs = ws.tabs.map { if (it.docId == docId) it.copy(dirty = dirty) else it })
+        }
+    }
+    rpc.onOpenAi = { showAi = true }
+    rpc.onAiText = { aiPrompt = it }
+    rpc.onAiReply = { aiReply = it }
+
+    // 重點色是唯一品牌變數（AGENTS 規則 13）：原生與網頁都由同一個設定推導。
+    // 之前原生固定用 InkDarkScheme（#6366F1），網頁卻用設定值（#7c8cff）→ 兩個紫。
+    val scheme = inkColorScheme(dark, settings.accentColor.toInkColorOrNull() ?: BrandIndigo)
+    val tokens = inkTokensParam(scheme)
+
+    // 標題列跟隨 App 主題（不是跟隨系統）。
+    LaunchedEffect(dark) { DarkTitleBar.apply(window, dark) }
+
+    MaterialTheme(colorScheme = scheme) {
+        Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize()) {
+                ShellMenuBar(
+                    menus = listOf(
+                        ShellMenu(
+                            "檔案", listOf(
+                                ShellMenuItem("新增 Flow 文件（Ctrl+N）") { newFlowTab() },
+                                ShellMenuItem("匯入 PDF…") { importPdfTab() },
+                                null,
+                                ShellMenuItem("設定（Ctrl+,）") { showSettings = true },
+                                null,
+                                ShellMenuItem("結束") { onExit() }
                             )
-                            exitProcess(0)
-                        },
-                        pdfs = pdfRepository,
-                        pdfStrokes = pdfStrokeRepository,
-                        pdfAnnotations = pdfAnnotationRepository
+                        ),
+                        ShellMenu(
+                            "編輯", listOf(
+                                ShellMenuItem("關閉分頁（Ctrl+W）") { requestClose(workspace.activeTabId) },
+                                ShellMenuItem("下一個分頁（Ctrl+Tab）") { cycleTab(1) },
+                                ShellMenuItem("上一個分頁（Ctrl+Shift+Tab）") { cycleTab(-1) }
+                            )
+                        ),
+                        ShellMenu(
+                            "檢視", listOf(
+                                ShellMenuItem(
+                                    if (workspace.sidebarVisible) "隱藏側欄（Ctrl+B）"
+                                    else "顯示側欄（Ctrl+B）"
+                                ) {
+                                    updateWorkspace { it.copy(sidebarVisible = !it.sidebarVisible) }
+                                },
+                                ShellMenuItem("計算機") { showCalc = true },
+                                ShellMenuItem("切換主題") { toggleTheme() }
+                            )
+                        ),
+                        ShellMenu(
+                            "說明", listOf(
+                                ShellMenuItem("關於 InkFlow Flow") { showAbout = true },
+                                ShellMenuItem("開啟 Log 資料夾") {
+                                    runCatching {
+                                        java.awt.Desktop.getDesktop().open(FlowDb.inkflowDir)
+                                    }
+                                }
+                            )
+                        )
                     )
-                    pdfUri != null -> PdfEditorPane(
-                        docUri = pdfUri,
-                        rpc = rpc,
-                        isDarkTheme = dark,
-                        penWidth = settings.penWidth,
-                        settings = settings,
-                        onBack = { openPdfUri = null },
-                        onOpenCalc = { showCalc = true }
-                    )
-                    flowId != null -> FlowEditorPane(
-                        docId = flowId,
-                        repository = repository,
-                        rpc = rpc,
-                        isDarkTheme = dark,
-                        penWidth = settings.penWidth,
-                        settings = settings,
-                        onBack = { openFlowId = null }
-                    )
-                    else -> LibraryPane(
-                        rpc = rpc,
-                        isDarkTheme = dark,
-                        onOpenDoc = { id, kind ->
-                            DebugLog.w("Main", "open doc $id kind=$kind")
-                            if (kind == "pdf") openPdfUri = id else openFlowId = id
-                        },
+                )
+
+                TabStrip(
+                    tabs = workspace.tabs,
+                    activeId = workspace.activeTabId,
+                    onActivate = { id -> updateWorkspace { it.copy(activeTabId = id) } },
+                    onClose = { id -> requestClose(id) }
+                )
+
+                Row(Modifier.weight(1f)) {
+                    ShellSidebar(
+                        visible = workspace.sidebarVisible,
+                        tabs = workspace.tabs,
+                        activeId = workspace.activeTabId,
+                        dark = dark,
+                        onActivate = { id -> updateWorkspace { it.copy(activeTabId = id) } },
+                        onClose = { id -> requestClose(id) },
                         onOpenSettings = { showSettings = true },
-                        onToggleTheme = {
-                            val next = if (settings.mode() == ThemeMode.DARK) ThemeMode.LIGHT else ThemeMode.DARK
-                            settings = settings.copy(theme = next.name)
-                            settingsStore.save(settings)
-                        }
+                        onOpenAi = { showAi = true },
+                        onToggleTheme = { toggleTheme() },
+                        onLibraryNav = { libraryNav = it }
                     )
+
+                    Box(Modifier.weight(1f)) {
+                        // 設定／計算機／命令面板是覆蓋層；AI 是右側面板，不搶走文件。
+                        val overlay = showCalc || showSettings || palette != null
+                        Row(Modifier.fillMaxSize()) {
+                            // 覆蓋層顯示時，分頁區縮成 0 大小但保持組成 → JCEF 實例不被銷毀。
+                            Box(
+                                Modifier.weight(1f).then(
+                                    if (overlay) Modifier.size(0.dp) else Modifier.fillMaxSize()
+                                )
+                            ) {
+                                TabHost(
+                                    tabs = workspace.tabs,
+                                    activeId = workspace.activeTabId,
+                                    visited = visited,
+                                    rpc = rpc,
+                                    repository = repository,
+                                    serialDb = serialDb,
+                                    isDarkTheme = dark,
+                                    settings = settings,
+                                    tokens = tokens,
+                                    onOpenDoc = { id, kind -> openDoc(id, kind) },
+                                    onOpenSettings = { showSettings = true },
+                                    onToggleTheme = { toggleTheme() },
+                                    onOpenCalc = { showCalc = true },
+                                    onCloseTab = { id -> closeTab(id) },
+                                    libraryNav = libraryNav,
+                                    onLibraryNavConsumed = { libraryNav = null }
+                                )
+                            }
+                            if (showAi && !overlay) {
+                                AiPanel(
+                                    onBack = { showAi = false },
+                                    initialPrompt = aiPrompt,
+                                    reply = aiReply,
+                                    rpc = rpc,
+                                    modifier = Modifier.width(420.dp).fillMaxHeight()
+                                )
+                            }
+                        }
+
+                        when {
+                            palette != null -> PaletteOverlay(
+                                placeholder = if (palette == PaletteMode.OPEN_DOC) {
+                                    "輸入檔名或路徑以開啟文件…"
+                                } else {
+                                    "輸入命令…"
+                                },
+                                items = if (palette == PaletteMode.OPEN_DOC) {
+                                    paletteDocs.map { tab ->
+                                        PaletteItem(
+                                            key = tab.id,
+                                            title = tab.title,
+                                            subtitle = if (tab.kind == TabKind.PDF) "PDF" else "Flow 文件"
+                                        ) { openTab(tab) }
+                                    }
+                                } else {
+                                    listOf(
+                                        PaletteItem("new-flow", "新增 Flow 文件", "Ctrl+N") { newFlowTab() },
+                                        PaletteItem("import-pdf", "匯入 PDF…") { importPdfTab() },
+                                        PaletteItem("open-doc", "快速開啟文件", "Ctrl+P") {
+                                            palette = PaletteMode.OPEN_DOC
+                                        },
+                                        PaletteItem("settings", "設定", "Ctrl+,") { showSettings = true },
+                                        PaletteItem("sidebar", "切換側欄", "Ctrl+B") {
+                                            updateWorkspace { it.copy(sidebarVisible = !it.sidebarVisible) }
+                                        },
+                                        PaletteItem("theme", "切換主題") { toggleTheme() },
+                                        PaletteItem("close-tab", "關閉目前分頁", "Ctrl+W") {
+                                            closeTab(workspace.activeTabId)
+                                        },
+                                        PaletteItem("next-tab", "下一個分頁", "Ctrl+Tab") { cycleTab(1) },
+                                        PaletteItem("prev-tab", "上一個分頁", "Ctrl+Shift+Tab") { cycleTab(-1) },
+                                        PaletteItem("about", "關於 InkFlow Flow") { showAbout = true },
+                                        PaletteItem("log", "開啟 Log 資料夾") {
+                                            runCatching {
+                                                java.awt.Desktop.getDesktop().open(FlowDb.inkflowDir)
+                                            }
+                                        }
+                                    )
+                                },
+                                onDismiss = { palette = null }
+                            )
+                            // 計算機是工具，不是目的地：置中浮卡，不再整頁。
+                            showCalc -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Surface(
+                                    modifier = Modifier.width(430.dp).fillMaxHeight(0.94f),
+                                    shape = RoundedCornerShape(16.dp),
+                                    tonalElevation = 6.dp,
+                                    shadowElevation = 12.dp
+                                ) {
+                                    CalculatorPanel(
+                                        onBack = { showCalc = false },
+                                        initialExpr = System.getenv("INKFLOW_TEST_CALC_EXPR") ?: "",
+                                        autoEval = System.getenv("INKFLOW_TEST_CALC_EXPR") != null
+                                    )
+                                }
+                            }
+                            showSettings -> SettingsView(
+                                settings = settings,
+                                store = settingsStore,
+                                onBack = { showSettings = false },
+                                onChanged = { settings = it },
+                                onRestore = { stagedDb ->
+                                    serialDb.close()
+                                    runCatching { stagedDb.copyTo(FlowDb.defaultDbFile(), overwrite = true) }
+                                    JOptionPane.showMessageDialog(
+                                        null, "還原完成，請重新啟動 InkFlow Flow。", "InkFlow Flow",
+                                        JOptionPane.INFORMATION_MESSAGE
+                                    )
+                                    exitProcess(0)
+                                },
+                                pdfs = pdfRepository,
+                                pdfStrokes = pdfStrokes,
+                                pdfAnnotations = pdfAnnotations,
+                                db = serialDb,
+                                onToast = { toast = it }
+                            )
+                        }
+                    }
                 }
+
+                toast?.let { msg ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.inverseSurface)
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.inverseOnSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { toast = null }) {
+                            Text("關閉", color = MaterialTheme.colorScheme.inversePrimary)
+                        }
+                    }
+                }
+
+                StatusBar(active = activeTab, tabCount = workspace.tabs.size, dark = dark)
+            }
+
+            if (exitRequested) {
+                val dirty = workspace.tabs.count { it.dirty }
+                AlertDialog(
+                    onDismissRequest = onExitCancel,
+                    title = { Text("結束 InkFlow Flow？") },
+                    text = {
+                        Text(
+                            if (dirty > 0) "$dirty 個分頁還有未存的內容，結束後會遺失。"
+                            else "確定要結束嗎？"
+                        )
+                    },
+                    confirmButton = { TextButton(onClick = onExitConfirm) { Text("仍然結束") } },
+                    dismissButton = { TextButton(onClick = onExitCancel) { Text("取消") } }
+                )
+            }
+
+            pendingClose?.let { id ->
+                val title = workspace.tabs.firstOrNull { it.id == id }?.title ?: ""
+                AlertDialog(
+                    onDismissRequest = { pendingClose = null },
+                    title = { Text("有未儲存的變更") },
+                    text = { Text("「$title」還有未存的內容，關閉後會遺失。") },
+                    confirmButton = {
+                        TextButton(onClick = { pendingClose = null; closeTab(id) }) { Text("仍然關閉") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { pendingClose = null }) { Text("取消") }
+                    }
+                )
+            }
+
+            if (showAbout) {
+                AlertDialog(
+                    onDismissRequest = { showAbout = false },
+                    title = { Text("InkFlow Flow") },
+                    text = {
+                        Text(
+                            "桌面版 1.0.0\nJCEF / Chromium 152\n\n" +
+                                "資料庫：${FlowDb.defaultDbFile().absolutePath}\n" +
+                                "Log：${FlowDb.inkflowDir.resolve("webui-debug.log")}"
+                        )
+                    },
+                    confirmButton = { TextButton(onClick = { showAbout = false }) { Text("關閉") } }
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 分頁內容區：所有分頁都保持組成，非作用中只縮成 0 大小。
+ * 這是「切分頁不重建 JCEF」的關鍵。
+ */
+@Composable
+private fun TabHost(
+    tabs: List<WorkspaceTab>,
+    activeId: String,
+    visited: Set<String>,
+    rpc: FlowRpc,
+    repository: JdbcFlowDocumentRepository,
+    serialDb: SerialDb,
+    isDarkTheme: Boolean,
+    settings: AppSettings,
+    tokens: String,
+    onOpenDoc: (String, String) -> Unit,
+    onOpenSettings: () -> Unit,
+    onToggleTheme: () -> Unit,
+    onOpenCalc: () -> Unit,
+    onCloseTab: (String) -> Unit,
+    libraryNav: String?,
+    onLibraryNavConsumed: () -> Unit
+) {
+    Box(Modifier.fillMaxSize()) {
+        for (tab in tabs) {
+            val active = tab.id == activeId
+            if (!active && tab.id !in visited) continue
+            key(tab.id) {
+                Box(Modifier.then(if (active) Modifier.fillMaxSize() else Modifier.size(0.dp))) {
+                    when (tab.kind) {
+                        TabKind.LIBRARY -> LibraryPane(
+                            rpc = rpc,
+                            isDarkTheme = isDarkTheme,
+                            onOpenDoc = onOpenDoc,
+                            onOpenSettings = onOpenSettings,
+                            onToggleTheme = onToggleTheme,
+                            nav = libraryNav,
+                            onNavConsumed = onLibraryNavConsumed,
+                            tokens = tokens
+                        )
+                        TabKind.FLOW -> FlowEditorPane(
+                            docId = tab.docId!!,
+                            repository = repository,
+                            db = serialDb,
+                            rpc = rpc,
+                            isDarkTheme = isDarkTheme,
+                            penWidth = settings.penWidth,
+                            settings = settings,
+                            tokens = tokens,
+                            onBack = { onCloseTab(tab.id) }
+                        )
+                        TabKind.PDF -> PdfEditorPane(
+                            docUri = tab.docId!!,
+                            rpc = rpc,
+                            isDarkTheme = isDarkTheme,
+                            penWidth = settings.penWidth,
+                            settings = settings,
+                            tokens = tokens,
+                            onBack = { onCloseTab(tab.id) },
+                            onOpenCalc = onOpenCalc
+                        )
+                    }
                 }
             }
         }

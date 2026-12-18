@@ -645,3 +645,136 @@ body[data-chrome="native"][data-mode="write"] .preview-content {
     color: #3fb950;
   }
 }
+
+/* ══════════════════════════════════════════════════════════════════════
+   2026-12 設計刷新：只覆蓋元件樣式，不動版面／墨跡行為規則。
+   顏色仍以殼層注入的 tokens 為準（--bg/--fg/--pane-bg/--divider/--accent…）。
+   ══════════════════════════════════════════════════════════════════════ */
+
+body {
+  font-family: 'Inter', 'Microsoft JhengHei', '微軟正黑體', 'Noto Sans TC',
+    'PingFang TC', system-ui, sans-serif;
+  letter-spacing: .1px;
+}
+
+/* 桌面（精準指標）顯示細捲軸；觸控裝置維持隱藏。 */
+@media (pointer: fine) {
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--status-fg) 28%, transparent);
+    border-radius: 999px;
+    border: 3px solid transparent;
+    background-clip: content-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in srgb, var(--status-fg) 45%, transparent);
+    border: 3px solid transparent;
+    background-clip: content-box;
+  }
+  ::-webkit-scrollbar-track { background: transparent; }
+}
+
+/* 預覽：桌面寬度下限制行長，讀起來像文件而不是一堵牆。 */
+.preview-content {
+  max-width: 920px;
+  margin: 0 auto;
+  padding: 22px 32px 80px;
+  font-size: 14.5px;
+  line-height: 1.75;
+}
+
+.preview-content h1 { font-size: 26px; font-weight: 750; letter-spacing: -.2px; }
+.preview-content h2 { font-size: 21px; font-weight: 700; }
+.preview-content h3 { font-size: 17px; font-weight: 650; }
+.preview-content h4 { font-size: 15px; font-weight: 600; }
+.preview-content p { margin: .6em 0; }
+
+.preview-content pre,
+.preview-content code {
+  border-radius: 8px;
+}
+.preview-content code { padding: .15em .4em; font-size: .92em; }
+.preview-content pre { padding: 12px 14px; }
+
+.katex-block {
+  border-radius: 10px;
+  padding: .7em 0;
+}
+
+.ink-space {
+  border-radius: 10px;
+}
+
+/* 狀態列：矮一點、淡 border、與分頁內容同一色系。 */
+.status-bar {
+  height: 28px;
+  gap: 12px;
+  padding: 0 14px;
+  font-size: 11.5px;
+  border-top: 1px solid color-mix(in srgb, var(--divider) 45%, transparent);
+  background: color-mix(in srgb, var(--status-bg) 55%, var(--pane-bg));
+}
+
+.status-dot { width: 7px; height: 7px; }
+.status-dot.saved { background: color-mix(in srgb, var(--status-fg) 55%, transparent); }
+.status-dot.saving { background: #e3a008; }
+
+.download-btn {
+  height: 22px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--divider) 70%, transparent);
+  background: transparent;
+  color: var(--status-fg);
+  font-size: 11.5px;
+  transition: border-color .12s, color .12s;
+}
+.download-btn:hover { color: var(--accent); border-color: var(--accent); }
+
+/* 墨跡工具列：玻璃藥丸，浮在右上。 */
+.ink-toolbar {
+  top: 12px;
+  right: 18px;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--divider) 55%, transparent);
+  background: color-mix(in srgb, var(--status-bg) 82%, transparent);
+  backdrop-filter: blur(14px) saturate(1.1);
+  -webkit-backdrop-filter: blur(14px) saturate(1.1);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .28);
+}
+
+.ink-btn {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--status-fg);
+}
+.ink-btn:hover {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
+  color: var(--fg);
+}
+.ink-btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.ink-btn.ink-color { width: 20px; height: 20px; }
+
+/* 空文件提示：卡片而不是一行飄浮的字。 */
+.empty-hint {
+  padding: 14px 18px;
+  border-radius: 12px;
+  border: 1px dashed color-mix(in srgb, var(--divider) 60%, transparent);
+  background: color-mix(in srgb, var(--pane-bg) 70%, transparent);
+  color: var(--status-fg);
+  font-size: 13px;
+}
+
+/* AI inline diff 的按鈕：桌面縮回正常高度（44px 是平板手指規格）。 */
+@media (pointer: fine) {
+  .cm-ai-diff-btn { min-height: 30px; padding: 4px 14px; font-size: 12px; }
+}

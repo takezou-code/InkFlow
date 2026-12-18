@@ -36,13 +36,14 @@ class PdfBridgeTest {
         }
 
         try {
-            val pdfs = PdfRepository(connection)
+            val pdfs = PdfRepository(testDb(connection))
             val rpc = FlowRpc(
-                JdbcFlowDocumentRepository(connection),
-                JdbcFlowStrokeRepository(connection),
+                JdbcFlowDocumentRepository(testDb(connection)),
+                JdbcFlowStrokeRepository(testDb(connection)),
                 pdfs,
-                JdbcPdfStrokeRepository(connection),
-                LibraryRepository(connection)
+                JdbcPdfStrokeRepository(testDb(connection)),
+                LibraryRepository(testDb(connection)),
+                db = testDb(connection)
             )
 
             val listJson = rpc.dispatch("""{"method":"listPdfs","args":[]}""")
@@ -83,7 +84,7 @@ class PdfBridgeTest {
             )
         }
         try {
-            val pdfs = PdfRepository(connection, mirror)
+            val pdfs = PdfRepository(testDb(connection), mirror)
             val dto = pdfs.importFile(source, "我的講義.pdf", null)
             assertEquals("我的講義.pdf", dto.displayName)
             assertTrue(dto.uri.startsWith("file:///"))
@@ -119,13 +120,14 @@ class PdfBridgeTest {
             )
         }
         try {
-            val repo = JdbcPdfStrokeRepository(connection)
+            val repo = JdbcPdfStrokeRepository(testDb(connection))
             val rpc = FlowRpc(
-                JdbcFlowDocumentRepository(connection),
-                JdbcFlowStrokeRepository(connection),
-                PdfRepository(connection),
+                JdbcFlowDocumentRepository(testDb(connection)),
+                JdbcFlowStrokeRepository(testDb(connection)),
+                PdfRepository(testDb(connection)),
                 repo,
-                LibraryRepository(connection)
+                LibraryRepository(testDb(connection)),
+                db = testDb(connection)
             )
             val payload = """[{"id":"s1","page":2,"color":"#cf222e","width":2.5,"points":[{"x":0.12,"y":0.34,"w":1}]}]"""
             val saved = rpc.dispatch(
@@ -158,7 +160,7 @@ class PdfBridgeTest {
         val payload = "MIRROR PDF".toByteArray()
         File(mirror, name).writeBytes(payload)
 
-        val repo = PdfRepository(connectionStub(), mirror)
+        val repo = PdfRepository(testDb(connectionStub()), mirror)
         val uri = "file:///storage/emulated/0/Android/data/com.vic.inkflow.debug/files/Documents/$name"
         assertTrue(repo.loadBytes(uri).contentEquals(payload))
         mirror.deleteRecursively()
@@ -167,11 +169,12 @@ class PdfBridgeTest {
     @Test
     fun `recordDebug 寫日誌不回 error`() {
         val rpc = FlowRpc(
-            JdbcFlowDocumentRepository(connectionStub()),
-            JdbcFlowStrokeRepository(connectionStub()),
-            PdfRepository(connectionStub()),
-            JdbcPdfStrokeRepository(connectionStub()),
-            LibraryRepository(connectionStub())
+            JdbcFlowDocumentRepository(testDb(connectionStub())),
+            JdbcFlowStrokeRepository(testDb(connectionStub())),
+            PdfRepository(testDb(connectionStub())),
+            JdbcPdfStrokeRepository(testDb(connectionStub())),
+            LibraryRepository(testDb(connectionStub())),
+            db = testDb()
         )
         val out = rpc.dispatch("""{"method":"recordDebug","args":["hello"]}""")
         assertEquals(true, JsonParser.parseString(out).asJsonObject.get("ok").asBoolean)
@@ -179,4 +182,6 @@ class PdfBridgeTest {
 
     private fun connectionStub(): java.sql.Connection =
         DriverManager.getConnection("jdbc:sqlite::memory:")
+
+    private fun testDb(c: java.sql.Connection = connectionStub()): SerialDb = SerialDb.direct(c)
 }

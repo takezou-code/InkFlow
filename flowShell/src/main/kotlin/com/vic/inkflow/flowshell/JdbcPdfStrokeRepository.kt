@@ -2,8 +2,7 @@ package com.vic.inkflow.flowshell
 
 import com.google.gson.Gson
 import com.google.gson.JsonArray
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
+import com.vic.inkflow.data.InkPointCodec
 import java.sql.Connection
 
 /** 與 webui PdfInkStroke 同構；點位為頁面歸一化座標（0..1）。 */
@@ -25,7 +24,14 @@ data class PdfStrokeDto(
  * M4b：PDF 手寫筆跡的桌面存取邊界。
  * 點位 BLOB 與 [JdbcFlowStrokeRepository] 同格式（12 bytes/點，little-endian float32）。
  */
-class JdbcPdfStrokeRepository(private val connection: Connection) {
+class JdbcPdfStrokeRepository(private val db: SerialDb) {
+
+    // 只在 SerialDb.io 的 DB 執行緒上取用；違反即拋錯（見 SerialDb 說明）。
+    private val connection: Connection
+        get() {
+            db.checkOnDbThread()
+            return db.connection
+        }
 
     private val gson = Gson()
 
@@ -102,25 +108,24 @@ class JdbcPdfStrokeRepository(private val connection: Connection) {
 
     private fun pack(points: List<PdfStrokePointDto>): ByteArray {
         if (points.isEmpty()) return ByteArray(0)
-        val buf = ByteBuffer.allocate(points.size * 12).order(ByteOrder.LITTLE_ENDIAN)
-        for (p in points) {
-            buf.putFloat((p.x ?: 0.0).toFloat())
-            buf.putFloat((p.y ?: 0.0).toFloat())
-            buf.putFloat((p.w ?: 0.0).toFloat())
+        val flat = FloatArray(points.size * 3)
+        for ((i, p) in points.withIndex()) {
+            flat[i * 3] = (p.x ?: 0.0).toFloat()
+            flat[i * 3 + 1] = (p.y ?: 0.0).toFloat()
+            flat[i * 3 + 2] = (p.w ?: 0.0).toFloat()
         }
-        return buf.array()
+        return InkPointCodec.packFlat(flat)
     }
 
     private fun unpack(data: ByteArray?): List<PdfStrokePointDto> {
-        if (data == null || data.size < 12) return emptyList()
-        val buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
-        val count = data.size / 12
+        val flat = InkPointCodec.unpackFlat(data)
+        val count = flat.size / 3
         val out = ArrayList<PdfStrokePointDto>(count)
         for (i in 0 until count) {
             out += PdfStrokePointDto(
-                x = buf.getFloat().toDouble(),
-                y = buf.getFloat().toDouble(),
-                w = buf.getFloat().toDouble()
+                x = flat[i * 3].toDouble(),
+                y = flat[i * 3 + 1].toDouble(),
+                w = flat[i * 3 + 2].toDouble()
             )
         }
         return out

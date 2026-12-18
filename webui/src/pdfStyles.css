@@ -271,3 +271,45 @@ body.anno-active .pdf-page canvas.pdf-ink { pointer-events: none; }
   .pdf-page { box-shadow: none; min-height: 0; margin: 0 0 24px; break-inside: avoid; }
   .pdf-page::after { display: none; }
 }
+
+/* ══════════════════════════════════════════════════════════════════════
+   2026-12 設計刷新：顏色仍以殼層注入的 tokens 為準，只調整元件質感。
+   ══════════════════════════════════════════════════════════════════════ */
+
+body {
+  font-family: 'Inter', 'Microsoft JhengHei', '微軟正黑體', 'Noto Sans TC', system-ui, sans-serif;
+}
+
+#pdf-toolbar {
+  height: 42px;
+  padding: 0 12px;
+  background: color-mix(in srgb, var(--bar, var(--status-bg)) 62%, var(--bg));
+  border-bottom: 1px solid color-mix(in srgb, var(--divider) 45%, transparent);
+}
+
+.pdf-btn,
+.pdf-icon-btn,
+.pdf-ink-btn,
+.pdf-ann-btn {
+  border-radius: 8px;
+  transition: border-color .12s, color .12s, background .12s;
+}
+
+.pdf-btn { height: 26px; padding: 0 12px; }
+.pdf-icon-btn { height: 26px; width: 26px; }
+
+.pdf-ink-tools {
+  padding: 3px 5px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--status-bg) 70%, transparent);
+  border: 1px solid color-mix(in srgb, var(--divider) 45%, transparent);
+}
+
+#pdf-pages {
+  background: color-mix(in srgb, var(--bg) 80%, #000);
+}
+
+.pdf-page {
+  border-radius: 10px;
+  box-shadow: 0 14px 40px rgba(0, 0, 0, .38);
+}

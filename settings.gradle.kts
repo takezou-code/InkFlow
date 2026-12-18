@@ -39,4 +39,5 @@ include(":flowShell")
 // Cross-platform library: the code both apps must agree on byte for byte —
 // the ink format, the sync protocol, the glass material, the motion language.
 // A file that lives here cannot drift between the two.
+include(":shared-core")
 include(":shared")

@@ -8,6 +8,30 @@ import {
   type SortKey,
 } from './libraryApi';
 
+/**
+ * 殼層主題：`?theme=dark|light` 與 `?tokens=--x=#rrggbb;…`。
+ *
+ * 刻意不 import `ui/themeOverride`：多個 HTML entry 共用模組會被 Rollup 抽成
+ * 獨立 chunk，vite-plugin-singlefile 不會 inline 它（見 ai/themeOverrideAi.ts 的說明），
+ * 所以每個入口各留一份最小實作。
+ */
+function applyShellTheme(search: string = location.search): void {
+  const params = new URLSearchParams(search);
+  const theme = params.get('theme');
+  if (theme === 'dark' || theme === 'light') document.documentElement.dataset.theme = theme;
+  const raw = params.get('tokens');
+  if (!raw) return;
+  const root = document.documentElement;
+  for (const pair of raw.split(';')) {
+    const eq = pair.indexOf('=');
+    if (eq <= 0) continue;
+    const name = pair.slice(0, eq).trim();
+    const value = pair.slice(eq + 1).trim();
+    if (name.startsWith('--') && value) root.style.setProperty(name, value);
+  }
+}
+applyShellTheme();
+
 // dev（無 cefQuery）用 localStorage mock，才能在瀏覽器先看到完整主畫面。
 class DemoLibraryApi implements LibraryApi {
   private key = 'inkflow.demo.library';
@@ -178,9 +202,9 @@ function docCard(d: LibraryDoc): HTMLElement {
   const card = document.createElement('div');
   card.className = `doc-card ${grid ? 'grid' : 'list'}${selected.has(d.id) ? ' selected' : ''}`;
   card.innerHTML = `
-    <div class="doc-icon">${d.kind === 'pdf' ? '📕' : '📝'}</div>
+    <div class="doc-icon ${d.kind === 'pdf' ? 'pdf' : 'flow'}">${d.kind === 'pdf' ? 'PDF' : 'MD'}</div>
     <div class="doc-info">
-      <div class="doc-title">${escapeHtml(d.title || '未命名')}</div>
+      <div class="doc-title" title="${escapeHtml(d.title || '未命名')}">${escapeHtml(d.title || '未命名')}</div>
       <div class="doc-meta">${relTime(d.updatedAt)} · v${d.version} · ${folderName(d.folderId)}</div>
     </div>
     <div class="doc-actions">
@@ -349,22 +373,28 @@ function render(): void {
   content.appendChild(wrap);
 }
 
+function setNav(next: Nav): void {
+  nav = next;
+  if (nav === 'folders') activeFolder = null;
+  selected.clear();
+  syncNav();
+  render();
+}
+
 document.querySelectorAll<HTMLElement>('.nav-item').forEach((b) => {
-  b.onclick = () => {
-    nav = b.dataset.nav as Nav;
-    if (nav === 'folders') activeFolder = null;
-    selected.clear();
-    syncNav();
-    render();
-  };
+  b.onclick = () => setNav(b.dataset.nav as Nav);
 });
+
+// 桌面殼的原生側欄呼叫：window.inkLibraryNav('home'|'folders'|'favorites'|'trash')
+(window as unknown as { inkLibraryNav?: (n: string) => void }).inkLibraryNav = (n: string) => {
+  if (['home', 'folders', 'favorites', 'trash'].includes(n)) setNav(n as Nav);
+};
+
 
 $('search').addEventListener('input', (e) => { query = (e.target as HTMLInputElement).value; render(); });
 $('sort').addEventListener('change', (e) => { sort = (e.target as HTMLSelectElement).value as SortKey; render(); });
 $('view-btn').addEventListener('click', () => { grid = !grid; render(); });
-$('theme-btn').addEventListener('click', () => api.toggleTheme());
-$('settings-btn').addEventListener('click', () => api.openSettings());
-$('ai-btn').addEventListener('click', () => api.openAi());
+// 舊網頁 Dock 已移除：主題／設定／AI 由原生側欄與選單負責。
 $('new-flow').addEventListener('click', () => {
   dialog('新增 Flow 文件', `<input id="d-title" placeholder="文件名稱" value="未命名" />`, async (root) => {
     const v = (root.querySelector('#d-title') as HTMLInputElement).value.trim() || '未命名';

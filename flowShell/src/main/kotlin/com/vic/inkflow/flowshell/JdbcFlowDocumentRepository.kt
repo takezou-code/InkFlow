@@ -11,7 +11,14 @@ import java.sql.ResultSet
  * versionNonce 換新（SecureRandom，同 MergeVersion.nextNonce）；Flow v1 無跨端同步（D4）。
  * 8MB 上限與 DB CHECK(length(markdown) <= 8388608) 一致（字元數），先擋再寫。
  */
-class JdbcFlowDocumentRepository(private val connection: Connection) {
+class JdbcFlowDocumentRepository(private val db: SerialDb) {
+
+    // 只在 SerialDb.io 的 DB 執行緒上取用；違反即拋錯（見 SerialDb 說明）。
+    private val connection: Connection
+        get() {
+            db.checkOnDbThread()
+            return db.connection
+        }
 
     fun listAlive(): List<FlowDocument> {
         connection.prepareStatement(

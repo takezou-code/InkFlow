@@ -12,9 +12,16 @@ import java.sql.Connection
  * `file://` URI 轉成路徑（Windows 的 `/C:/...` 要去掉開頭斜線）。
  */
 class PdfRepository(
-    private val connection: Connection,
+    private val db: SerialDb,
     private val mirrorRoot: File = File(FlowDb.inkflowDir, "documents")
 ) {
+
+    // 只在 SerialDb.io 的 DB 執行緒上取用；違反即拋錯（見 SerialDb 說明）。
+    private val connection: Connection
+        get() {
+            db.checkOnDbThread()
+            return db.connection
+        }
 
     fun list(): List<PdfDocumentDto> {
         val out = ArrayList<PdfDocumentDto>()

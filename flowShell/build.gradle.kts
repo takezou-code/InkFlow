@@ -12,8 +12,9 @@ version = "1.0-SNAPSHOT"
 // 沒有 repositories {} —— 全由 settings.gradle.kts 集中宣告（FAIL_ON_PROJECT_REPOS）。
 
 dependencies {
-    // 與 legacy 殼共用 :shared（協議/DTO/Glass kit）與 ~/.inkflow/inkflow.db（D7）。
-    implementation(project(":shared"))
+    // 只依賴 :shared-core（協議/DTO/設計 token），不背 :shared 的 haze／icons／UI 元件；
+    // DB 仍是共用的 ~/.inkflow/inkflow.db（D7）。
+    implementation(project(":shared-core"))
 
     // Compose Desktop
     implementation(compose.desktop.currentOs)
@@ -23,6 +24,10 @@ dependencies {
 
     // JSON-RPC（與 Android 端同一線格式；gson 為桌面既有依賴）
     implementation(libs.gson)
+
+    // Windows 深色標題列（DWM API）。JNA 只做 user32／dwmapi 呼叫，不含額外原生碼。
+    implementation("net.java.dev.jna:jna:5.6.0")
+    implementation("net.java.dev.jna:jna-platform:5.6.0")
 
     // SQLite（與 legacy 同一 ~/.inkflow/inkflow.db）
     implementation(libs.sqlite.jdbc)

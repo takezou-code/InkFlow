@@ -37,20 +37,37 @@ object DesktopSync {
 
     fun identity(): Identity {
         if (identityFile.isFile) {
-            runCatching {
+            val parsed = runCatching {
                 val o = JsonParser.parseString(identityFile.readText()).asJsonObject
                 val psk = o.get("psk")?.asString
                 if (!psk.isNullOrBlank()) {
-                    return Identity(psk, o.get("deviceId")?.asString ?: "desktop-${UUID.randomUUID()}")
-                }
-            }
+                    Identity(psk, o.get("deviceId")?.asString ?: "desktop-${UUID.randomUUID()}")
+                } else null
+            }.onFailure {
+                // 壞檔不靜默吞：配對碼會被換掉，使用者需要看到線索。
+                DebugLog.w("Sync", "sync_identity.json 無法解析，重新產生：${it.message}")
+            }.getOrNull()
+            if (parsed != null) return parsed
         }
         val fresh = Identity(
             (10000000..99999999).random().toString(),
             "desktop-${UUID.randomUUID().toString().take(8)}"
         )
         identityFile.parentFile.mkdirs()
-        identityFile.writeText(gson.toJson(fresh))
+        // 原子寫：中途斷電／當機不會留下半個 JSON，下次讀到壞檔就會換掉配對碼。
+        val tmp = File(identityFile.parentFile, "${identityFile.name}.tmp")
+        tmp.writeText(gson.toJson(fresh))
+        runCatching {
+            java.nio.file.Files.move(
+                tmp.toPath(), identityFile.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE
+            )
+        }.onFailure {
+            DebugLog.w("Sync", "atomic move failed, falling back: ${it.message}")
+            tmp.copyTo(identityFile, overwrite = true)
+            tmp.delete()
+        }
         return fresh
     }
 
@@ -80,7 +97,12 @@ object DesktopSync {
                     if (r.app == SyncConstants.APP_TAG && r.type == "response" &&
                         r.role == SyncRoles.TABLET && out.none { it.deviceId == r.deviceId }
                     ) out.add(r)
-                } catch (_: SocketTimeoutException) { break } catch (_: Exception) { /* ignore junk */ }
+                } catch (_: SocketTimeoutException) {
+                    break
+                } catch (e: Exception) {
+                    // 探索封包本來就可能夾雜垃圾；留線索但不中斷。
+                    DebugLog.w("Sync", "discovery ignored packet: ${e.message}")
+                }
             }
         } finally {
             socket.close()
@@ -130,36 +152,42 @@ object DesktopSync {
                     val dest = File(FlowDb.inkflowDir, "documents")
                     dest.mkdirs()
                     val target = File(dest, "${UUID.randomUUID()}.pdf")
-                    var offset = 0L
-                    target.outputStream().buffered().use { fileOut ->
-                        while (true) {
-                            sendOnly(
-                                output, "file_data",
-                                mapOf("documentUri" to uri, "offset" to offset, "limit" to 1024 * 1024)
-                            )
-                            val len = input.readInt()
-                            if (len <= 0) break
-                            val buf = ByteArray(len)
-                            input.readFully(buf)
-                            fileOut.write(buf)
-                            offset += len
-                        }
-                    }
-                    if (offset == 0L) { target.delete(); skipped++; continue }
-                    val localDoc = pdfs.importFile(target, name, null)
-                    // 把平板的筆跡/文字註解也帶過來（Android 是唯一真相來源）。
-                    runCatching {
-                        val sizes = Loader.loadPDF(target).use { doc ->
-                            (1..doc.numberOfPages).associate { p ->
-                                val box = doc.getPage(p - 1).mediaBox
-                                p to (box.width.toDouble() to box.height.toDouble())
+                    try {
+                        var offset = 0L
+                        target.outputStream().buffered().use { fileOut ->
+                            while (true) {
+                                sendOnly(
+                                    output, "file_data",
+                                    mapOf("documentUri" to uri, "offset" to offset, "limit" to 1024 * 1024)
+                                )
+                                val len = input.readInt()
+                                if (len <= 0) break
+                                val buf = ByteArray(len)
+                                input.readFully(buf)
+                                fileOut.write(buf)
+                                offset += len
                             }
                         }
-                        importStrokes(output, input, uri, localDoc.uri, sizes, strokes)
-                        importTexts(output, input, uri, localDoc.uri, sizes, annotations)
-                    }.onFailure { DebugLog.w("Sync", "annotation import failed for $name: ${it.message}") }
-                    downloaded++
-                    DebugLog.w("Sync", "pulled $name ($offset bytes)")
+                        if (offset == 0L) { target.delete(); skipped++; continue }
+                        val localDoc = pdfs.importFile(target, name, null)
+                        // 把平板的筆跡/文字註解也帶過來（Android 是唯一真相來源）。
+                        runCatching {
+                            val sizes = Loader.loadPDF(target).use { doc ->
+                                (1..doc.numberOfPages).associate { p ->
+                                    val box = doc.getPage(p - 1).mediaBox
+                                    p to (box.width.toDouble() to box.height.toDouble())
+                                }
+                            }
+                            importStrokes(output, input, uri, localDoc.uri, sizes, strokes)
+                            importTexts(output, input, uri, localDoc.uri, sizes, annotations)
+                        }.onFailure { DebugLog.w("Sync", "annotation import failed for $name: ${it.message}") }
+                        downloaded++
+                        DebugLog.w("Sync", "pulled $name ($offset bytes)")
+                    } catch (t: Throwable) {
+                        // 中途失敗不留半個 PDF（documents 目錄會被書庫看到）。
+                        target.delete()
+                        throw t
+                    }
                 }
                 PullResult(entries.size(), downloaded, skipped)
             }

@@ -6,35 +6,36 @@
   <title>InkFlow 書庫</title>
 </head>
 <body>
+  <!--
+    桌面書庫（內嵌於 :flowShell 的 JCEF）。
+    導航（首頁／資料夾／收藏／垃圾桶）由原生側欄呼叫 window.inkLibraryNav，
+    這裡不再有舊版的網頁 Dock。
+  -->
   <div id="app">
-    <nav id="dock">
-      <div class="brand" title="InkFlow">Ink</div>
-      <button class="nav-item active" data-nav="home"><span class="ic">⌂</span><span>首頁</span></button>
-      <button class="nav-item" data-nav="folders"><span class="ic">▤</span><span>資料夾</span></button>
-      <button class="nav-item" data-nav="favorites"><span class="ic">★</span><span>收藏</span></button>
-      <button class="nav-item" data-nav="trash"><span class="ic">⌫</span><span>垃圾桶</span></button>
-      <div class="dock-spacer"></div>
-      <button class="dock-bottom" id="theme-btn" title="切換深淺色">◐</button>
-      <button class="dock-bottom" id="ai-btn" title="AI 面板">🤖</button>
-      <button class="dock-bottom" id="settings-btn" title="設定">⚙</button>
-    </nav>
-
     <main id="main">
       <header id="hero">
         <div class="hero-title" id="hero-title">所有文件</div>
         <div class="hero-tools">
-          <div class="search-wrap"><span class="search-ic">⌕</span><input id="search" placeholder="搜尋文件…" /></div>
-          <button class="view-btn" id="view-btn" title="切換網格/清單">▦</button>
-          <select id="sort"><option value="recent">最近修改</option><option value="title">名稱</option><option value="created">建立時間</option></select>
+          <div class="search-wrap">
+            <span class="search-ic">⌕</span>
+            <input id="search" placeholder="搜尋文件…" />
+          </div>
+          <button class="icon-btn" id="view-btn" title="切換網格／清單">▦</button>
+          <select id="sort" class="select">
+            <option value="recent">最近修改</option>
+            <option value="title">名稱</option>
+            <option value="created">建立時間</option>
+          </select>
           <button class="primary" id="new-flow">＋ Flow 文件</button>
-          <button class="primary ghost" id="new-pdf">＋ PDF</button>
-          <button class="primary ghost" id="new-blank" title="建立空白筆記（選紙張大小）">＋ 空白筆記</button>
-          <button class="primary ghost" id="empty-trash" style="display:none">清空垃圾桶</button>
+          <button class="ghost" id="new-pdf">＋ PDF</button>
+          <button class="ghost" id="new-blank" title="建立空白筆記（選紙張大小）">＋ 空白筆記</button>
+          <button class="ghost danger" id="empty-trash" style="display:none">清空垃圾桶</button>
         </div>
       </header>
       <div id="content"></div>
     </main>
   </div>
+
   <div id="batch-bar">
     <span id="batch-count">已選 0 項</span>
     <button id="batch-merge" title="合併選取的 PDF（依選取順序）" style="display:none">合併 PDF</button>

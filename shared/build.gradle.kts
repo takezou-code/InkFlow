@@ -48,6 +48,8 @@ kotlin {
         iosTarget.binaries.framework {
             baseName = "InkFlowShared"
             isStatic = true
+            // 純邏輯在 :shared-core；iOS 消費者要同時看到它的公開 API。
+            export(project(":shared-core"))
         }
     }
 
@@ -124,6 +126,10 @@ kotlin {
 
     sourceSets {
         commonMain.dependencies {
+            // 純邏輯（協議、agent、data、設計 token）在 :shared-core；用 api 讓 app
+            // 維持只宣告 :shared 就能拿到全部，原始碼零修改。
+            api(project(":shared-core"))
+
             // Explicit coordinates rather than the `compose.xxx` shortcuts: those
             // resolve to plain Strings and are deprecated at ERROR level with
             // "Specify dependency directly".

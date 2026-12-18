@@ -45,6 +45,8 @@ fun PdfEditorPane(
     isDarkTheme: Boolean,
     penWidth: Float = 2.5f,
     settings: AppSettings = AppSettings(),
+    /** `inkTokensParam(scheme)`：原生主題 → 網頁 CSS 變數。 */
+    tokens: String = "",
     onBack: () -> Unit,
     onOpenCalc: () -> Unit = {}
 ) {
@@ -61,7 +63,7 @@ fun PdfEditorPane(
     }
     val url = remember(docUri, isDarkTheme, settings) {
         val base = "file:///" + bundleFile.absolutePath.replace('\\', '/')
-        "$base?docUri=${java.net.URLEncoder.encode(docUri, Charsets.UTF_8)}&theme=${if (isDarkTheme) "dark" else "light"}&penWidth=${settings.penWidth}&fastEraser=${settings.fastEraser}&autoSwitchBack=${settings.autoSwitchBack}&pressureTaper=${settings.pressureTaper}&fingerOffsetX=${settings.fingerOffsetX}&fingerOffsetY=${settings.fingerOffsetY}&hlColor=${java.net.URLEncoder.encode(settings.highlighterColor, Charsets.UTF_8)}&hlWidth=${settings.highlighterWidth}&accent=${java.net.URLEncoder.encode(settings.accentColor, Charsets.UTF_8)}&palette=${java.net.URLEncoder.encode(settings.paletteCsv, Charsets.UTF_8)}&velocityWidth=${settings.velocityWidth}"
+        "$base?docUri=${java.net.URLEncoder.encode(docUri, Charsets.UTF_8)}&theme=${if (isDarkTheme) "dark" else "light"}&penWidth=${settings.penWidth}&fastEraser=${settings.fastEraser}&autoSwitchBack=${settings.autoSwitchBack}&pressureTaper=${settings.pressureTaper}&fingerOffsetX=${settings.fingerOffsetX}&fingerOffsetY=${settings.fingerOffsetY}&hlColor=${java.net.URLEncoder.encode(settings.highlighterColor, Charsets.UTF_8)}&hlWidth=${settings.highlighterWidth}&accent=${java.net.URLEncoder.encode(settings.accentColor, Charsets.UTF_8)}&palette=${java.net.URLEncoder.encode(settings.paletteCsv, Charsets.UTF_8)}&velocityWidth=${settings.velocityWidth}&$tokens"
     }
 
     DisposableEffect(docUri) {
@@ -83,9 +85,7 @@ fun PdfEditorPane(
             modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回書庫")
-            }
+            // 不再放返回鍵：分頁列就是導航（關分頁＝返回）。
             Spacer(Modifier.width(4.dp))
             Text(
                 text = displayName,

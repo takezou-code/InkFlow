@@ -898,3 +898,25 @@ body {
 :root[data-theme='dark'] .ai-popitem.danger {
   color: #f85149;
 }
+
+/* ══════════════════════════════════════════════════════════════════════
+   2026-12 設計刷新：顏色以殼層 tokens 為準，收斂版面與圓角。
+   ══════════════════════════════════════════════════════════════════════ */
+
+body {
+  font-family: 'Inter', 'Microsoft JhengHei', '微軟正黑體', 'Noto Sans TC', system-ui, sans-serif;
+}
+
+#transcript {
+  max-width: 820px;
+  margin: 0 auto;
+}
+
+.ai-bubble {
+  border-radius: 12px;
+}
+
+.ai-body pre,
+.ai-body code {
+  border-radius: 8px;
+}

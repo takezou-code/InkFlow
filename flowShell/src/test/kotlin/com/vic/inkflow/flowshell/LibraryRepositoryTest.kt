@@ -25,9 +25,10 @@ class LibraryRepositoryTest {
     @Test
     fun `完整書庫操作流程`() {
         val c = freshDb()
+        val db = SerialDb.direct(c)
         try {
-            val repo = LibraryRepository(c)
-            val rpc = FlowRpc(JdbcFlowDocumentRepository(c), JdbcFlowStrokeRepository(c), PdfRepository(c), JdbcPdfStrokeRepository(c), repo)
+            val repo = LibraryRepository(db)
+            val rpc = FlowRpc(JdbcFlowDocumentRepository(db), JdbcFlowStrokeRepository(db), PdfRepository(db), JdbcPdfStrokeRepository(db), repo, db = db)
 
             // 新增資料夾
             val f = JsonParser.parseString(rpc.dispatch("""{"method":"libraryCreateFolder","args":["線代"]}""")).asJsonObject
@@ -67,15 +68,16 @@ class LibraryRepositoryTest {
     @Test
     fun `libraryOpenDoc 觸發殼層回呼且解析正確文件類型`() {
         val c = freshDb()
+        val db = SerialDb.direct(c)
         try {
             c.createStatement().use {
                 it.execute("INSERT INTO flow_documents (id,title,markdown,created_at,updated_at) VALUES ('flow-1','F','',0,0)")
                 it.execute("INSERT INTO documents (uri,displayName,lastOpenedAt) VALUES ('file:///pdf-1','P',0)")
             }
-            val rpc = FlowRpc(JdbcFlowDocumentRepository(c), JdbcFlowStrokeRepository(c), PdfRepository(c), JdbcPdfStrokeRepository(c), LibraryRepository(c))
+            val rpc = FlowRpc(JdbcFlowDocumentRepository(db), JdbcFlowStrokeRepository(db), PdfRepository(db), JdbcPdfStrokeRepository(db), LibraryRepository(db), db = db)
             var opened: Pair<String, String>? = null
             rpc.onOpenDoc = { id ->
-                val t = rpc.libraryRepo.resolveDoc(id)
+                val t = rpc.resolveDoc(id)
                 if (t != null) opened = Pair(t.id, t.kind)
             }
             rpc.dispatch("""{"method":"libraryOpenDoc","args":["flow-1"]}""")

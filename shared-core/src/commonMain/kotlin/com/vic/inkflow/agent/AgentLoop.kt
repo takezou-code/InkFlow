@@ -674,6 +674,7 @@ class AgentLoop(
         if (canEdit) {
             appendLine("- When the user asks to change, add, rewrite, delete or write into the open document (e.g. 「寫入文件」「加進 md」「把這段改短」「補上…」), call propose_edit. Each edit needs SEARCH copied verbatim from the current document text and REPLACE with the new content.")
             appendLine("- If the open document is empty and the user wants content written into it, call propose_edit with one edit: search \"\" and replace the full Markdown to add. That still means THIS document, not a new file.")
+            appendLine("- Call propose_edit AT MOST ONCE per run: put every edit in that single call's edits array. After it succeeds, do not call propose_edit again to \"polish\" or rewrite the same draft — the app refuses a second whole-document draft and you should finish with a short summary.")
             appendLine("- If the content the user wants written is already in this conversation (they say 「整理到文件」 right after you produced it), call propose_edit FIRST, before any search: copy that content into REPLACE. Do not search the project again for it.")
             appendLine("- When the user only asks a question or asks you to show/give/list content (e.g. 「給我題目」「解釋這個」) without asking to change the document, do NOT call propose_edit; answer in chat.")
             appendLine("- When editing facts into the document, gather evidence from the project first, then call propose_edit. Keep one tool-call budget slot for it.")

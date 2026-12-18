@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.SwingPanel
@@ -28,7 +29,12 @@ fun LibraryPane(
     isDarkTheme: Boolean,
     onOpenDoc: (id: String, kind: String) -> Unit,
     onOpenSettings: () -> Unit,
-    onToggleTheme: () -> Unit
+    onToggleTheme: () -> Unit,
+    /** 原生側欄要求的頁面（home／folders／favorites／trash）；由網頁的 inkLibraryNav 執行。 */
+    nav: String? = null,
+    onNavConsumed: () -> Unit = {},
+    /** `inkTokensParam(scheme)`：原生主題 → 網頁 CSS 變數。 */
+    tokens: String = ""
 ) {
     val browserHolder = remember { arrayOfNulls<CefBrowser>(1) }
     val clientHolder = remember { arrayOfNulls<org.cef.CefClient>(1) }
@@ -41,11 +47,12 @@ fun LibraryPane(
     }.invoke()
     val isDark = isDarkTheme
     val navParam = System.getenv("INKFLOW_TEST_NAV")?.let { "&nav=$it" } ?: ""
-    val url = "file:///${bundleFile.absolutePath.replace('\\', '/')}?theme=${if (isDark) "dark" else "light"}$navParam"
+    val url = "file:///${bundleFile.absolutePath.replace('\\', '/')}?theme=${if (isDark) "dark" else "light"}" +
+        "$navParam&$tokens"
 
     // libraryOpenDoc 要轉成 Compose 回呼，不用額外橋方法。
     rpc.onOpenDoc = { id ->
-        val target = rpc.libraryRepo.resolveDoc(id)
+        val target = rpc.resolveDoc(id)
         if (target != null) onOpenDoc(target.id, target.kind)
     }
     rpc.onOpenSettings = onOpenSettings
@@ -59,6 +66,15 @@ fun LibraryPane(
             rpc.onOpenDoc = null
             rpc.onOpenSettings = null
             rpc.onToggleTheme = null
+        }
+    }
+
+    // 原生側欄點擊 → 執行網頁的導航函式（browser 尚未建立時直接忽略，使用者不可能那麼快點）。
+    LaunchedEffect(nav) {
+        val browser = browserHolder[0]
+        if (nav != null && browser != null) {
+            browser.executeJavaScript("window.inkLibraryNav&&window.inkLibraryNav('$nav')", url, 0)
+            onNavConsumed()
         }
     }
 
