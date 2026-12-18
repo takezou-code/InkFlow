@@ -2,6 +2,7 @@ package com.vic.inkflow.flowshell
 
 import java.io.File
 import java.io.IOException
+import java.sql.DriverManager
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -15,12 +16,29 @@ object BackupService {
     fun create(): String {
         val dir = File(FlowDb.inkflowDir, "backups").apply { mkdirs() }
         val out = File(dir, "inkflow-${System.currentTimeMillis()}.inkbak")
-        ZipOutputStream(out.outputStream().buffered()).use { zip ->
-            add(zip, FlowDb.defaultDbFile(), "inkflow.db")
-            val settings = File(FlowDb.inkflowDir, "settings.json")
-            if (settings.isFile) add(zip, settings, "settings.json")
-            File(FlowDb.inkflowDir, "documents").listFiles { f -> f.extension.equals("pdf", true) }
-                ?.forEach { add(zip, it, "documents/${it.name}") }
+        // DB 快照：FlowDb 開的是 WAL（見 FlowDb init），直接 zip 主檔會漏掉 -wal 裡
+        // 已提交的資料，甚至備到寫到一半的狀態。VACUUM INTO 用讀交易取一致快照，
+        // 不必停寫也不動原庫，順便壓實。
+        val snapshot = File(dir, ".snapshot-${System.currentTimeMillis()}.db")
+        try {
+            val dbFile = FlowDb.defaultDbFile()
+            if (dbFile.isFile) {
+                DriverManager.getConnection("jdbc:sqlite:${dbFile.absolutePath}").use { conn ->
+                    conn.createStatement().use { st ->
+                        val path = snapshot.absolutePath.replace('\\', '/').replace("'", "''")
+                        st.execute("VACUUM INTO '$path'")
+                    }
+                }
+            }
+            ZipOutputStream(out.outputStream().buffered()).use { zip ->
+                add(zip, snapshot, "inkflow.db")
+                val settings = File(FlowDb.inkflowDir, "settings.json")
+                if (settings.isFile) add(zip, settings, "settings.json")
+                File(FlowDb.inkflowDir, "documents").listFiles { f -> f.extension.equals("pdf", true) }
+                    ?.forEach { add(zip, it, "documents/${it.name}") }
+            }
+        } finally {
+            snapshot.delete()
         }
         DebugLog.w("Backup", "created ${out.path} (${out.length()} bytes)")
         return out.path
