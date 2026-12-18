@@ -491,13 +491,18 @@ export function createInkLayer(
     resize();
   }
 
-  /** 指標 → canvas 內容座標。touch 套校正（raw + off，與原生 calPos 同一符號）。 */
+  /**
+   * 指標 → 內容座標（與 blockBoxes／strokes 同一個座標系）。
+   * canvas 只有一個視窗大且被 translateY 補償，rect 不隨捲動移動：
+   * 必須自己加回 scrollLeft/scrollTop，否則捲動後落筆會選錯 block、橡皮也擦不到。
+   * touch 套校正（raw + off，與原生 calPos 同一符號）。
+   */
   function pointOf(e: PointerEvent): { x: number; y: number } {
     const rect = canvas.getBoundingClientRect();
     const touch = e.pointerType === 'touch';
     return {
-      x: e.clientX - rect.left + (touch ? FINGER_DX : 0),
-      y: e.clientY - rect.top + (touch ? FINGER_DY : 0),
+      x: e.clientX - rect.left + host.scrollLeft + (touch ? FINGER_DX : 0),
+      y: e.clientY - rect.top + host.scrollTop + (touch ? FINGER_DY : 0),
     };
   }
 
@@ -674,8 +679,10 @@ export function createInkLayer(
     const fdy = e.pointerType === 'touch' ? FINGER_DY : 0;
     for (const ev of events) {
       const last = active.points[active.points.length - 1];
-      const rawX = ev.clientX - rect.left + fdx - activeBox.left;
-      const rawY = ev.clientY - rect.top + fdy - activeBox.top;
+      // rect 不隨捲動移動（canvas 被平移補償）：加回 scroll 才是內容座標，
+      // 與 activeBox（內容座標）同一個座標系。
+      const rawX = ev.clientX - rect.left + host.scrollLeft + fdx - activeBox.left;
+      const rawY = ev.clientY - rect.top + host.scrollTop + fdy - activeBox.top;
       const capped = capFrameDelta(rawX - last.dx, rawY - last.dy);
       const now = performance.now();
       const dt = Math.max(1, now - lastMoveAt);
