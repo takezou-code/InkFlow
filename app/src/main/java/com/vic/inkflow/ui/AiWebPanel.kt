@@ -305,6 +305,7 @@ fun AiWebPanel(
     val context = androidx.compose.ui.platform.LocalContext.current
     var webView by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<android.webkit.WebView?>(null) }
     val currentRequest = androidx.compose.runtime.rememberUpdatedState(request)
+    val panelScope = rememberCoroutineScope()
     val promptConsumedCallback = androidx.compose.runtime.rememberUpdatedState(onPromptConsumed)
     val pickedCallback = androidx.compose.runtime.rememberUpdatedState(onPickedJson)
     val collectedCallback = androidx.compose.runtime.rememberUpdatedState(onCollectedText)
@@ -599,8 +600,9 @@ fun AiWebPanel(
      * capabilities 是 false，所以只填詞不貼圖——不會貼到一半失敗留下半張圖。
      */
     fun deliverPendingRequest(target: android.webkit.WebView?, attempts: Int, tag: String) {
-        if (!notYetHandled(request)) return
-        val req = request ?: return
+        // closure 建在第一次 composition，直接讀參數 request 會永遠停在舊值。
+        val req = currentRequest.value ?: return
+        if (!notYetHandled(req)) return
         val provider = currentProvider.value
         val uri = req.image
         AiDiag.log(
@@ -609,8 +611,12 @@ fun AiWebPanel(
                 " sendImage=${provider.capabilities.sendImage} autoSend=${req.autoSend}"
         )
         if (uri != null && provider.capabilities.sendImage) {
+            panelScope.launch {
             try {
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                // 讀圖不可佔主執行緒（大圖／雲端 provider 會 ANR）。
+                val bytes = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                }
                 if (bytes == null || bytes.isEmpty()) {
                     // 這裡以前只寫 android.util.Log：使用者看到「圖完全沒反應」，
                     // 而診斷頁一個字都沒有。讀不到檔就是讀不到，要留下證據。
@@ -671,17 +677,23 @@ fun AiWebPanel(
                     }
                     android.util.Log.d("InkFlowDbg", "UPLOAD dispatched ($tag) b64len=${base64.length}")
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 android.util.Log.e("InkFlowDbg", "UPLOAD $tag failed", e)
                 AiDiag.log(context, provider, "DELIVER_FAIL", "tag=$tag err=${AiDiag.q(e.message.orEmpty())}")
                 toastUploadError(e.message)
             }
-        } else if (uri != null) {
-            // 圖被 capability 擋掉（Tier 1 以外的站）：使用者看到「沒反應」，
-            // 這裡留一行才不會被誤判成貼圖壞掉。
-            AiDiag.log(context, provider, "DELIVER_SKIP", "tag=$tag reason=sendImage_false")
+            injectPromptIfNeeded(target, req)
+            }
+        } else {
+            if (uri != null) {
+                // 圖被 capability 擋掉（Tier 1 以外的站）：使用者看到「沒反應」，
+                // 這裡留一行才不會被誤判成貼圖壞掉。
+                AiDiag.log(context, provider, "DELIVER_SKIP", "tag=$tag reason=sendImage_false")
+            }
+            injectPromptIfNeeded(target, req)
         }
-        injectPromptIfNeeded(target, req)
     }
     
 // AI 面板主題跟 App 深淺色變更時即時重套（自適應 invert，見 buildThemeJs）。
