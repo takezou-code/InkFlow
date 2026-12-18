@@ -176,11 +176,13 @@ object PdfManager {
         val tSave0 = System.currentTimeMillis()
         try {
             doc.save(tmpFile)
-            if (!tmpFile.renameTo(file)) {
-                // renameTo can fail across mount points; fall back to copy+delete
-                tmpFile.copyTo(file, overwrite = true)
-                tmpFile.delete()
-            }
+            // tmp 與目標在同一個目錄（同一檔案系統），所以不需要「跨掛載 copy」fallback：
+            // 那個 fallback 會直接覆寫原檔，複製中途死掉就是原 PDF 毀損。
+            java.nio.file.Files.move(
+                tmpFile.toPath(),
+                file.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING
+            )
             Log.d(TAG, "fileSplit: save=${System.currentTimeMillis() - tSave0}ms sizeMb=${file.length() / 1048576} pages=${doc.numberOfPages}")
         } catch (e: Exception) {
             tmpFile.delete()
@@ -278,7 +280,9 @@ object PdfManager {
                         val sourceCount = sourceDoc.numberOfPages
                         if (sourceCount <= 0) {
                             Log.w(TAG, "insertPdfPages: source PDF has no pages")
-                            return@use
+                            // 這裡必須離開整個 withContext：return@use 只跳出內層 use，
+                            // 之後仍會落到最後的 true，讓呼叫端以為插入成功。
+                            return@withContext false
                         }
 
                         val insertionIndex = resolveInsertionIndex(afterIndex, targetDoc.numberOfPages)
