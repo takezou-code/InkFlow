@@ -61,7 +61,11 @@ class LibraryService(
         if (kind == "pdf") {
             pdfs.resolveFile(id).copyTo(target, overwrite = true)
         } else {
-            target.writeText(repository.getById(id)?.markdown ?: "")
+            // 找不到文件或沒有內容時必須失敗：以前寫出空檔，使用者看到「匯出成功」
+            // 卻得到一份 0 byte 的 Markdown，原稿形同靜默遺失。
+            val markdown = repository.getById(id)?.markdown
+                ?: throw FlowDocumentException("找不到文件或沒有可匯出的內容：$id")
+            target.writeText(markdown)
         }
         DebugLog.w("libraryExportDoc", "$id -> ${target.path}")
     }

@@ -384,14 +384,21 @@ class FlowRpc(
         return if (safe.endsWith(".md", ignoreCase = true)) safe else "$safe.md"
     }
 
-    /** webui 有些橋呼叫傳 JSON 字串（整份註解），有些傳真正的 array，這裡都收。 */
+    /**
+     * webui 有些橋呼叫傳 JSON 字串（整份註解），有些傳真正的 array，這裡都收。
+     *
+     * 缺欄位或格式壞掉時**必須丟例外**，不能回空陣列：呼叫端是 `replaceAll`，
+     * 空陣列＝把整份文件的註解靜默清空。合法的空陣列只代表「使用者真的刪光了」，
+     * 只能由送來的 `[]` 表達。
+     */
     private fun jsonArrayArg(args: JsonArray, index: Int): JsonArray {
-        val v = args.get(index) ?: return JsonArray()
+        val v = args.get(index) ?: throw FlowDocumentException("缺少註解陣列參數")
         if (v.isJsonArray) return v.asJsonArray
         if (v.isJsonPrimitive) {
-            runCatching { return JsonParser.parseString(v.asString).asJsonArray }
+            val parsed = runCatching { JsonParser.parseString(v.asString) }.getOrNull()
+            if (parsed != null && parsed.isJsonArray) return parsed.asJsonArray
         }
-        return JsonArray()
+        throw FlowDocumentException("註解陣列參數格式錯誤")
     }
 
     private fun intArray(args: JsonArray, index: Int): List<Int> =
