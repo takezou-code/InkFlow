@@ -80,9 +80,11 @@ function isDone(){ return window.__renderDone; }
     fun ensure(activity: Activity) {
         if (!isMain()) return
         val cur = wv
-        if (cur != null && cur.parent != null) return
+        // 換 Activity（旋轉／重建）要重建 WebView，別讓舊 WebView 繼續掛在已死的 decor 上。
+        if (cur != null && cur.context === activity && cur.parent != null) return
         try {
             (cur?.parent as? ViewGroup)?.removeView(cur)
+            cur?.destroy()
         } catch (_: Exception) { }
         try {
             val w = WebView(activity)
@@ -93,7 +95,8 @@ function isDone(){ return window.__renderDone; }
             w.webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
-                    ready = true
+                    // 只有目前這個 WebView 的載入完成才算 ready。
+                    if (wv === view) ready = true
                 }
             }
             val decor = activity.window?.decorView as? ViewGroup ?: return
@@ -125,7 +128,7 @@ function isDone(){ return window.__renderDone; }
             // reset done flag
             w.evaluateJavascript("window.__renderDone = null;", null)
             val b64 = Base64.encodeToString(htmlBody.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-            val ret = w.evaluateJavascriptSync("renderBlock('$b64')")
+            val ret = w.evaluateJavascriptAwait("renderBlock('$b64')")
             if (ret == null || !ret.contains("PENDING")) {
                 // maybe immediate error
                 if (ret != null && ret.contains("ERR")) Log.w(TAG, "renderBlock bad ret=$ret")
@@ -227,20 +230,15 @@ function isDone(){ return window.__renderDone; }
         return withTimeoutOrNull(5000) { done.await() }
     }
 
-    // WebView.evaluateJavascript is async (callback). Provide a sync-ish helper.
-    private fun WebView.evaluateJavascriptSync(js: String): String? {
+    // WebView.evaluateJavascript 是非同步 callback：在 Main 上必須掛起等，不能 Thread.sleep
+    // 阻塞主執行緒（會讓 callback 永遠送不到，白等 5 秒後逾時／ANR）。
+    private suspend fun WebView.evaluateJavascriptAwait(js: String, timeoutMs: Long = 5000): String? {
         val deferred = CompletableDeferred<String?>()
         try {
             this.evaluateJavascript(js) { v -> deferred.complete(v) }
         } catch (e: Exception) {
             deferred.complete(null)
         }
-        // block briefly (called on main thread already); use runBlocking? Avoid. Use polling.
-        var waited = 0L
-        while (waited < 5000 && !deferred.isCompleted) {
-            Thread.sleep(10)
-            waited += 10
-        }
-        return if (deferred.isCompleted) runCatching { deferred.getCompleted() }.getOrNull() else null
+        return withTimeoutOrNull(timeoutMs) { deferred.await() }
     }
 }

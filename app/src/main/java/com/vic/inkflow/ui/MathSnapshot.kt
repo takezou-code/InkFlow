@@ -17,6 +17,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import android.view.View.MeasureSpec
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * M5：KaTeX 離線數學渲染 — 常駐隱藏 WebView（1px，掛 decorView）載入本地 katex，
@@ -32,7 +33,7 @@ object MathSnapshot {
 
     private var wv: WebView? = null
     private var ready: Boolean = false
-    private var reqId = 1L
+    private val reqId = AtomicLong(1L)
 
     // 注意：Kotlin raw string 裡 $ 會被當模板 —— 這裡刻意不用 $ delimiter，
     // Kotlin 側已先把 $..$ 行內數學轉成 \(..\)，auto-render 只配 $$ / \( / \[ / 環境。
@@ -78,9 +79,12 @@ function renderBlock(b64){
     fun ensure(activity: Activity) {
         if (!isMain()) return
         val cur = wv
-        if (cur != null && cur.parent != null) return
+        // 同一個 Activity 且還掛在 decor 上才重用；換 Activity（旋轉／重建）必須重建，
+        // 否則舊 WebView 掛在已死的 decor 上，渲染不到也洩漏 Activity。
+        if (cur != null && cur.context === activity && cur.parent != null) return
         try {
             (cur?.parent as? ViewGroup)?.removeView(cur)
+            cur?.destroy()
         } catch (_: Exception) { }
         try {
             val w = WebView(activity)
@@ -92,7 +96,9 @@ function renderBlock(b64){
             w.webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
-                    ready = true
+                    // 只有目前這個 WebView 的載入完成才算 ready（避免舊 WebView 的
+                    // 回呼把新一輪的 ready 提早打開）。
+                    if (wv === view) ready = true
                 }
             }
             val decor = activity.window?.decorView as? ViewGroup ?: return
@@ -200,7 +206,7 @@ function renderBlock(b64){
     private suspend fun captureOnce(w: WebView, h: Int): Bitmap? {
         val done = CompletableDeferred<Bitmap?>()
         try {
-            w.postVisualStateCallback(reqId++, object : WebView.VisualStateCallback() {
+            w.postVisualStateCallback(reqId.getAndIncrement(), object : WebView.VisualStateCallback() {
                 override fun onComplete(requestId: Long) {
                     try {
                         val bmp = Bitmap.createBitmap(RENDER_W_PX, h, Bitmap.Config.ARGB_8888)
