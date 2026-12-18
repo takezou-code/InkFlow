@@ -17,9 +17,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -253,6 +255,7 @@ private fun FrameWindowScope.ShellApp(
     var showCalc by remember { mutableStateOf(System.getenv("INKFLOW_TEST_CALC") == "1") }
     var showAi by remember { mutableStateOf(System.getenv("INKFLOW_TEST_AI") == "1") }
     var showAbout by remember { mutableStateOf(false) }
+    var showOverflow by remember { mutableStateOf(false) }
     var palette by remember { mutableStateOf<PaletteMode?>(null) }
 
     // ── 文件引擎（JCEF）背景初始化 ──────────────────────────────
@@ -591,36 +594,46 @@ private fun FrameWindowScope.ShellApp(
     MaterialTheme(colorScheme = scheme) {
         Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize()) {
-                ShellMenuBar(
-                    menus = listOf(
-                        ShellMenu(
-                            "檔案", listOf(
-                                ShellMenuItem("新增 Flow 文件（Ctrl+N）") { newFlowTab() },
-                                ShellMenuItem("匯入 PDF…") { importPdfTab() },
-                                null,
-                                ShellMenuItem("設定（Ctrl+,）") { showSettings = true },
-                                null,
-                                ShellMenuItem("結束") { onExit() }
+                // 沒有傳統選單列：動作在側欄、快捷鍵與分頁右側的「⋯」。
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TabStrip(
+                        tabs = workspace.tabs,
+                        activeId = workspace.activeTabId,
+                        onActivate = { id -> activateTab(id) },
+                        onClose = { id -> requestClose(id) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    Box {
+                        IconButton(
+                            onClick = { showOverflow = true },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                Icons.Filled.MoreHoriz, contentDescription = "更多",
+                                modifier = Modifier.size(18.dp)
                             )
-                        ),
-                        ShellMenu(
-                            "編輯", listOf(
-                                ShellMenuItem("關閉分頁（Ctrl+W）") { requestClose(workspace.activeTabId) },
-                                ShellMenuItem("下一個分頁（Ctrl+Tab）") { cycleTab(1) },
-                                ShellMenuItem("上一個分頁（Ctrl+Shift+Tab）") { cycleTab(-1) }
+                        }
+                        DropdownMenu(
+                            expanded = showOverflow,
+                            onDismissRequest = { showOverflow = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("新增 Flow 文件（Ctrl+N）") },
+                                onClick = { showOverflow = false; newFlowTab() }
                             )
-                        ),
-                        ShellMenu(
-                            "檢視", listOf(
-                                ShellMenuItem(
-                                    if (workspace.sidebarVisible) "隱藏側欄（Ctrl+B）"
-                                    else "顯示側欄（Ctrl+B）"
-                                ) {
-                                    updateWorkspace { it.copy(sidebarVisible = !it.sidebarVisible) }
+                            DropdownMenuItem(
+                                text = { Text("匯入 PDF…") },
+                                onClick = { showOverflow = false; importPdfTab() }
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (workspace.secondaryTabId != null) "取消分割檢視" else "分割檢視"
+                                    )
                                 },
-                                ShellMenuItem(
-                                    if (workspace.secondaryTabId != null) "取消分割檢視" else "分割檢視"
-                                ) {
+                                onClick = {
+                                    showOverflow = false
                                     updateWorkspace { ws ->
                                         if (ws.secondaryTabId != null) {
                                             ws.copy(secondaryTabId = null)
@@ -629,30 +642,54 @@ private fun FrameWindowScope.ShellApp(
                                             if (other == null) ws else ws.copy(secondaryTabId = other.id)
                                         }
                                     }
-                                },
-                                ShellMenuItem("計算機") { showCalc = true },
-                                ShellMenuItem("切換主題") { toggleTheme() }
+                                }
                             )
-                        ),
-                        ShellMenu(
-                            "說明", listOf(
-                                ShellMenuItem("關於 InkFlow Flow") { showAbout = true },
-                                ShellMenuItem("開啟 Log 資料夾") {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (workspace.sidebarVisible) "隱藏側欄（Ctrl+B）"
+                                        else "顯示側欄（Ctrl+B）"
+                                    )
+                                },
+                                onClick = {
+                                    showOverflow = false
+                                    updateWorkspace { it.copy(sidebarVisible = !it.sidebarVisible) }
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("計算機") },
+                                onClick = { showOverflow = false; showCalc = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("設定（Ctrl+,）") },
+                                onClick = { showOverflow = false; showSettings = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("切換主題") },
+                                onClick = { showOverflow = false; toggleTheme() }
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("關於 InkFlow Flow") },
+                                onClick = { showOverflow = false; showAbout = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("開啟 Log 資料夾") },
+                                onClick = {
+                                    showOverflow = false
                                     runCatching {
                                         java.awt.Desktop.getDesktop().open(FlowDb.inkflowDir)
                                     }
                                 }
                             )
-                        )
-                    )
-                )
-
-                TabStrip(
-                    tabs = workspace.tabs,
-                    activeId = workspace.activeTabId,
-                    onActivate = { id -> activateTab(id) },
-                    onClose = { id -> requestClose(id) }
-                )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("結束") },
+                                onClick = { showOverflow = false; onExit() }
+                            )
+                        }
+                    }
+                }
 
                 Row(Modifier.weight(1f)) {
                     ShellSidebar(

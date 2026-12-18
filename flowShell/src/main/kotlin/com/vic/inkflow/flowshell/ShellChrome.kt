@@ -66,7 +66,6 @@ fun TabStrip(
 ) {
     Row(
         modifier = modifier
-            .fillMaxWidth()
             .height(40.dp)
             .background(MaterialTheme.colorScheme.surface)
             .horizontalScroll(rememberScrollState())
@@ -346,67 +345,6 @@ fun StatusBar(
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-    }
-}
-
-// ───────────────────────── 選單列 ─────────────────────────
-
-data class ShellMenuItem(val label: String, val onClick: () -> Unit)
-
-/** null＝分隔線。 */
-data class ShellMenu(val title: String, val items: List<ShellMenuItem?>)
-
-/**
- * 自製選單列。
- *
- * 為什麼不用 Compose Desktop 的 `MenuBar`：它底層是 AWT 原生選單，
- * 在 Windows 永遠是系統淺色（實測 #FFFFFF），與深色殼完全不搭，也無法換色。
- * 這裡用 Material3 DropdownMenu，顏色自然跟隨 MaterialTheme。
- */
-@Composable
-fun ShellMenuBar(menus: List<ShellMenu>, modifier: Modifier = Modifier) {
-    var open by remember { mutableStateOf<String?>(null) }
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(30.dp)
-            .background(MaterialTheme.colorScheme.surface)
-            .padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        for (menu in menus) {
-            Box {
-                Text(
-                    menu.title,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable { open = if (open == menu.title) null else menu.title }
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                )
-                DropdownMenu(
-                    expanded = open == menu.title,
-                    onDismissRequest = { open = null }
-                ) {
-                    for (item in menu.items) {
-                        if (item == null) {
-                            HorizontalDivider()
-                        } else {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(item.label, style = MaterialTheme.typography.bodyMedium)
-                                },
-                                onClick = {
-                                    open = null
-                                    item.onClick()
-                                }
-                            )
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 
