@@ -5,6 +5,16 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
+/**
+ * Per-frame cap on applied pan deltas (px), shared by the workspace hub.
+ *
+ * Lives here (not in the retired [TwoFingerArbitrator]) because
+ * [GestureStateMachine] is the single owner of the cap: coalesced post-jank
+ * batches once delivered a 163px mega-frame, and a single 96px ceiling turns
+ * that into a visible lag instead of a page jump.
+ */
+const val MAX_FRAME_DELTA_PX = 96f
+
 /** A 2D point in screen px. */
 data class Pt(val x: Float, val y: Float)
 
