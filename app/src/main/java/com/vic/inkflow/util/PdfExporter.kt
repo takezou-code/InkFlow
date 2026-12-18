@@ -138,8 +138,14 @@ object PdfExporter {
                                     pageTexts?.forEach { ann ->
                                         drawTextAnnotation(contentStream, document, context, ann, viewW, viewH, modelW, modelH)
                                     }
+                                } catch (e: Exception) {
+                                    // 單頁失敗不能讓整份匯出失敗：外層 catch 會把 destination 整份刪掉。
+                                    // 記下頁碼與原因；該頁只損失畫到一半的註解，其餘頁面照常輸出。
+                                    android.util.Log.w("PdfExporter", "page $pageIndex partially skipped", e)
                                 } finally {
-                                    contentStream.close()
+                                    // close() 會把緩衝區寫進頁面，壞掉的流在這裡也可能再丟一次。
+                                    runCatching { contentStream.close() }
+                                        .onFailure { android.util.Log.w("PdfExporter", "page $pageIndex close failed", it) }
                                 }
                             }
                             if (pageIndex % 20 == 0) {
