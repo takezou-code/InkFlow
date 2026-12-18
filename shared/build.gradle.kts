@@ -80,50 +80,7 @@ kotlin {
         }
     }
 
-    // `androidJvmMain` — the source set the Android and the Windows JVM share.
-    //
-    // Both of this module's JVM-ish targets are JVMs (Android and the desktop),
-    // so `java.io` and `java.security` are available on both. The sync protocol's
-    // byte-level layer — the length-prefixed frame, the SHA-256 helpers — used
-    // to be hand-copied into both apps, and the copies had already drifted: the
-    // tablet enforced the 512 MiB frame cap and reported it as an IOException,
-    // the desktop used `require()` and had no cap check on the write side.
-    //
-    // Declaring the layer once in a source set that both leaves depend on
-    // makes "the two ends agree" a property of the build rather than a promise
-    // in a comment.
-    //
-    // WHY THIS IS DECLARED THROUGH THE HIERARCHY TEMPLATE AND NOT BY HAND:
-    // a manual `dependsOn` edge cancels the default hierarchy template
-    // outright — the build says so on every run:
-    //
-    //   w: Default Kotlin Hierarchy Template Not Applied Correctly
-    //   [androidMain, desktopMain, jvmCommon]
-    //
-    // and the price is paid later: the template no longer creates the
-    // `iosMain`/`nativeMain` groups a future target would need, and the test
-    // source sets have to be wired by hand as well.
-    //
-    // Kotlin's own hierarchy template does not cover "JVM + Android" (the
-    // combination this project has) — but the template DSL can be extended
-    // with a group of exactly those two targets, which is what
-    // `group("androidJvm") { withJvm(); withAndroid() }` does. `withAndroid()`
-    // is AGP's extension for this (com.android.build.api.withAndroid, AGP
-    // 9.3.2+); the official AGP example is the same shape.
-    //
-    // The name says what it is: the code shared by **Android and the Windows
-    // JVM** — not "the common JVM stuff", which is how a reader takes
-    // `jvmCommon` (the previous name) and ends up looking for a third JVM
-    // target that does not exist. The source set is `androidJvmMain`.
-    applyDefaultHierarchyTemplate {
-        common {
-            group("androidJvm") {
-                withJvm()
-                withAndroid()
-            }
-        }
-    }
-
+    // androidJvmMain 已隨協定程式碼搬到 :shared-core（本模組不再有 androidJvm 原始碼）。
     sourceSets {
         commonMain.dependencies {
             // 純邏輯（協議、agent、data、設計 token）在 :shared-core；用 api 讓 app

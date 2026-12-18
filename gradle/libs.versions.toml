@@ -14,7 +14,6 @@ kotlin = "2.4.21"
 # Compose Multiplatform has to be raised in lockstep: each CMP release is built
 # against a specific Kotlin compiler, and the compose compiler plugin is
 # version-locked to it.
-kotlinJvm = "2.4.21"
 composeMultiplatform = "1.12.2"
 # Compose Multiplatform's Material3 is released on a slower cadence than the rest
 # of CMP, so it cannot simply follow `composeMultiplatform`. Verified against
@@ -54,11 +53,7 @@ mockk = "1.14.6"
 # 2026-10-21 之前這些版本是硬寫在 desktop-app/build.gradle.kts 裡的。
 # 統一收進 catalog 之後，「版本只有一個地方可以改」才成立。
 pdfbox = "3.0.8"
-jaiImageio = "1.4.0"
 sqliteJdbc = "3.46.0.0"
-koin = "4.0.0"
-kotlinLogging = "3.0.5"
-logback = "1.5.7"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -91,16 +86,8 @@ haze-blur = { group = "dev.chrisbanes.haze", name = "haze-blur", version.ref = "
 haze-glass = { group = "dev.chrisbanes.haze", name = "haze-glass", version.ref = "haze" }
 reorderable = { group = "sh.calvin.reorderable", name = "reorderable", version.ref = "reorderable" }
 kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version.ref = "coroutines" }
-kotlinx-coroutines-core = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-core", version.ref = "coroutines" }
-kotlinx-coroutines-swing = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-swing", version.ref = "coroutines" }
 pdfbox = { group = "org.apache.pdfbox", name = "pdfbox", version.ref = "pdfbox" }
-jai-imageio-jpeg2000 = { group = "com.github.jai-imageio", name = "jai-imageio-jpeg2000", version.ref = "jaiImageio" }
 sqlite-jdbc = { group = "org.xerial", name = "sqlite-jdbc", version.ref = "sqliteJdbc" }
-kotlin-logging-jvm = { group = "io.github.microutils", name = "kotlin-logging-jvm", version.ref = "kotlinLogging" }
-koin-core = { group = "io.insert-koin", name = "koin-core", version.ref = "koin" }
-koin-compose = { group = "io.insert-koin", name = "koin-compose", version.ref = "koin" }
-koin-compose-viewmodel = { group = "io.insert-koin", name = "koin-compose-viewmodel", version.ref = "koin" }
-logback-classic = { group = "ch.qos.logback", name = "logback-classic", version.ref = "logback" }
 turbine = { group = "app.cash.turbine", name = "turbine", version.ref = "turbine" }
 mockk = { group = "io.mockk", name = "mockk", version.ref = "mockk" }
 
@@ -110,7 +97,7 @@ android-application = { id = "com.android.application", version.ref = "agp" }
 # org.jetbrains.kotlin.multiplatform from AGP 9.0 onward.
 android-kotlin-multiplatform-library = { id = "com.android.kotlin.multiplatform.library", version.ref = "agp" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
-kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlinJvm" }
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
 kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }
 jetbrains-compose = { id = "org.jetbrains.compose", version.ref = "composeMultiplatform" }
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
