@@ -1693,12 +1693,35 @@ fun InkCanvas(
                 val quickSwipeTrace = mutableListOf(startOffset)
                 val supportsQuickSwipeEraser = quickSwipeEraserEnabled &&
                     (activeTool == Tool.PEN || activeTool == Tool.HIGHLIGHTER)
-                var quickSwipeTriggered = false
-                // R1：本次手勢是否已開「擦除累積器」。橡皮擦在落筆時就開（見下方 begin）；
-                // 快滑擦除是手勢中途才判出來的，在觸發那一刻才開。
-                // 兩條路徑共用這一個旗標 → 不可能一條走累積、另一條又退回「每批一格」。
-                var eraseGestureBegan = activeTool == Tool.ERASER
-                var lastEraserDispatchTime = down.uptimeMillis
+                // R1：擦除手勢的生命週期收斂在 EraserGesture（見 gesture/EraserGesture.kt）。
+                // 橡皮擦在落筆時就開累積器；快滑擦除在觸發那一刻才開；兩條路徑共用同一個
+                // 「開門／關門」狀態，不可能一條走累積、另一條又退回「每批一格」。
+                val eraserGesture = com.vic.inkflow.ui.gesture.EraserGesture(
+                    sink = object : com.vic.inkflow.ui.gesture.EraseSink {
+                        override fun beginEraseGesture() = viewModel.beginEraseGesture()
+
+                        override fun deleteStrokes(
+                            points: List<Offset>,
+                            markEraseHit: Boolean,
+                            switchToPenAfterEraseHit: Boolean,
+                            accumulateToGesture: Boolean
+                        ) = viewModel.deleteStrokesIntersectingAcrossPages(
+                            eraserPointsCanvas = points,
+                            srcPage = pageIndexRef.value,
+                            canvasH = canvasPixelSizeState.value.height,
+                            gapPx = pageGapPxRef.value,
+                            pageCount = pageCountRef.value,
+                            markEraseHit = markEraseHit,
+                            switchToPenAfterEraseHit = switchToPenAfterEraseHit,
+                            accumulateToGesture = accumulateToGesture
+                        )
+
+                        override fun endEraseGesture() = viewModel.endEraseGesture()
+                        override fun discardEraseGesture() = viewModel.discardEraseGesture()
+                        override fun clearEraseHitPending() = viewModel.clearEraseHitPending()
+                    },
+                    isEraserTool = activeTool == Tool.ERASER
+                )
                 // F1：共享預覽去重（點數不變不重發，避免每幀垃圾）。
                 var lastPublishedSize = -1
                 val baseWidth = if (activeTool == Tool.HIGHLIGHTER) strokeWidth * 3f else strokeWidth
@@ -1729,7 +1752,7 @@ fun InkCanvas(
                 // 連貫畫布：寫筆全程鎖頁，自動捲不觸發作用頁切換，鬆筆才結算跨頁
                 viewModel.setPageLock(true)
                 // R1：橡皮擦手勢開門（累積器；畫筆/quick-swipe 不開，各自成格）
-                if (activeTool == Tool.ERASER) viewModel.beginEraseGesture()
+                eraserGesture.onDown(down.uptimeMillis)
                 // 新手勢開始：清掉上一個手勢殘留的視覺接管（正常情況手勢結尾也會清）
                 eraseVisualActive = false
                 // F3：上一筆交接中途又落筆——沿用舊行為清活路徑（提交段已在資料流，不閃），交接作廢。
@@ -1774,8 +1797,7 @@ fun InkCanvas(
                             activePathVersion++
                             // R1：擦除累積器必須結算——雙指是手勢中途才出現，前面已經
                             // 刪掉的東西（墓碑已提交）不能被靜默丟掉，否則那些筆再也回不來。
-                            if (activeTool == Tool.ERASER) viewModel.clearEraseHitPending()
-                            if (eraseGestureBegan) viewModel.discardEraseGesture()
+                            eraserGesture.onAbort()
                             viewModel.setPageLock(false)
                             return@awaitEachGesture
                         }
@@ -1900,30 +1922,22 @@ fun InkCanvas(
                         currentPathPoints.add(StrokePoint(newPoint.x, newPoint.y, w))
                         quickSwipeTrace.add(newPoint)
 
-                        if (supportsQuickSwipeEraser && !quickSwipeTriggered) {
-                            quickSwipeTriggered = shouldTriggerQuickSwipeEraser(
+                        if (supportsQuickSwipeEraser && !eraserGesture.quickSwipeTriggered) {
+                            val triggered = shouldTriggerQuickSwipeEraser(
                                 points = quickSwipeTrace,
                                 elapsedMs = drag.uptimeMillis - gestureStartTime,
                                 density = density
                             )
-                            if (quickSwipeTriggered) {
+                            if (triggered && eraserGesture.onQuickSwipe()) {
                                 eraseVisualActive = true
                                 activePath.reset()
                                 activeEnvelopePath.reset()
                                 // reset 後補 moveTo，否則後續筆段以原點起筆（同左上角怪線）。
                                 activePath.moveTo(newPoint.x, newPoint.y)
-                                // R1：快滑擦除走跟橡皮擦同一條管線。此刻才開累積器，
-                                // 整段快滑（live 批次＋final）才會合併成「一格」undo。
-                                // 舊碼沒開 → 每個 24ms 批次各推一格 RemoveStrokes，
-                                // 一次快滑＝十幾格，undo/redo 就壞了。
-                                if (!eraseGestureBegan) {
-                                    viewModel.beginEraseGesture()
-                                    eraseGestureBegan = true
-                                }
                             }
                         }
                         
-                        if (!quickSwipeTriggered && (activeTool == Tool.PEN || activeTool == Tool.HIGHLIGHTER)) {
+                        if (!eraserGesture.quickSwipeTriggered && (activeTool == Tool.PEN || activeTool == Tool.HIGHLIGHTER)) {
                             // 預覽與入庫吃「同一份原始點列」：平滑只在共用層
                             // EnvelopeUtils.presmooth 裡做一次。以前預覽先過 3 點平均，
                             // 那會把筆尖往回拉 1/3 段距（快筆 ~20px），而且提筆換成
@@ -1967,7 +1981,7 @@ fun InkCanvas(
                         activePathVersion++
                         drag.consume()
 
-                        if (activeTool == Tool.ERASER || quickSwipeTriggered) {
+                        if (activeTool == Tool.ERASER || eraserGesture.quickSwipeTriggered) {
                             // 橡皮屑(灰石粒):從橡皮擦圓環頭左右寬扇形噴出、重力往下落
                             // 「大而少」而不是「多而密」——更明顯、每幀畫的顆數少、不吃效能
                             val hp = calPos(drag.position)
@@ -1990,34 +2004,17 @@ fun InkCanvas(
                             }
                         }
 
-                        if (activeTool == Tool.ERASER || quickSwipeTriggered) {
+                        if (activeTool == Tool.ERASER || eraserGesture.quickSwipeTriggered) {
                             // Live erase: send only a recent window and throttle dispatches.
                             // This keeps interaction fluid for large documents while the final
                             // end-of-gesture pass still runs on the full path.
-                            val shouldDispatch =
-                                drag.uptimeMillis - lastEraserDispatchTime >= ERASER_LIVE_DISPATCH_INTERVAL_MS
-                            if (shouldDispatch) {
-                                val fromIndex = (currentPathPoints.size - ERASER_LIVE_WINDOW_POINTS).coerceAtLeast(0)
-                                val points = currentPathPoints.subList(fromIndex, currentPathPoints.size)
-                                    .map { Offset(it.x, it.y) }
-                                if (points.size >= 2) {
-                                    // 手勢中途只記命中不切筆（切筆留到手勢結尾，
-                                    // 避免 pointerInput key 變化中途重啟打斷手勢）。
-                                    // quick-swipe 本來就是筆：不記旗不切筆。
-                                    // 跨頁擦除：擦過紙界時鄰頁一起擦（各頁分段，累積器按頁收）。
-                                    // R1：命中進手勢累積器（橡皮擦與快滑同一條），結尾合併一格。
-                                    viewModel.deleteStrokesIntersectingAcrossPages(
-                                        eraserPointsCanvas = points,
-                                        srcPage = pageIndexRef.value,
-                                        canvasH = canvasPixelSizeState.value.height,
-                                        gapPx = pageGapPxRef.value,
-                                        pageCount = pageCountRef.value,
-                                        markEraseHit = activeTool == Tool.ERASER,
-                                        accumulateToGesture = eraseGestureBegan
-                                    )
-                                    lastEraserDispatchTime = drag.uptimeMillis
-                                }
-                            }
+                            val fromIndex = (currentPathPoints.size - ERASER_LIVE_WINDOW_POINTS).coerceAtLeast(0)
+                            val points = currentPathPoints.subList(fromIndex, currentPathPoints.size)
+                                .map { Offset(it.x, it.y) }
+                            // 手勢中途只記命中不切筆（切筆留到手勢結尾，
+                            // 避免 pointerInput key 變化中途重啟打斷手勢）。
+                            // 跨頁擦除：擦過紙界時鄰頁一起擦（各頁分段，累積器按頁收）。
+                            eraserGesture.onLive(drag.uptimeMillis, points)
                         }
                         drag = awaitDragOrCancellation(drag.id)
                     }
@@ -2043,10 +2040,7 @@ fun InkCanvas(
                     bridgingIds = null
                     bridgingSeq = -1
                     viewModel.publishInFlight(null)
-                    if (activeTool == Tool.ERASER) viewModel.clearEraseHitPending()
-                    // R1：手勢作廢＝結算累積器（已提交的墓碑仍要能 undo，見 discardEraseGesture），
-                    // 快滑擦除同樣走這裡（它的門在觸發那一刻開）。
-                    if (eraseGestureBegan) viewModel.discardEraseGesture()
+                    eraserGesture.onAbort()
                     eraseVisualActive = false
                     viewModel.setPageLock(false)
                     return@awaitEachGesture
@@ -2061,10 +2055,7 @@ fun InkCanvas(
                     bridgingIds = null
                     bridgingSeq = -1
                     viewModel.publishInFlight(null)
-                    if (activeTool == Tool.ERASER) viewModel.clearEraseHitPending()
-                    // R1：手勢作廢＝結算累積器（已提交的墓碑仍要能 undo，見 discardEraseGesture），
-                    // 快滑擦除同樣走這裡（它的門在觸發那一刻開）。
-                    if (eraseGestureBegan) viewModel.discardEraseGesture()
+                    eraserGesture.onAbort()
                     eraseVisualActive = false
                     viewModel.setPageLock(false)
                     return@awaitEachGesture
@@ -2080,20 +2071,11 @@ fun InkCanvas(
                     } else {
                         currentPathPoints.map { Offset(it.x, it.y) }
                     }
-                    viewModel.deleteStrokesIntersectingAcrossPages(
-                        eraserPointsCanvas = points,
-                        srcPage = pageIndexRef.value,
-                        canvasH = canvasPixelSizeState.value.height,
-                        gapPx = pageGapPxRef.value,
-                        pageCount = pageCountRef.value,
-                        markEraseHit = activeTool == Tool.ERASER,
-                        switchToPenAfterEraseHit = activeTool == Tool.ERASER,
-                        accumulateToGesture = eraseGestureBegan
-                    )
+                    eraserGesture.onFinish(points)
                 }
                 when (activeTool) {
                     Tool.PEN, Tool.HIGHLIGHTER -> {
-                        if (quickSwipeTriggered) {
+                        if (eraserGesture.quickSwipeTriggered) {
                             TouchEventLogger.logOutcome(
                                 sessionId       = sessionId,
                                 outcome         = "QUICK_SWIPE_ERASE",
@@ -2231,7 +2213,7 @@ fun InkCanvas(
                 }
                 // R1：擦除手勢關門（合併推一格）。橡皮擦與「已觸發的快滑擦除」都開過門，
                 // 所以這裡看旗標而不是看工具——看工具的話快滑那條永遠關不了門。
-                if (eraseGestureBegan) viewModel.endEraseGesture()
+                eraserGesture.onEnd()
                 eraseVisualActive = false
                 // 兜底：自由筆各提交路徑在此統一清鎖（PEN/HL 已在分支內清過，重複無害）
                 viewModel.setPageLock(false)
