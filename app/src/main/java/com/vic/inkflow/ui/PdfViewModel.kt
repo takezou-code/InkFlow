@@ -476,20 +476,11 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun shiftDocYForMoveLocked(documentUri: String, fromIndex: Int, toIndex: Int) {
         val stride = currentStrideOrNull() ?: return
         if (fromIndex == toIndex) return
-        if (fromIndex < toIndex) {
-            // (from, to] 上移一頁：docY [(from+1)*s, (to+1)*s) -= s
-            val y0 = (fromIndex + 1) * stride
-            val y1 = (toIndex + 1) * stride
-            repos.pageOps.shiftDocYRange(documentUri, y0, y1, -stride)
-        } else {
-            // [to, from) 下移一頁：docY [to*s, from*s) += s
-            val y0 = toIndex * stride
-            val y1 = fromIndex * stride
-            repos.pageOps.shiftDocYRange(documentUri, y0, y1, stride)
-        }
-        // 被搬頁 from -> to
-        val pageDy = (toIndex - fromIndex) * stride
-        repos.pageOps.shiftDocYRange(documentUri, fromIndex * stride, (fromIndex + 1) * stride, pageDy)
+        // 不能拆成兩段 range 位移：搬頁時兩段在邊界正好相接（下移時先把 (from,to] 減一頁高，
+        // 鄫頁就落在 from 的 docY 上），第二次位移會把它一起搬走 → 兩頁共用同一個 docY。
+        // docY 是 pageIndex 的純導出值（DAO 的再次全量重算：docY = pageIndex*stride + offset），
+        // 而上面 repos.pageOps.movePage 已經把 pageIndex 改對了，這裡直接全量重算最準。
+        repos.pageOps.backfillAllDocY(documentUri, stride)
     }
 
     fun getBookmarkedPages(documentUri: String): kotlinx.coroutines.flow.Flow<List<Int>> {
