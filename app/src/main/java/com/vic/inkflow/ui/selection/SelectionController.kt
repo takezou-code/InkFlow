@@ -156,7 +156,7 @@ internal class SelectionController(
     /** 開始縮放：[anchorCanvas] 是對角把手（縮放不動的那一點）。 */
     fun beginResize(anchorCanvas: Offset) {
         val st = _state.value
-        if (!st.hasItems) return
+        if (!st.hasItems || st.phase == SelectionPhase.RESOLVING) return
         dragOrigin = st.items
         dragRegion = st.region
         dragFrame = st.frame
@@ -414,39 +414,42 @@ internal class SelectionController(
             var imagesDeleted = false
             var textsDeleted = false
             try {
-                if (strokeIds.isNotEmpty()) {
-                    try {
-                        repos.strokes.tombstoneStrokesByIds(strokeIds)
-                        strokesDeleted = true
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        showIds(strokeIds)
-                        android.util.Log.e("Selection", "delete strokes failed, unhidden", e)
-                    }
-                }
-                if (items.images.isNotEmpty()) {
-                    try {
-                        repos.transaction {
-                            items.images.forEach { repos.images.deleteById(it.id) }
+                // 不變量 1：寫入序列化。拿 writeMutex 才不會和進行中的 move/resize 交易交錯。
+                writeMutex.withLock {
+                    if (strokeIds.isNotEmpty()) {
+                        try {
+                            repos.strokes.tombstoneStrokesByIds(strokeIds)
+                            strokesDeleted = true
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            showIds(strokeIds)
+                            android.util.Log.e("Selection", "delete strokes failed, unhidden", e)
                         }
-                        imagesDeleted = true
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        showIds(imageIds)
-                        android.util.Log.e("Selection", "delete images failed, unhidden", e)
                     }
-                }
-                if (items.texts.isNotEmpty()) {
-                    try {
-                        repos.texts.tombstoneByIds(textIds)
-                        textsDeleted = true
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        showIds(textIds)
-                        android.util.Log.e("Selection", "delete texts failed, unhidden", e)
+                    if (items.images.isNotEmpty()) {
+                        try {
+                            repos.transaction {
+                                items.images.forEach { repos.images.deleteById(it.id) }
+                            }
+                            imagesDeleted = true
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            showIds(imageIds)
+                            android.util.Log.e("Selection", "delete images failed, unhidden", e)
+                        }
+                    }
+                    if (items.texts.isNotEmpty()) {
+                        try {
+                            repos.texts.tombstoneByIds(textIds)
+                            textsDeleted = true
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            showIds(textIds)
+                            android.util.Log.e("Selection", "delete texts failed, unhidden", e)
+                        }
                     }
                 }
                 withContext(Dispatchers.Main) {
@@ -476,24 +479,27 @@ internal class SelectionController(
             val createdImages = mutableListOf<ImageAnnotation>()
             val createdTexts = mutableListOf<TextAnnotation>()
             try {
-                source.strokes.forEach { original ->
-                    val newId = UUID.randomUUID().toString()
-                    val copiedStroke = original.stroke.copy(id = newId)
-                    val copiedPoints = original.points.map { it.copy(id = 0, strokeId = newId) }
+                // 不變量 1＋2：拿 writeMutex 序列化；所有複製品在同一個交易裡（要麼全進、要麼全不進）。
+                writeMutex.withLock {
                     repos.transaction {
-                        repos.strokes.insertStroke(copiedStroke)
-                        repos.strokes.insertPoints(copiedPoints)
+                        source.strokes.forEach { original ->
+                            val newId = UUID.randomUUID().toString()
+                            val copiedStroke = original.stroke.copy(id = newId)
+                            val copiedPoints = original.points.map { it.copy(id = 0, strokeId = newId) }
+                            repos.strokes.insertStroke(copiedStroke)
+                            repos.strokes.insertPoints(copiedPoints)
+                            createdStrokes += StrokeWithSamples(copiedStroke, copiedPoints)
+                        }
+                        source.images.forEach { original ->
+                            original.copy(id = UUID.randomUUID().toString())
+                                .also { repos.images.insert(it); createdImages += it }
+                        }
+                        source.texts.forEach { original ->
+                            // 複製品是獨立文字框：不能共用 flowId（否則重排會把兩份互相推擠）。
+                            original.copy(id = UUID.randomUUID().toString(), flowId = null)
+                                .also { repos.texts.insert(it); createdTexts += it }
+                        }
                     }
-                    createdStrokes += StrokeWithSamples(copiedStroke, copiedPoints)
-                }
-                source.images.forEach { original ->
-                    original.copy(id = UUID.randomUUID().toString())
-                        .also { repos.images.insert(it); createdImages += it }
-                }
-                source.texts.forEach { original ->
-                    // 複製品是獨立文字框：不能共用 flowId（否則重排會把兩份互相推擠）。
-                    original.copy(id = UUID.randomUUID().toString(), flowId = null)
-                        .also { repos.texts.insert(it); createdTexts += it }
                 }
                 withContext(Dispatchers.Main) {
                     val st = _state.value
@@ -512,15 +518,18 @@ internal class SelectionController(
             } catch (e: Exception) {
                 // 部分複製失敗＝把已插進去的複製品收回，且**不記 undo 格**。
                 // 留著的話畫面上有複製品、歷史裡卻沒有那一格 → 使用者刪不掉也復原不了。
-                runCatching {
-                    repos.transaction {
-                        if (createdStrokes.isNotEmpty()) {
-                            repos.strokes.deleteStrokesByIds(createdStrokes.map { it.stroke.id })
+                // 交易本身已回滾；這裡仍做一次冪等清理，涵蓋「DB 成功後 Main 端才失敗」的路徑。
+                writeMutex.withLock {
+                    runCatching {
+                        repos.transaction {
+                            if (createdStrokes.isNotEmpty()) {
+                                repos.strokes.deleteStrokesByIds(createdStrokes.map { it.stroke.id })
+                            }
+                            createdImages.forEach { repos.images.deleteById(it.id) }
+                            createdTexts.forEach { repos.texts.deleteById(it.id) }
                         }
-                        createdImages.forEach { repos.images.deleteById(it.id) }
-                        createdTexts.forEach { repos.texts.deleteById(it.id) }
-                    }
-                }.onFailure { android.util.Log.w("Selection", "copy rollback failed", it) }
+                    }.onFailure { android.util.Log.w("Selection", "copy rollback failed", it) }
+                }
                 android.util.Log.e("Selection", "copy selected failed, rolled back", e)
             } finally {
                 endEdit()

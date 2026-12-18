@@ -33,6 +33,7 @@ class InkFlowRepositories(private val db: AppDatabase) {
     val flowAiMessages = RoomFlowAiMessageRepository(db.flowAiMessageDao())
     val flowAiSummaries = RoomFlowAiSummaryRepository(db.flowAiSummaryDao())
     val flowAiConversations = RoomFlowAiConversationRepository(
+        db,
         db.flowAiConversationDao(),
         flowAiMessages,
         flowAiSummaries

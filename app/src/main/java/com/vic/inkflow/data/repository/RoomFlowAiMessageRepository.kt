@@ -1,5 +1,7 @@
 package com.vic.inkflow.data.repository
 
+import androidx.room.withTransaction
+import com.vic.inkflow.data.AppDatabase
 import com.vic.inkflow.data.FlowAiConversationDao
 import com.vic.inkflow.data.FlowAiConversationEntity
 import com.vic.inkflow.data.FlowAiMessageDao
@@ -60,6 +62,7 @@ class RoomFlowAiMessageRepository(
  * 中途失敗不能留下「沒有訊息的對話列」或反過來的孤兒訊息。
  */
 class RoomFlowAiConversationRepository(
+    private val db: AppDatabase,
     private val dao: FlowAiConversationDao,
     private val messages: RoomFlowAiMessageRepository,
     private val summaries: RoomFlowAiSummaryRepository
@@ -91,14 +94,20 @@ class RoomFlowAiConversationRepository(
     }
 
     suspend fun delete(conversationId: Long) = withContext(Dispatchers.IO) {
-        dao.delete(conversationId)
-        messages.deleteForConversation(conversationId)
-        summaries.delete(conversationId)
+        db.withTransaction {
+            dao.delete(conversationId)
+            messages.deleteForConversation(conversationId)
+            summaries.delete(conversationId)
+        }
+        Unit
     }
 
     suspend fun deleteForDoc(docId: String) = withContext(Dispatchers.IO) {
-        summaries.deleteForDoc(docId)
-        messages.deleteForDoc(docId)
-        dao.deleteForDoc(docId)
+        db.withTransaction {
+            summaries.deleteForDoc(docId)
+            messages.deleteForDoc(docId)
+            dao.deleteForDoc(docId)
+        }
+        Unit
     }
 }

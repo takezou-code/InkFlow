@@ -1029,6 +1029,12 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v43 — AI 對話 session 化。**必須冪等**（同 v26/v27 教訓）：ALTER 先讀
+         * PRAGMA table_info 只補缺欄；backfill 只碰尚未歸屬（`conversation_id = 0`）的舊訊息，
+         * 且已有對話的文件跳過——重跑不重複建對話、也不改已歸屬訊息；摘要重建只在舊 schema
+         * （還有 `doc_id`）時執行，`INSERT OR IGNORE` 容忍 partial rerun。
+         */
         private val MIGRATION_42_43 = object : Migration(42, 43) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 // 1) 對話表：一段對話一列；既有訊息歸進各文件的「先前的對話」。
@@ -1045,41 +1051,65 @@ abstract class AppDatabase : RoomDatabase() {
                         "ON `flow_ai_conversations` (`doc_id`)"
                 )
                 // 2) 訊息掛到對話＋agent 過程欄。0 只出現在 backfill 之前的舊列。
-                db.execSQL(
-                    "ALTER TABLE `flow_ai_messages` ADD COLUMN `conversation_id` " +
-                        "INTEGER NOT NULL DEFAULT 0"
-                )
-                db.execSQL("ALTER TABLE `flow_ai_messages` ADD COLUMN `agent_trace` TEXT")
+                val messageColumns = mutableSetOf<String>()
+                db.query("PRAGMA table_info(`flow_ai_messages`)").use { c ->
+                    val nameIdx = c.getColumnIndexOrThrow("name")
+                    while (c.moveToNext()) messageColumns.add(c.getString(nameIdx))
+                }
+                if ("conversation_id" !in messageColumns) {
+                    db.execSQL(
+                        "ALTER TABLE `flow_ai_messages` ADD COLUMN `conversation_id` " +
+                            "INTEGER NOT NULL DEFAULT 0"
+                    )
+                }
+                if ("agent_trace" !in messageColumns) {
+                    db.execSQL("ALTER TABLE `flow_ai_messages` ADD COLUMN `agent_trace` TEXT")
+                }
                 // 3) Backfill：每個出現過訊息的文件建一列對話（時間範圍照抄逐字稿）。
                 db.execSQL(
                     "INSERT INTO `flow_ai_conversations` " +
                         "(`doc_id`, `title`, `created_at`, `updated_at`) " +
                         "SELECT `doc_id`, '先前的對話', MIN(`created_at`), MAX(`created_at`) " +
-                        "FROM `flow_ai_messages` GROUP BY `doc_id`"
+                        "FROM `flow_ai_messages` " +
+                        "WHERE `conversation_id` = 0 " +
+                        "AND NOT EXISTS (SELECT 1 FROM `flow_ai_conversations` c " +
+                        "WHERE c.`doc_id` = `flow_ai_messages`.`doc_id`) " +
+                        "GROUP BY `doc_id`"
                 )
                 db.execSQL(
                     "UPDATE `flow_ai_messages` SET `conversation_id` = " +
                         "(SELECT `id` FROM `flow_ai_conversations` " +
-                        "WHERE `flow_ai_conversations`.`doc_id` = `flow_ai_messages`.`doc_id`)"
+                        "WHERE `flow_ai_conversations`.`doc_id` = `flow_ai_messages`.`doc_id` " +
+                        "ORDER BY `id` LIMIT 1) " +
+                        "WHERE `conversation_id` = 0"
                 )
                 // 4) 摘要改 per-conversation（SQLite 不能改 PK，重建表搬資料；不丟任何列）。
-                db.execSQL(
-                    "CREATE TABLE IF NOT EXISTS `flow_ai_summaries_new` (" +
-                        "`conversation_id` INTEGER NOT NULL PRIMARY KEY, " +
-                        "`summary` TEXT NOT NULL, " +
-                        "`covered_upto_id` INTEGER NOT NULL, " +
-                        "`updated_at` INTEGER NOT NULL)"
-                )
-                db.execSQL(
-                    "INSERT INTO `flow_ai_summaries_new` " +
-                        "(`conversation_id`, `summary`, `covered_upto_id`, `updated_at`) " +
-                        "SELECT " +
-                        "(SELECT `id` FROM `flow_ai_conversations` " +
-                        "WHERE `flow_ai_conversations`.`doc_id` = `flow_ai_summaries`.`doc_id`), " +
-                        "`summary`, `covered_upto_id`, `updated_at` FROM `flow_ai_summaries`"
-                )
-                db.execSQL("DROP TABLE `flow_ai_summaries`")
-                db.execSQL("ALTER TABLE `flow_ai_summaries_new` RENAME TO `flow_ai_summaries`")
+                // 舊 schema 才有 `doc_id`；重跑時表已是新 schema，跳過（否則 SQL 會炸 no such column）。
+                val summaryColumns = mutableSetOf<String>()
+                db.query("PRAGMA table_info(`flow_ai_summaries`)").use { c ->
+                    val nameIdx = c.getColumnIndexOrThrow("name")
+                    while (c.moveToNext()) summaryColumns.add(c.getString(nameIdx))
+                }
+                if ("doc_id" in summaryColumns) {
+                    db.execSQL(
+                        "CREATE TABLE IF NOT EXISTS `flow_ai_summaries_new` (" +
+                            "`conversation_id` INTEGER NOT NULL PRIMARY KEY, " +
+                            "`summary` TEXT NOT NULL, " +
+                            "`covered_upto_id` INTEGER NOT NULL, " +
+                            "`updated_at` INTEGER NOT NULL)"
+                    )
+                    db.execSQL(
+                        "INSERT OR IGNORE INTO `flow_ai_summaries_new` " +
+                            "(`conversation_id`, `summary`, `covered_upto_id`, `updated_at`) " +
+                            "SELECT " +
+                            "(SELECT `id` FROM `flow_ai_conversations` " +
+                            "WHERE `flow_ai_conversations`.`doc_id` = `flow_ai_summaries`.`doc_id` " +
+                            "ORDER BY `id` LIMIT 1), " +
+                            "`summary`, `covered_upto_id`, `updated_at` FROM `flow_ai_summaries`"
+                    )
+                    db.execSQL("DROP TABLE `flow_ai_summaries`")
+                    db.execSQL("ALTER TABLE `flow_ai_summaries_new` RENAME TO `flow_ai_summaries`")
+                }
             }
         }
 
