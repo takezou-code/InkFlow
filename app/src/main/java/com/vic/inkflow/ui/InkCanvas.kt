@@ -104,6 +104,8 @@ import com.vic.inkflow.util.InkWidthModel
 import com.vic.inkflow.util.PalmRejectionFilter
 import com.vic.inkflow.ui.gesture.ShapeGestureHost
 import com.vic.inkflow.ui.gesture.shapeGesture
+import com.vic.inkflow.ui.gesture.TextGestureHost
+import com.vic.inkflow.ui.gesture.textGesture
 import com.vic.inkflow.util.TouchEventLogger
 import com.vic.inkflow.util.EnvelopeUtils
 import com.vic.inkflow.util.StrokePoint
@@ -1084,231 +1086,92 @@ fun InkCanvas(
 
                 // Text tool: selection, move, resize, or new text placement
                 if (activeTool == Tool.TEXT) {
-                    val cs = canvasPixelSizeState.value
-                    val sx = DocTransform.scaleX(cs.width, viewModel.modelWidth)
-                    val sy = DocTransform.scaleY(cs.height, viewModel.modelHeight)
-                    val annotations = textAnnotationsRef.value
-                    val selId = selectedTextIdRef.value
-                    val selAnn = if (selId != null) annotations.firstOrNull { it.id == selId } else null
+                    // 手勢狀態都是這裡的 remember 變數：object 內的成員與外層同名會遞迴，
+                    // 所以先捕獲 getter/setter 再交給 TextGestureHost（見 gesture/TextGesture.kt）。
+                    val getVersion = { activePathVersion }
+                    val setVersion = { v: Int -> activePathVersion = v }
+                    val getPressedHandle = { pressedHandleCenter }
+                    val setPressedHandle = { v: Offset? -> pressedHandleCenter = v }
+                    val getBoxDelta = { textBoxWidthDelta }
+                    val setBoxDelta = { v: Float -> textBoxWidthDelta = v }
+                    val getFontDelta = { textFontSizeDelta }
+                    val setFontDelta = { v: Float -> textFontSizeDelta = v }
+                    val getMoveDelta = { textMoveDelta }
+                    val setMoveDelta = { v: Offset -> textMoveDelta = v }
+                    val getSettle = { pendingTextSettle }
+                    val setSettle = { v: PendingTextSettle? -> pendingTextSettle = v }
+                    val getEditId = { inlineTextEditId }
+                    val setEditId = { v: String? -> inlineTextEditId = v }
+                    val getTextValue = { inlineTextValue }
+                    val setTextValue = { v: String -> inlineTextValue = v }
+                    val getTextColor = { inlineTextColor }
+                    val setTextColor = { v: Color -> inlineTextColor = v }
+                    val getNewPos = { inlineTextNewPos }
+                    val setNewPos = { v: Offset? -> inlineTextNewPos = v }
+                    val getSelTextId = { selectedTextAnnotationId }
+                    val setSelTextId = { v: String? -> selectedTextAnnotationId = v }
+                    val pinchNow = { pinchActive }
+                    val vmNow = viewModel
+                    val scopeNow = scope
+                    val radiusNow = handleHitRadiusPx
+                    val canvasStateNow = canvasPixelSizeState
+                    val textsNow = textAnnotationsRef
+                    val selIdNow = selectedTextIdRef
+                    val edgeScrollNow = onEdgeAutoScrollRef
+                    val pageIdxNow = pageIndexRef
+                    val pageCountNow = pageCountRef
+                    val colorNow = selectedColorRef
 
-                    if (selAnn != null) {
-                        val currentTextRect = textAnnotationHitRect(
-                            selAnn, sx, sy, boxWidthDelta = textBoxWidthDelta
-                        ).translate(textMoveDelta)
-                        // 兩顆把手：右下角＝字級、右緣中點＝框寬。用「最近優先」挑，
-                        // 短框時兩顆的 48dp 命中圈必然重疊（同圖片把手的理由）。
-                        val cornerHandle = Offset(currentTextRect.right, currentTextRect.bottom)
-                        val widthHandle = if (selAnn.boxWidth != null)
-                            Offset(currentTextRect.right, currentTextRect.center.y) else null
-                        val handleCandidates =
-                            if (widthHandle != null) listOf(cornerHandle, widthHandle) else listOf(cornerHandle)
-                        val handleHit = nearestHandleIndex(startOffset, handleCandidates, handleHitRadiusPx)
-
-                        // 寬度把手（框右緣中點）：拖曳改框寬 → 立即重排。只有文字框（boxWidth 有值）有。
-                        if (handleHit == 1 && widthHandle != null) {
-                            down.consume()
-                            pressedHandleCenter = widthHandle
-                            val startBoxW = selAnn.boxWidth!!
-                            var accW = 0f
-                            var drag = awaitDragOrCancellation(down.id)
-                            while (drag != null && drag.pressed) {
-                                if (pinchActive) {
-                                    val w = (startBoxW + accW).coerceAtLeast(TEXT_BOX_MIN_WIDTH)
-                                    viewModel.commitTextAnnotationWidth(selAnn.id, w)
-                                    pendingTextSettle = PendingTextSettle(
-                                        id = selAnn.id, modelX = selAnn.modelX, modelY = selAnn.modelY,
-                                        fontSize = selAnn.fontSize, boxWidth = w
-                                    )
-                                    activePathVersion++
-                                    pressedHandleCenter = null
-                                    return@awaitEachGesture
-                                }
-                                accW += drag.positionChange().x * viewModel.modelWidth / cs.width.coerceAtLeast(1f)
-                                textBoxWidthDelta = accW
-                                activePathVersion++
-                                drag.consume()
-                                drag = awaitDragOrCancellation(drag.id)
-                            }
-                            val newW = (startBoxW + accW).coerceAtLeast(TEXT_BOX_MIN_WIDTH)
-                            viewModel.commitTextAnnotationWidth(selAnn.id, newW)
-                            // 不歸零 textBoxWidthDelta：等熱流回報新框寬才清（見 PendingTextSettle）
-                            pendingTextSettle = PendingTextSettle(
-                                id = selAnn.id, modelX = selAnn.modelX, modelY = selAnn.modelY,
-                                fontSize = selAnn.fontSize, boxWidth = newW
-                            )
-                            activePathVersion++
-                            pressedHandleCenter = null
-                            return@awaitEachGesture
-                        }
-
-                        // Resize handle hit（右下角＝字級）
-                        if (handleHit == 0) {
-                            down.consume()
-                            pressedHandleCenter = cornerHandle
-                            var accModelDelta = 0f
-                            var drag = awaitDragOrCancellation(down.id)
-                            while (drag != null && drag.pressed) {
-                                if (pinchActive) {
-                                    viewModel.commitTextAnnotationResize(selAnn.id, selAnn.modelX, selAnn.modelY, selAnn.fontSize + accModelDelta)
-                                    pendingTextSettle = PendingTextSettle(
-                                        id = selAnn.id,
-                                        modelX = selAnn.modelX,
-                                        modelY = selAnn.modelY,
-                                        fontSize = selAnn.fontSize + accModelDelta,
-                                        boxWidth = selAnn.boxWidth
-                                    )
-                                    activePathVersion++
-                                    pressedHandleCenter = null
-                                    return@awaitEachGesture
-                                }
-                                // Standard resize UX: dragging toward bottom-right = bigger
-                                val change = drag.positionChange()
-                                val diagonal = (change.x + change.y) / 2f
-                                accModelDelta += diagonal * viewModel.modelWidth / cs.width.coerceAtLeast(1f)
-                                textFontSizeDelta = accModelDelta
-                                activePathVersion++
-                                drag.consume()
-                                drag = awaitDragOrCancellation(drag.id)
-                            }
-                            viewModel.commitTextAnnotationResize(selAnn.id, selAnn.modelX, selAnn.modelY, selAnn.fontSize + accModelDelta)
-                            // 不歸零 textFontSizeDelta：等熱流回報新字級才清（見 PendingTextSettle）
-                            pendingTextSettle = PendingTextSettle(
-                                id = selAnn.id,
-                                modelX = selAnn.modelX,
-                                modelY = selAnn.modelY,
-                                fontSize = selAnn.fontSize + accModelDelta,
-                                boxWidth = selAnn.boxWidth
-                            )
-                            activePathVersion++
-                            pressedHandleCenter = null
-                            return@awaitEachGesture
-                        }
-
-                        // Move: drag inside the selected text box; plain tap re-edits contents inline
-                        if (currentTextRect.contains(startOffset)) {
-                            down.consume()
-                            viewModel.setPageLock(true)
-                            var totalDelta = Offset.Zero
-                            // 跟手絕對式 + 邊緣自捲（全手勢共用一套）：
-                            // 位移一律由「當下事件」絕對算；紙被捲動時觸控座標也會跟著 shift，
-                            // 所以「上次事件之後自捲了多少」要補回預覽，否則手指停在邊緣時
-                            // 物件會被頁面捲走。補的是**實際**捲動量（貼到頭尾時列表會吃掉一部分）。
-                            val firstDrag = awaitDragOrCancellation(down.id)
-                            if (firstDrag != null) {
-                                var pointer = firstDrag.position
-                                var scrolled = 0f
-                                var scrolledAtEvent = 0f
-                                var ev: PointerInputChange? = firstDrag
-                                // 幀迴圈跑在組合 scope（pointer scope 禁止自建協程）；
-                                // 手勢結束時 finally 取消，不會外溢。
-                                val autoScroll = scope.launch {
-                                    while (isActive) {
-                                        delay(EDGE_SCROLL_TICK_MS)
-                                        val applied = onEdgeAutoScrollRef.value(pointer.y)
-                                        if (applied != 0f) {
-                                            scrolled += applied
-                                            totalDelta = (pointer - startOffset) +
-                                                Offset(0f, scrolled - scrolledAtEvent)
-                                            textMoveDelta = totalDelta
-                                            activePathVersion++
-                                        }
-                                    }
-                                }
-                                try {
-                                    while (ev != null && ev.pressed) {
-                                        pointer = ev.position
-                                        scrolledAtEvent = scrolled
-                                        totalDelta = pointer - startOffset
-                                        textMoveDelta = totalDelta
-                                        if (pinchActive) {
-                                            viewModel.commitTextAnnotationMove(selAnn.id, totalDelta.x, totalDelta.y)
-                                            textMoveDelta = Offset.Zero
-                                            activePathVersion++
-                                            viewModel.setPageLock(false)
-                                            return@awaitEachGesture
-                                        }
-                                        activePathVersion++
-                                        ev.consume()
-                                        ev = awaitDragOrCancellation(ev.id)
-                                    }
-                                } finally {
-                                    autoScroll.cancel()
-                                }
-                            }
-                            if (totalDelta == Offset.Zero) {
-                                inlineTextEditId = selAnn.id
-                                inlineTextValue  = selAnn.text
-                                inlineTextColor  = Color(selAnn.colorArgb)
-                                viewModel.setPageLock(false)
-                            } else {
-                                // 跨頁：總位移把文字推出本頁 → 整顆換頁；否則舊提交。
-                                // **文字流成員不換頁**：換頁等於離開那條流的排序鏈（重排只能在
-                                // 同一頁內量），所以流的成員一律留在本頁、由 VM 夾在紙面內。
-                                val isFlowMember = selAnn.flowId != null
-                                val cs = canvasPixelSizeState.value
-                                val scaleX = DocTransform.invScaleX(cs.width, viewModel.modelWidth)
-                                val scaleY = DocTransform.invScaleY(cs.height, viewModel.modelHeight)
-                                val newModelX = selAnn.modelX + totalDelta.x * scaleX
-                                val newModelY = selAnn.modelY + totalDelta.y * scaleY
-                                val wrapped = if (isFlowMember) null else wrapCrossPageY(
-                                    newModelY, viewModel.modelHeight,
-                                    pageIndexRef.value, pageCountRef.value
-                                )
-                                if (wrapped != null) {
-                                    viewModel.commitTextAnnotationMoveToPage(
-                                        selAnn.id, wrapped.first, newModelX, wrapped.second
-                                    )
-                                    viewModel.setPageLock(false)
-                                    // M1 全活頁：不激活不跳轉；脫選（M2 改框跟內容走）
-                                    selectedTextAnnotationId = null
-                                    textMoveDelta = Offset.Zero
-                                    activePathVersion++
-                                    return@awaitEachGesture
-                                }
-                                viewModel.commitTextAnnotationMove(selAnn.id, totalDelta.x, totalDelta.y)
-                                viewModel.setPageLock(false)
-                                // 不歸零 textMoveDelta：等熱流回報新位置才清（見 PendingTextSettle），
-                                // 否則 DB 回報前的幾幀會用舊位置＋0 繪製 → 文字閃一下。
-                                pendingTextSettle = PendingTextSettle(
-                                    id = selAnn.id,
-                                    modelX = selAnn.modelX + totalDelta.x * scaleX,
-                                    modelY = selAnn.modelY + totalDelta.y * scaleY,
-                                    fontSize = selAnn.fontSize,
-                                    boxWidth = selAnn.boxWidth,
-                                    // 整條流搬動會被夾在紙面內 → 預測座標不一定成立，只認 id。
-                                    anyPosition = isFlowMember
-                                )
-                                activePathVersion++
-                                return@awaitEachGesture
-                            }
-                            textMoveDelta = Offset.Zero
-                            activePathVersion++
-                            return@awaitEachGesture
-                        }
-                    }
-
-                    // Tap on any annotation to select it（用「內容」框，見 textAnnotationContentRect）
-                    val hitAnn = annotations.firstOrNull { ann ->
-                        textAnnotationContentRect(ann, sx, sy).contains(startOffset)
-                    }
-                    if (hitAnn != null) {
-                        selectedTextAnnotationId = hitAnn.id
-                        textMoveDelta = Offset.Zero
-                        textFontSizeDelta = 0f
-                        textBoxWidthDelta = 0f
-                        down.consume()
-                        activePathVersion++
-                        return@awaitEachGesture
-                    }
-
-                    // Tap on empty space: deselect and open the inline editor at the tap point
-                    selectedTextAnnotationId = null
-                    textMoveDelta = Offset.Zero
-                    inlineTextEditId = null
-                    inlineTextNewPos = startOffset
-                    inlineTextValue  = ""
-                    inlineTextColor  = selectedColorRef.value
-                    down.consume()
+                    textGesture(
+                        host = object : TextGestureHost {
+                            override val viewModel get() = vmNow
+                            override val scope get() = scopeNow
+                            override val pinchActive get() = pinchNow()
+                            override val handleHitRadiusPx get() = radiusNow
+                            override val canvasPixelSizeState get() = canvasStateNow
+                            override val textAnnotationsRef get() = textsNow
+                            override val selectedTextIdRef get() = selIdNow
+                            override val onEdgeAutoScrollRef get() = edgeScrollNow
+                            override val pageIndexRef get() = pageIdxNow
+                            override val pageCountRef get() = pageCountNow
+                            override val selectedColorRef get() = colorNow
+                            override var activePathVersion: Int
+                                get() = getVersion()
+                                set(v) = setVersion(v)
+                            override var pressedHandleCenter: Offset?
+                                get() = getPressedHandle()
+                                set(v) = setPressedHandle(v)
+                            override var textBoxWidthDelta: Float
+                                get() = getBoxDelta()
+                                set(v) = setBoxDelta(v)
+                            override var textFontSizeDelta: Float
+                                get() = getFontDelta()
+                                set(v) = setFontDelta(v)
+                            override var textMoveDelta: Offset
+                                get() = getMoveDelta()
+                                set(v) = setMoveDelta(v)
+                            override var pendingTextSettle: PendingTextSettle?
+                                get() = getSettle()
+                                set(v) = setSettle(v)
+                            override var inlineTextEditId: String?
+                                get() = getEditId()
+                                set(v) = setEditId(v)
+                            override var inlineTextValue: String
+                                get() = getTextValue()
+                                set(v) = setTextValue(v)
+                            override var inlineTextColor: Color
+                                get() = getTextColor()
+                                set(v) = setTextColor(v)
+                            override var inlineTextNewPos: Offset?
+                                get() = getNewPos()
+                                set(v) = setNewPos(v)
+                            override var selectedTextAnnotationId: String?
+                                get() = getSelTextId()
+                                set(v) = setSelTextId(v)
+                        },
+                        down = down,
+                        startOffset = startOffset
+                    )
                     return@awaitEachGesture
                 }
 
