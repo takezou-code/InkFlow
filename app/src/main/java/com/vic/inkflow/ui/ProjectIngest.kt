@@ -237,7 +237,7 @@ class ProjectIngester(
         val textLayer = when (source.kind) {
             ProjectSourceEntity.KIND_PDF -> extractPdf(file)
             ProjectSourceEntity.KIND_IMAGE -> listOf(PageText(1, ""))
-            else -> listOf(PageText(1, decodeText(file.readBytes())))
+            else -> listOf(PageText(1, withContext(Dispatchers.IO) { decodeText(file.readBytes()) }))
         }
         val deficient = ProjectOcr.pagesNeedingOcr(textLayer, OCR_MIN_CHARS_PER_PAGE)
         if (deficient.isEmpty()) return Extracted(textLayer, 0)
