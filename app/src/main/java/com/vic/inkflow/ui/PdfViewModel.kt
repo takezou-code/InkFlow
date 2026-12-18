@@ -2496,12 +2496,21 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
         pageSizeScanJob?.cancel()
         pageSizeScanJob = null
         renderScope.cancel()
-        try {
-            pdfRenderer?.close()
-            parcelFileDescriptor?.close()
-        } catch (_: Exception) {}
-        pdfRenderer = null
-        parcelFileDescriptor = null
+        // 不能在這裡直接 close：in-flight 的原生 page.render() 不可中斷，cancel() 也攔不住，
+        // 關掉 renderer 之後它還會寫回已釋放的 native 記憶體 → 原生 crash。
+        // 收尾排在同一把 renderMutex 後面，等那筆 render 真的結束才關（ViewModel 已死，
+        // 這個短命 scope 只活到收尾完成）。
+        CoroutineScope(Dispatchers.IO).launch {
+            renderMutex.withLock {
+                try {
+                    pdfRenderer?.close()
+                    parcelFileDescriptor?.close()
+                } catch (_: Exception) {
+                }
+                pdfRenderer = null
+                parcelFileDescriptor = null
+            }
+        }
         bitmapCache.evictAll()
         thumbnailCache.evictAll()
         bitmapScale.clear()
