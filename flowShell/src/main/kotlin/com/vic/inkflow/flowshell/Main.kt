@@ -14,7 +14,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -30,6 +37,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.FrameWindowScope
@@ -316,7 +324,22 @@ private fun FrameWindowScope.ShellApp(
             val next = if (ws.activeTabId == id) {
                 remaining.lastOrNull()?.id ?: WorkspaceState.LIBRARY_TAB_ID
             } else ws.activeTabId
-            ws.copy(tabs = remaining, activeTabId = next)
+            ws.copy(
+                tabs = remaining,
+                activeTabId = next,
+                // 右側分割的分頁被關掉（或剛好變成作用中）就取消分割。
+                secondaryTabId = ws.secondaryTabId?.takeIf { sid ->
+                    sid != next && remaining.any { it.id == sid }
+                }
+            )
+        }
+    }
+
+    /** 切換分頁；若點到分割右側那個分頁，就交換兩邊（一個分頁只能有一個 JCEF 實例）。 */
+    fun activateTab(id: String) {
+        updateWorkspace { ws ->
+            if (ws.secondaryTabId == id) ws.copy(activeTabId = id, secondaryTabId = ws.activeTabId)
+            else ws.copy(activeTabId = id)
         }
     }
 
@@ -595,6 +618,18 @@ private fun FrameWindowScope.ShellApp(
                                 ) {
                                     updateWorkspace { it.copy(sidebarVisible = !it.sidebarVisible) }
                                 },
+                                ShellMenuItem(
+                                    if (workspace.secondaryTabId != null) "取消分割檢視" else "分割檢視"
+                                ) {
+                                    updateWorkspace { ws ->
+                                        if (ws.secondaryTabId != null) {
+                                            ws.copy(secondaryTabId = null)
+                                        } else {
+                                            val other = ws.tabs.firstOrNull { it.id != ws.activeTabId }
+                                            if (other == null) ws else ws.copy(secondaryTabId = other.id)
+                                        }
+                                    }
+                                },
                                 ShellMenuItem("計算機") { showCalc = true },
                                 ShellMenuItem("切換主題") { toggleTheme() }
                             )
@@ -615,7 +650,7 @@ private fun FrameWindowScope.ShellApp(
                 TabStrip(
                     tabs = workspace.tabs,
                     activeId = workspace.activeTabId,
-                    onActivate = { id -> updateWorkspace { it.copy(activeTabId = id) } },
+                    onActivate = { id -> activateTab(id) },
                     onClose = { id -> requestClose(id) }
                 )
 
@@ -625,7 +660,7 @@ private fun FrameWindowScope.ShellApp(
                         tabs = workspace.tabs,
                         activeId = workspace.activeTabId,
                         dark = dark,
-                        onActivate = { id -> updateWorkspace { it.copy(activeTabId = id) } },
+                        onActivate = { id -> activateTab(id) },
                         onClose = { id -> requestClose(id) },
                         onOpenSettings = { showSettings = true },
                         onOpenAi = { showAi = true },
@@ -656,6 +691,11 @@ private fun FrameWindowScope.ShellApp(
                                     cefReady = cefReady,
                                     cefError = cefError,
                                     onRetryCef = { cefAttempt++ },
+                                    secondaryId = workspace.secondaryTabId,
+                                    onSelectSecondary = { id ->
+                                        updateWorkspace { it.copy(secondaryTabId = id) }
+                                    },
+                                    onCloseSplit = { updateWorkspace { it.copy(secondaryTabId = null) } },
                                     onOpenDoc = { id, kind -> openDoc(id, kind) },
                                     onOpenSettings = { showSettings = true },
                                     onToggleTheme = { toggleTheme() },
@@ -871,6 +911,9 @@ private fun WebLoading(error: String?, onRetry: () -> Unit) {
 private fun TabHost(
     tabs: List<WorkspaceTab>,
     activeId: String,
+    secondaryId: String?,
+    onSelectSecondary: (String) -> Unit,
+    onCloseSplit: () -> Unit,
     visited: Set<String>,
     rpc: FlowRpc,
     repository: JdbcFlowDocumentRepository,
@@ -889,48 +932,143 @@ private fun TabHost(
     libraryNav: String?,
     onLibraryNavConsumed: () -> Unit
 ) {
-    Box(Modifier.fillMaxSize()) {
-        for (tab in tabs) {
-            val active = tab.id == activeId
-            if (!active && tab.id !in visited) continue
-            key(tab.id) {
-                Box(Modifier.then(if (active) Modifier.fillMaxSize() else Modifier.size(0.dp))) {
-                    if (!cefReady) {
-                        WebLoading(cefError, onRetryCef)
-                    } else when (tab.kind) {
-                        TabKind.LIBRARY -> LibraryPane(
-                            rpc = rpc,
-                            isDarkTheme = isDarkTheme,
-                            onOpenDoc = onOpenDoc,
-                            onOpenSettings = onOpenSettings,
-                            onToggleTheme = onToggleTheme,
-                            nav = libraryNav,
-                            onNavConsumed = onLibraryNavConsumed,
-                            tokens = tokens
-                        )
-                        TabKind.FLOW -> FlowEditorPane(
-                            docId = tab.docId!!,
-                            repository = repository,
-                            db = serialDb,
-                            rpc = rpc,
-                            isDarkTheme = isDarkTheme,
-                            penWidth = settings.penWidth,
-                            settings = settings,
-                            tokens = tokens,
-                            onBack = { onCloseTab(tab.id) }
-                        )
-                        TabKind.PDF -> PdfEditorPane(
-                            docUri = tab.docId!!,
-                            rpc = rpc,
-                            isDarkTheme = isDarkTheme,
-                            penWidth = settings.penWidth,
-                            settings = settings,
-                            tokens = tokens,
-                            onBack = { onCloseTab(tab.id) },
-                            onOpenCalc = onOpenCalc
+    val paneArgs = PaneArgs(
+        visited, rpc, repository, serialDb, isDarkTheme, settings, tokens,
+        cefReady, cefError, onRetryCef, onOpenDoc, onOpenSettings, onToggleTheme,
+        onOpenCalc, onCloseTab, libraryNav, onLibraryNavConsumed
+    )
+    val secondary = secondaryId?.let { id -> tabs.firstOrNull { it.id == id } }
+
+    if (secondary == null) {
+        Box(Modifier.fillMaxSize()) {
+            for (tab in tabs) TabPane(tab, visible = tab.id == activeId, args = paneArgs)
+        }
+        return
+    }
+
+    Row(Modifier.fillMaxSize()) {
+        Box(Modifier.weight(1f).fillMaxHeight()) {
+            // 每個分頁只組成一次：右側那個分頁不在左側出現（同文件兩個 JCEF 會互相打架）。
+            for (tab in tabs) {
+                if (tab.id != secondary.id) {
+                    TabPane(tab, visible = tab.id == activeId, args = paneArgs)
+                }
+            }
+        }
+        Box(
+            Modifier
+                .width(1.dp)
+                .fillMaxHeight()
+                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        )
+        Column(Modifier.weight(1f).fillMaxHeight()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(30.dp)
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(start = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    secondary.title,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                var menu by remember { mutableStateOf(false) }
+                Box {
+                    IconButton(onClick = { menu = true }, modifier = Modifier.size(24.dp)) {
+                        Icon(
+                            Icons.Filled.ArrowDropDown, contentDescription = "切換右側分頁",
+                            modifier = Modifier.size(16.dp)
                         )
                     }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        for (t in tabs) {
+                            if (t.id == activeId) continue
+                            DropdownMenuItem(
+                                text = { Text(t.title) },
+                                onClick = { menu = false; onSelectSecondary(t.id) }
+                            )
+                        }
+                    }
                 }
+                IconButton(onClick = onCloseSplit, modifier = Modifier.size(24.dp)) {
+                    Icon(
+                        Icons.Filled.Close, contentDescription = "取消分割",
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
+            }
+            Box(Modifier.weight(1f)) {
+                TabPane(secondary, visible = true, args = paneArgs)
+            }
+        }
+    }
+}
+
+/** TabHost 的參數包：分割檢視時兩個 pane 共用同一份，不用傳兩次。 */
+private class PaneArgs(
+    val visited: Set<String>,
+    val rpc: FlowRpc,
+    val repository: JdbcFlowDocumentRepository,
+    val serialDb: SerialDb,
+    val isDarkTheme: Boolean,
+    val settings: AppSettings,
+    val tokens: String,
+    val cefReady: Boolean,
+    val cefError: String?,
+    val onRetryCef: () -> Unit,
+    val onOpenDoc: (String, String) -> Unit,
+    val onOpenSettings: () -> Unit,
+    val onToggleTheme: () -> Unit,
+    val onOpenCalc: () -> Unit,
+    val onCloseTab: (String) -> Unit,
+    val libraryNav: String?,
+    val onLibraryNavConsumed: () -> Unit
+)
+
+@Composable
+private fun TabPane(tab: WorkspaceTab, visible: Boolean, args: PaneArgs) {
+    if (!visible && tab.id !in args.visited) return
+    key(tab.id) {
+        Box(Modifier.then(if (visible) Modifier.fillMaxSize() else Modifier.size(0.dp))) {
+            if (!args.cefReady) {
+                WebLoading(args.cefError, args.onRetryCef)
+            } else when (tab.kind) {
+                TabKind.LIBRARY -> LibraryPane(
+                    rpc = args.rpc,
+                    isDarkTheme = args.isDarkTheme,
+                    onOpenDoc = args.onOpenDoc,
+                    onOpenSettings = args.onOpenSettings,
+                    onToggleTheme = args.onToggleTheme,
+                    nav = args.libraryNav,
+                    onNavConsumed = args.onLibraryNavConsumed,
+                    tokens = args.tokens
+                )
+                TabKind.FLOW -> FlowEditorPane(
+                    docId = tab.docId!!,
+                    repository = args.repository,
+                    db = args.serialDb,
+                    rpc = args.rpc,
+                    isDarkTheme = args.isDarkTheme,
+                    penWidth = args.settings.penWidth,
+                    settings = args.settings,
+                    tokens = args.tokens,
+                    onBack = { args.onCloseTab(tab.id) }
+                )
+                TabKind.PDF -> PdfEditorPane(
+                    docUri = tab.docId!!,
+                    rpc = args.rpc,
+                    isDarkTheme = args.isDarkTheme,
+                    penWidth = args.settings.penWidth,
+                    settings = args.settings,
+                    tokens = args.tokens,
+                    onBack = { args.onCloseTab(tab.id) },
+                    onOpenCalc = args.onOpenCalc
+                )
             }
         }
     }

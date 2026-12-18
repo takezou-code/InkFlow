@@ -42,6 +42,8 @@ data class WindowGeometry(
 data class WorkspaceState(
     val tabs: List<WorkspaceTab> = listOf(LIBRARY_TAB),
     val activeTabId: String = LIBRARY_TAB.id,
+    /** 非 null＝分割檢視，右側顯示這個分頁（不可與 activeTabId 相同）。 */
+    val secondaryTabId: String? = null,
     val sidebarVisible: Boolean = true,
     val window: WindowGeometry = WindowGeometry()
 ) {
@@ -92,10 +94,14 @@ class WorkspaceStore(
         }
         val active = dto.activeTabId?.takeIf { id -> tabs.any { it.id == id } }
             ?: WorkspaceState.LIBRARY_TAB_ID
+        // 分割的右側分頁必須存在且不是作用中分頁，否則丟掉（壞 session 不擋啟動）。
+        val secondary = dto.secondaryTabId
+            ?.takeIf { id -> id != active && tabs.any { it.id == id } }
         val w = dto.window
         return WorkspaceState(
             tabs = tabs,
             activeTabId = active,
+            secondaryTabId = secondary,
             sidebarVisible = dto.sidebarVisible ?: true,
             window = WindowGeometry(
                 x = w?.x,
@@ -115,6 +121,7 @@ class WorkspaceStore(
                     TabDto(it.id, it.kind.name, it.title, it.docId)
                 },
                 activeTabId = state.activeTabId,
+                secondaryTabId = state.secondaryTabId,
                 sidebarVisible = state.sidebarVisible,
                 window = WindowDto(
                     state.window.x, state.window.y, state.window.width,
@@ -138,6 +145,7 @@ class WorkspaceStore(
     private data class SessionDto(
         val tabs: List<TabDto>? = null,
         val activeTabId: String? = null,
+        val secondaryTabId: String? = null,
         val sidebarVisible: Boolean? = null,
         val window: WindowDto? = null
     )
