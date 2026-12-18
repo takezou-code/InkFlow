@@ -1141,7 +1141,17 @@ update = { view ->
                     deliverPendingRequest(view, UPLOAD_ATTEMPTS_UPDATE, "update")
                 }
             },
-            modifier = androidx.compose.ui.Modifier.fillMaxSize()
+            modifier = androidx.compose.ui.Modifier.fillMaxSize(),
+            onRelease = { view ->
+                // WebView 持有 Chromium renderer、JS interface 與計時器；上面的 key(provider,
+                // hostOverride) 每次切換都建一個新的，不在離開組合時 destroy 就是整組洩漏。
+                // 抽屜收起（active=false）不算離開組合，所以那裡維持 onPause/onResume、不銷毀。
+                view.stopLoading()
+                view.removeJavascriptInterface("AndroidBridge")
+                view.loadUrl("about:blank")
+                view.destroy()
+                if (webView === view) webView = null
+            }
         )
         }
         // SPA 切換 loading 光條：SPA 路由沒有頁面事件，Compose 完全看不到「在載入」，
