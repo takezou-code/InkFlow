@@ -2,8 +2,9 @@ package com.vic.inkflow.flowshell
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -87,7 +89,6 @@ private enum class SettingsCategory(
 fun SettingsView(
     settings: AppSettings,
     store: SettingsStore,
-    onBack: () -> Unit,
     onChanged: (AppSettings) -> Unit,
     onRestore: (java.io.File) -> Unit,
     pdfs: PdfRepository,
@@ -110,12 +111,6 @@ fun SettingsView(
         query.isBlank() || it.label.contains(query, true) || it.keywords.contains(query, true)
     }
     val current = if (category in matches) category else (matches.firstOrNull() ?: category)
-
-    fun saveAndBack() {
-        store.save(draft)
-        onChanged(draft)
-        onBack()
-    }
 
     /** 只重設這個分類的欄位，其他分類的草稿不動。 */
     fun resetCategory(cat: SettingsCategory) {
@@ -146,14 +141,11 @@ fun SettingsView(
     }
 
     Column(Modifier.fillMaxSize()) {
-        // ── 標頭 ──────────────────────────────────────────────
+        // ── 標頭：標題＋搜尋＋儲存（沒有返回鍵，分頁本身就是導航）──
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-            }
             Text("設定", style = MaterialTheme.typography.titleLarge)
             if (draft != settings) {
                 Spacer(Modifier.width(10.dp))
@@ -164,50 +156,52 @@ fun SettingsView(
                 )
             }
             Spacer(Modifier.weight(1f))
-            Button(onClick = { saveAndBack() }) { Text("儲存並返回") }
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                singleLine = true,
+                leadingIcon = {
+                    Icon(Icons.Filled.Search, contentDescription = null, Modifier.size(16.dp))
+                },
+                placeholder = { Text("搜尋設定", style = MaterialTheme.typography.bodySmall) },
+                modifier = Modifier.width(240.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Button(onClick = {
+                store.save(draft)
+                onChanged(draft)
+            }) { Text("儲存") }
         }
+
+        // ── 分類：橫向 chips（避免與殼層側欄形成雙重左欄）────────
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            for (cat in matches) CategoryChip(cat, cat == current) { category = cat }
+            if (matches.isEmpty()) {
+                Text(
+                    "沒有符合的設定",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
-        Row(Modifier.weight(1f)) {
-            // ── 左：搜尋＋分類 ────────────────────────────────
+        // ── 內容：置中、限寬，長表單不貼左邊 ────────────────────
+        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             Column(
                 Modifier
-                    .width(220.dp)
-                    .fillMaxHeight()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .padding(10.dp)
-            ) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    singleLine = true,
-                    leadingIcon = {
-                        Icon(Icons.Filled.Search, contentDescription = null, Modifier.size(16.dp))
-                    },
-                    placeholder = { Text("搜尋設定", style = MaterialTheme.typography.bodySmall) },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(8.dp))
-                for (cat in matches) {
-                    CategoryRow(cat, cat == current) { category = cat }
-                }
-                if (matches.isEmpty()) {
-                    Text(
-                        "沒有符合的設定",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(8.dp)
-                    )
-                }
-            }
-
-            // ── 右：分類內容 ────────────────────────────────
-            Column(
-                Modifier
-                    .weight(1f)
+                    .widthIn(max = 840.dp)
                     .fillMaxHeight()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 28.dp, vertical = 16.dp)
+                    .padding(horizontal = 24.dp, vertical = 16.dp)
             ) {
                 when (current) {
                     SettingsCategory.APPEARANCE -> SettingsCard { AppearanceSettings(draft) { draft = it } }
@@ -307,29 +301,26 @@ fun SettingsView(
 // ───────────────────────── 各分類內容 ─────────────────────────
 
 @Composable
-private fun CategoryRow(cat: SettingsCategory, selected: Boolean, onClick: () -> Unit) {
+private fun CategoryChip(cat: SettingsCategory, selected: Boolean, onClick: () -> Unit) {
+    val bg by androidx.compose.animation.animateColorAsState(
+        if (selected) MaterialTheme.colorScheme.primary
+        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        label = "chip-bg"
+    )
+    val fg = if (selected) MaterialTheme.colorScheme.onPrimary
+    else MaterialTheme.colorScheme.onSurfaceVariant
     Row(
         Modifier
-            .fillMaxWidth()
-            .height(36.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
+            .height(30.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(bg)
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp),
+            .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            cat.icon, contentDescription = null, Modifier.size(16.dp),
-            tint = if (selected) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.width(10.dp))
-        Text(
-            cat.label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (selected) MaterialTheme.colorScheme.onSurface
-            else MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        Icon(cat.icon, contentDescription = null, Modifier.size(14.dp), tint = fg)
+        Spacer(Modifier.width(6.dp))
+        Text(cat.label, style = MaterialTheme.typography.labelMedium, color = fg)
     }
 }
 

@@ -1131,7 +1131,6 @@ private fun TabPane(tab: WorkspaceTab, visible: Boolean, args: PaneArgs) {
                 TabKind.SETTINGS -> SettingsView(
                     settings = args.settings,
                     store = args.settingsStore,
-                    onBack = { args.onCloseTab(tab.id) },
                     onChanged = args.onSettingsChanged,
                     onRestore = args.onRestore,
                     pdfs = args.pdfRepository,
