@@ -1,6 +1,7 @@
 package com.vic.inkflow.flowshell
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -171,10 +172,12 @@ private fun WindowButton(
         hovered -> MaterialTheme.colorScheme.surfaceVariant
         else -> Color.Transparent
     }
-    IconButton(
-        onClick = onClick,
-        modifier = Modifier.size(width = 44.dp, height = 36.dp).background(background),
-        interactionSource = interaction
+    Box(
+        Modifier
+            .size(width = 44.dp, height = 36.dp)
+            .background(background)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
+        contentAlignment = Alignment.Center
     ) {
         Icon(
             icon,

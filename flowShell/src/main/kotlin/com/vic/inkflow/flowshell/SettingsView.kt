@@ -156,18 +156,14 @@ fun SettingsView(
                 )
             }
             Spacer(Modifier.weight(1f))
-            OutlinedTextField(
+            InkField(
                 value = query,
                 onValueChange = { query = it },
-                singleLine = true,
-                leadingIcon = {
-                    Icon(Icons.Filled.Search, contentDescription = null, Modifier.size(16.dp))
-                },
-                placeholder = { Text("搜尋設定", style = MaterialTheme.typography.bodySmall) },
+                label = "搜尋設定",
                 modifier = Modifier.width(240.dp)
             )
             Spacer(Modifier.width(8.dp))
-            Button(onClick = {
+            InkButton(onClick = {
                 store.save(draft)
                 onChanged(draft)
             }) { Text("儲存") }
@@ -288,9 +284,9 @@ fun SettingsView(
                 if (current != SettingsCategory.SYNC && current != SettingsCategory.ADVANCED) {
                     Spacer(Modifier.height(8.dp))
                     Row {
-                        OutlinedButton(onClick = { resetCategory(current) }) { Text("重設本區") }
+                        InkButton(onClick = { resetCategory(current) }) { Text("重設本區") }
                         Spacer(Modifier.width(8.dp))
-                        OutlinedButton(onClick = { draft = AppSettings() }) { Text("重設全部") }
+                        InkButton(onClick = { draft = AppSettings() }) { Text("重設全部") }
                     }
                 }
             }
@@ -356,7 +352,7 @@ private fun AppearanceSettings(draft: AppSettings, onChange: (AppSettings) -> Un
     SectionTitle("主題")
     for (mode in ThemeMode.entries) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(selected = draft.mode() == mode, onClick = { onChange(draft.copy(theme = mode.name)) })
+            InkRadio(selected = draft.mode() == mode, onClick = { onChange(draft.copy(theme = mode.name)) })
             Text(
                 when (mode) {
                     ThemeMode.SYSTEM -> "跟隨系統"
@@ -368,12 +364,12 @@ private fun AppearanceSettings(draft: AppSettings, onChange: (AppSettings) -> Un
     }
     Spacer(Modifier.height(12.dp))
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-        Switch(checked = draft.auroraEnabled, onCheckedChange = { onChange(draft.copy(auroraEnabled = it)) })
+        InkSwitch(checked = draft.auroraEnabled, onCheckedChange = { onChange(draft.copy(auroraEnabled = it)) })
         Text("背景流光效果")
     }
     Row(modifier = Modifier.fillMaxWidth()) {
         for (style in listOf("BUBBLE", "SCENE", "IMAGE")) {
-            OutlinedButton(
+            InkButton(
                 onClick = { onChange(draft.copy(backgroundStyle = style)) },
                 modifier = Modifier.padding(end = 6.dp)
             ) { Text(style) }
@@ -381,7 +377,7 @@ private fun AppearanceSettings(draft: AppSettings, onChange: (AppSettings) -> Un
     }
     Spacer(Modifier.height(12.dp))
     Text("垃圾桶保留天數：${draft.trashRetentionDays} 天", style = MaterialTheme.typography.bodySmall)
-    Slider(
+    InkSlider(
         value = draft.trashRetentionDays.toFloat(),
         onValueChange = { onChange(draft.copy(trashRetentionDays = it.toInt())) },
         valueRange = 0f..90f, steps = 17, modifier = Modifier.fillMaxWidth()
@@ -396,19 +392,19 @@ private fun AppearanceSettings(draft: AppSettings, onChange: (AppSettings) -> Un
             .horizontalScroll(rememberScrollState())
     ) {
         for (c in palette.take(8)) {
-            OutlinedButton(
+            InkButton(
                 onClick = { onChange(draft.copy(paletteCsv = palette.filterNot { it == c }.joinToString(","))) },
                 modifier = Modifier.padding(end = 4.dp)
             ) { Text(c) }
         }
     }
     Row(modifier = Modifier.fillMaxWidth()) {
-        Button(onClick = {
+        InkButton(onClick = {
             val next = (palette + listOf(draft.highlighterColor)).distinct().take(8)
             onChange(draft.copy(paletteCsv = next.joinToString(",")))
         }) { Text("加入目前色") }
         Spacer(Modifier.padding(6.dp))
-        OutlinedButton(onClick = { onChange(draft.copy(paletteCsv = "#1f2328,#cf222e,#0969da,#9a6700")) }) {
+        InkButton(onClick = { onChange(draft.copy(paletteCsv = "#1f2328,#cf222e,#0969da,#9a6700")) }) {
             Text("重設預設")
         }
     }
@@ -418,25 +414,25 @@ private fun AppearanceSettings(draft: AppSettings, onChange: (AppSettings) -> Un
 private fun WritingSettings(draft: AppSettings, onChange: (AppSettings) -> Unit) {
     SectionTitle("筆")
     Text("手寫筆寬：${draft.penWidth.toInt()} px", style = MaterialTheme.typography.bodySmall)
-    Slider(
+    InkSlider(
         value = draft.penWidth, onValueChange = { onChange(draft.copy(penWidth = it)) },
         valueRange = 1f..8f, steps = 6, modifier = Modifier.fillMaxWidth()
     )
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-        Switch(checked = draft.fastEraser, onCheckedChange = { onChange(draft.copy(fastEraser = it)) })
+        InkSwitch(checked = draft.fastEraser, onCheckedChange = { onChange(draft.copy(fastEraser = it)) })
         Text("快劃橡皮擦（拖曳直接擦除）")
     }
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-        Switch(checked = draft.autoSwitchBack, onCheckedChange = { onChange(draft.copy(autoSwitchBack = it)) })
+        InkSwitch(checked = draft.autoSwitchBack, onCheckedChange = { onChange(draft.copy(autoSwitchBack = it)) })
         Text("擦除後自動切回畫筆")
     }
     Text("提筆變細強度：${draft.pressureTaper.toInt()}%", style = MaterialTheme.typography.bodySmall)
-    Slider(
+    InkSlider(
         value = draft.pressureTaper, onValueChange = { onChange(draft.copy(pressureTaper = it)) },
         valueRange = 0f..100f, steps = 9, modifier = Modifier.fillMaxWidth()
     )
     Text("粗細跟手速度：${draft.velocityWidth.toInt()}%", style = MaterialTheme.typography.bodySmall)
-    Slider(
+    InkSlider(
         value = draft.velocityWidth, onValueChange = { onChange(draft.copy(velocityWidth = it)) },
         valueRange = 0f..100f, steps = 9, modifier = Modifier.fillMaxWidth()
     )
@@ -447,11 +443,11 @@ private fun WritingSettings(draft: AppSettings, onChange: (AppSettings) -> Unit)
         "X：${draft.fingerOffsetX.toInt()} dp / Y：${draft.fingerOffsetY.toInt()} dp",
         style = MaterialTheme.typography.bodySmall
     )
-    Slider(
+    InkSlider(
         value = draft.fingerOffsetX, onValueChange = { onChange(draft.copy(fingerOffsetX = it)) },
         valueRange = -20f..20f, steps = 10, modifier = Modifier.fillMaxWidth()
     )
-    Slider(
+    InkSlider(
         value = draft.fingerOffsetY, onValueChange = { onChange(draft.copy(fingerOffsetY = it)) },
         valueRange = -20f..20f, steps = 10, modifier = Modifier.fillMaxWidth()
     )
@@ -459,7 +455,7 @@ private fun WritingSettings(draft: AppSettings, onChange: (AppSettings) -> Unit)
     Spacer(Modifier.height(12.dp))
     SectionTitle("螢光筆")
     Text("寬度：${draft.highlighterWidth.toInt()} px", style = MaterialTheme.typography.bodySmall)
-    Slider(
+    InkSlider(
         value = draft.highlighterWidth, onValueChange = { onChange(draft.copy(highlighterWidth = it)) },
         valueRange = 4f..48f, steps = 10, modifier = Modifier.fillMaxWidth()
     )
@@ -468,7 +464,7 @@ private fun WritingSettings(draft: AppSettings, onChange: (AppSettings) -> Unit)
         for ((label, color) in listOf(
             "黃" to "#ffd33d", "綠" to "#7ee787", "藍" to "#79c0ff", "紅" to "#ff7b72"
         )) {
-            OutlinedButton(
+            InkButton(
                 onClick = { onChange(draft.copy(highlighterColor = color, accentColor = color)) },
                 modifier = Modifier.padding(start = 6.dp)
             ) { Text(label) }
@@ -487,9 +483,9 @@ private fun SyncSettings(
     Text(syncInfo, style = MaterialTheme.typography.bodySmall)
     Spacer(Modifier.height(8.dp))
     Row(modifier = Modifier.fillMaxWidth()) {
-        Button(enabled = !syncing, onClick = onDiscover) { Text("搜尋平板") }
+        InkButton(enabled = !syncing, onClick = onDiscover) { Text("搜尋平板") }
         Spacer(Modifier.padding(8.dp))
-        Button(enabled = !syncing, onClick = onPull) { Text("拉取文件") }
+        InkButton(enabled = !syncing, onClick = onPull) { Text("拉取文件") }
         if (syncing) {
             Spacer(Modifier.padding(8.dp))
             Text("處理中…", style = MaterialTheme.typography.bodySmall)
@@ -512,19 +508,19 @@ private fun BackupSettings(
 ) {
     SectionTitle("備份與還原")
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-        Switch(checked = draft.autoBackup, onCheckedChange = { onChange(draft.copy(autoBackup = it)) })
+        InkSwitch(checked = draft.autoBackup, onCheckedChange = { onChange(draft.copy(autoBackup = it)) })
         Text("每日自動備份")
     }
     Text("保留份數：${draft.backupKeepCount}", style = MaterialTheme.typography.bodySmall)
-    Slider(
+    InkSlider(
         value = draft.backupKeepCount.toFloat(),
         onValueChange = { onChange(draft.copy(backupKeepCount = it.toInt().coerceIn(1, 20))) },
         valueRange = 1f..20f, steps = 18, modifier = Modifier.fillMaxWidth()
     )
     Row(modifier = Modifier.fillMaxWidth()) {
-        Button(onClick = onBackup) { Text("立即備份") }
+        InkButton(onClick = onBackup) { Text("立即備份") }
         Spacer(Modifier.padding(8.dp))
-        Button(onClick = onRestore) { Text("還原備份") }
+        InkButton(onClick = onRestore) { Text("還原備份") }
     }
 }
 
@@ -542,7 +538,7 @@ private fun AiSettings(draft: AppSettings, onChange: (AppSettings) -> Unit) {
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            RadioButton(
+            InkRadio(
                 selected = draft.aiProvider == p.label,
                 onClick = { onChange(draft.copy(aiProvider = p.label)) }
             )
@@ -556,19 +552,19 @@ private fun AiSettings(draft: AppSettings, onChange: (AppSettings) -> Unit) {
         }
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        RadioButton(
+        InkRadio(
             selected = draft.aiProvider == CUSTOM_AI_LABEL,
             onClick = { onChange(draft.copy(aiProvider = CUSTOM_AI_LABEL)) }
         )
         Text(CUSTOM_AI_LABEL)
     }
-    OutlinedTextField(
+    InkField(
         value = draft.customAiName, onValueChange = { onChange(draft.copy(customAiName = it)) },
-        label = { Text("自訂名稱") }, modifier = Modifier.fillMaxWidth(), singleLine = true
+        label = "自訂名稱", modifier = Modifier.fillMaxWidth()
     )
-    OutlinedTextField(
+    InkField(
         value = draft.customAiUrl, onValueChange = { onChange(draft.copy(customAiUrl = it)) },
-        label = { Text("自訂網址（https://…）") }, modifier = Modifier.fillMaxWidth(), singleLine = true
+        label = "自訂網址（https://…）", modifier = Modifier.fillMaxWidth()
     )
 }
 
@@ -596,15 +592,15 @@ private fun AdvancedSettings(
 
     SectionTitle("Log")
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Button(onClick = { refreshLog() }) { Text("重新整理") }
+        InkButton(onClick = { refreshLog() }) { Text("重新整理") }
         Spacer(Modifier.width(6.dp))
-        OutlinedButton(onClick = {
+        InkButton(onClick = {
             val clip = java.awt.Toolkit.getDefaultToolkit().systemClipboard
             clip.setContents(java.awt.datatransfer.StringSelection(logText), null)
             onToast("Log 已複製")
         }) { Text("複製") }
         Spacer(Modifier.width(6.dp))
-        OutlinedButton(onClick = {
+        InkButton(onClick = {
             runCatching { java.awt.Desktop.getDesktop().open(FlowDb.inkflowDir) }
         }) { Text("開啟資料夾") }
     }
@@ -637,7 +633,7 @@ private fun AdvancedSettings(
     Spacer(Modifier.height(16.dp))
     SectionTitle("設定檔")
     Row(modifier = Modifier.fillMaxWidth()) {
-        Button(onClick = {
+        InkButton(onClick = {
             val target = DesktopDialogs.pickSaveFile("inkflow-settings.json", "匯出設定")
             if (target != null) {
                 runCatching { target.writeText(Gson().toJson(draft), Charsets.UTF_8) }
@@ -646,8 +642,8 @@ private fun AdvancedSettings(
             }
         }) { Text("匯出設定") }
         Spacer(Modifier.padding(8.dp))
-        OutlinedButton(onClick = {
-            val source = DesktopDialogs.pickJsonFile() ?: return@OutlinedButton
+        InkButton(onClick = {
+            val source = DesktopDialogs.pickJsonFile() ?: return@InkButton
             runCatching {
                 val text = source.readText(Charsets.UTF_8)
                 // Gson 對缺欄位不會套 Kotlin 預設值 → 先驗證是完整設定檔再套用。

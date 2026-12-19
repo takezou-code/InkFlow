@@ -134,13 +134,12 @@ private fun TabChip(
             modifier = Modifier.widthIn(max = 180.dp)
         )
         if (tab.closable) {
-            IconButton(onClick = onClose, modifier = Modifier.size(22.dp)) {
-                Icon(
-                    Icons.Filled.Close, contentDescription = "關閉分頁",
-                    modifier = Modifier.size(12.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            InkIconButton(
+                icon = Icons.Filled.Close,
+                label = "關閉分頁",
+                onClick = onClose,
+                size = 22.dp
+            )
         }
     }
 }
@@ -336,13 +335,7 @@ private fun OpenDocRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
-        IconButton(onClick = onClose, modifier = Modifier.size(20.dp)) {
-            Icon(
-                Icons.Filled.Close, contentDescription = "關閉",
-                modifier = Modifier.size(11.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+        InkIconButton(Icons.Filled.Close, "關閉", onClose, size = 20.dp)
     }
 }
 

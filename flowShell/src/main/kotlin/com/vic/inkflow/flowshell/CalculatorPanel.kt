@@ -60,16 +60,14 @@ fun CalculatorPanel(onBack: () -> Unit, initialExpr: String = "", autoEval: Bool
 
     Column(modifier = Modifier.fillMaxSize().padding(20.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-            }
+            InkIconButton(Icons.AutoMirrored.Filled.ArrowBack, "關閉計算機", onBack, size = 30.dp)
             Text("工程計算機", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.weight(1f))
-            OutlinedButton(onClick = { degrees = !degrees }) {
+            InkButton(onClick = { degrees = !degrees }) {
                 Text(if (degrees) "DEG" else "RAD")
             }
             Spacer(Modifier.padding(4.dp))
-            OutlinedButton(onClick = {
+            InkButton(onClick = {
                 notation = when (notation) {
                     CalcNotation.AUTO -> CalcNotation.SCI
                     CalcNotation.SCI -> CalcNotation.ENG
@@ -95,7 +93,7 @@ fun CalculatorPanel(onBack: () -> Unit, initialExpr: String = "", autoEval: Bool
                 for (key in row) {
                     // 函式名（sin/cos/tan/log/ln）比單字元長：縮字級並禁止折行，
                     // 否則 7 欄寬度下會變成「s / in」兩行。
-                    OutlinedButton(
+                    InkButton(
                         onClick = { expr += key },
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
                         modifier = Modifier
@@ -116,15 +114,15 @@ fun CalculatorPanel(onBack: () -> Unit, initialExpr: String = "", autoEval: Bool
         }
 
         Row(modifier = Modifier.fillMaxWidth()) {
-            OutlinedButton(
+            InkButton(
                 onClick = { expr = ""; result = "0" },
                 modifier = Modifier.weight(1f).height(34.dp).padding(end = 4.dp)
             ) { Text("AC") }
-            OutlinedButton(
+            InkButton(
                 onClick = { expr = expr.dropLast(1) },
                 modifier = Modifier.weight(1f).height(34.dp).padding(end = 4.dp)
             ) { Text("⌫") }
-            Button(
+            InkButton(
                 onClick = ::evaluateNow,
                 modifier = Modifier.weight(2f).height(34.dp)
             ) { Text("=") }

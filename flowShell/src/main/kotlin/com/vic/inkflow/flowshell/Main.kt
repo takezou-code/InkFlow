@@ -662,15 +662,12 @@ private fun FrameWindowScope.ShellApp(
                         modifier = Modifier.weight(1f)
                     )
                     Box {
-                        IconButton(
+                        InkIconButton(
+                            icon = Icons.Filled.MoreHoriz,
+                            label = "更多",
                             onClick = { showOverflow = true },
-                            modifier = Modifier.size(30.dp)
-                        ) {
-                            Icon(
-                                Icons.Filled.MoreHoriz, contentDescription = "更多",
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
+                            size = 30.dp
+                        )
                         DropdownMenu(
                             expanded = showOverflow,
                             onDismissRequest = { showOverflow = false }
@@ -1055,12 +1052,12 @@ private fun TabHost(
                 )
                 var menu by remember { mutableStateOf(false) }
                 Box {
-                    IconButton(onClick = { menu = true }, modifier = Modifier.size(24.dp)) {
-                        Icon(
-                            Icons.Filled.ArrowDropDown, contentDescription = "切換右側分頁",
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
+                    InkIconButton(
+                        icon = Icons.Filled.ArrowDropDown,
+                        label = "切換右側分頁",
+                        onClick = { menu = true },
+                        size = 24.dp
+                    )
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         for (t in tabs) {
                             if (t.id == activeId) continue
@@ -1071,12 +1068,12 @@ private fun TabHost(
                         }
                     }
                 }
-                IconButton(onClick = onCloseSplit, modifier = Modifier.size(24.dp)) {
-                    Icon(
-                        Icons.Filled.Close, contentDescription = "取消分割",
-                        modifier = Modifier.size(12.dp)
-                    )
-                }
+                InkIconButton(
+                    icon = Icons.Filled.Close,
+                    label = "取消分割",
+                    onClick = onCloseSplit,
+                    size = 24.dp
+                )
             }
             Box(Modifier.weight(1f)) {
                 TabPane(secondary, visible = true, args = paneArgs)
