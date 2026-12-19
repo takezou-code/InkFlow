@@ -179,20 +179,20 @@ class DocumentViewModel(
     fun createFolder(name: String, parentFolderId: String? = null) {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return
-        // 單層模式：忽略 parentFolderId，全部建在頂層
-        val effectiveParent: String? = null
-        if (parentFolderId != null) {
-            _folderOperationMessage.value = "已改為單層，新增的資料夾會放在最上層"
-        }
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                // 最上層（parentFolderId == null）＝新專案；指定父層＝在該專案／資料夾底下建分類資料夾。
+                if (parentFolderId != null && folders.value.none { it.id == parentFolderId }) {
+                    _folderOperationMessage.value = "目標專案不存在，請重新整理後再試"
+                    return@launch
+                }
                 val now = System.currentTimeMillis()
-                val nextSortOrder = repos.folders.getNextSortOrder(effectiveParent)
+                val nextSortOrder = repos.folders.getNextSortOrder(parentFolderId)
                 repos.folders.insert(
                     Folder(
                         id = UUID.randomUUID().toString(),
                         name = trimmed,
-                        parentFolderId = effectiveParent,
+                        parentFolderId = parentFolderId,
                         sortOrder = nextSortOrder,
                         createdAt = now,
                         updatedAt = now
@@ -200,9 +200,9 @@ class DocumentViewModel(
                 )
             } catch (error: Throwable) {
                 _folderOperationMessage.value = if (isFolderNameConflict(error)) {
-                    "同一層已有相同名稱的資料夾"
+                    if (parentFolderId == null) "已有同名專案" else "同一層已有相同名稱的資料夾"
                 } else {
-                    "建立資料夾失敗，請稍後再試"
+                    if (parentFolderId == null) "建立專案失敗，請稍後再試" else "建立資料夾失敗，請稍後再試"
                 }
             }
         }
@@ -212,13 +212,14 @@ class DocumentViewModel(
         val trimmed = newName.trim()
         if (trimmed.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
+            val isProject = folders.value.firstOrNull { it.id == folderId }?.parentFolderId == null
             try {
                 repos.folders.rename(folderId, trimmed)
             } catch (error: Throwable) {
                 _folderOperationMessage.value = if (isFolderNameConflict(error)) {
-                    "同一層已有相同名稱的資料夾"
+                    if (isProject) "已有同名專案" else "同一層已有相同名稱的資料夾"
                 } else {
-                    "重新命名資料夾失敗，請稍後再試"
+                    if (isProject) "重新命名專案失敗，請稍後再試" else "重新命名資料夾失敗，請稍後再試"
                 }
             }
         }
@@ -230,11 +231,16 @@ class DocumentViewModel(
                 val folderIds = repos.folders.getFolderAndDescendantIds(folderId)
                 if (folderIds.isEmpty()) return@launch
 
-                repos.documents.clearFolderAssignmentsInFolders(folderIds)
-                repos.flowDocuments.clearFolderAssignmentsInFolders(folderIds)
-                repos.folders.deleteByIds(folderIds)
+                repos.transaction {
+                    documents.clearFolderAssignmentsInFolders(folderIds)
+                    flowDocuments.clearFolderAssignmentsInFolders(folderIds)
+                    // v44：刪掉的資料夾（含子資料夾）若是專案根，專案共用對話也一起清；
+                    // 刪的是子資料夾（母專案還在）時清不到母專案的 scope，專案對話保留。
+                    flowAiConversations.deleteFolderScopes(folderIds)
+                    folders.deleteByIds(folderIds)
+                }
             } catch (_: Throwable) {
-                _folderOperationMessage.value = "刪除資料夾失敗，請稍後再試"
+                _folderOperationMessage.value = "刪除失敗，請稍後再試"
             }
         }
     }
@@ -273,9 +279,39 @@ class DocumentViewModel(
     }
 
     fun moveFolderToParent(folderId: String, targetParentFolderId: String?) {
-        // 單層模式：停用巢狀移動
-        _folderOperationMessage.value = "已改為單層，無法移動到其他資料夾內"
-        return
+        viewModelScope.launch(Dispatchers.IO) {
+            val current = folders.value
+            val movingFolder = current.firstOrNull { it.id == folderId } ?: return@launch
+            if (movingFolder.parentFolderId == targetParentFolderId) return@launch
+            if (targetParentFolderId == folderId) {
+                _folderOperationMessage.value = "不能移動到自己底下"
+                return@launch
+            }
+            if (targetParentFolderId != null && current.none { it.id == targetParentFolderId }) {
+                _folderOperationMessage.value = "目標專案或資料夾不存在"
+                return@launch
+            }
+            val descendants = repos.folders.getFolderAndDescendantIds(folderId).toHashSet()
+            if (targetParentFolderId != null && targetParentFolderId in descendants) {
+                _folderOperationMessage.value = "不能移動到自己的子資料夾底下"
+                return@launch
+            }
+            try {
+                val nextSortOrder = repos.folders.getNextSortOrder(targetParentFolderId)
+                repos.folders.moveToParent(
+                    folderId = folderId,
+                    parentFolderId = targetParentFolderId,
+                    sortOrder = nextSortOrder,
+                    updatedAt = System.currentTimeMillis()
+                )
+            } catch (error: Throwable) {
+                _folderOperationMessage.value = if (isFolderNameConflict(error)) {
+                    "目標位置已有相同名稱的資料夾"
+                } else {
+                    "移動失敗，請稍後再試"
+                }
+            }
+        }
     }
 
     private fun isFolderNameConflict(error: Throwable): Boolean {

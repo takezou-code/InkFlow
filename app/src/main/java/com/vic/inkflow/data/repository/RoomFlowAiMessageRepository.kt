@@ -3,6 +3,8 @@ package com.vic.inkflow.data.repository
 import androidx.room.withTransaction
 import com.vic.inkflow.data.AppDatabase
 import com.vic.inkflow.data.FlowAiConversationDao
+import com.vic.inkflow.data.flowAiDocScope
+import com.vic.inkflow.data.flowAiFolderScope
 import com.vic.inkflow.data.FlowAiConversationEntity
 import com.vic.inkflow.data.FlowAiMessageDao
 import com.vic.inkflow.data.FlowAiMessageEntity
@@ -31,10 +33,6 @@ class RoomFlowAiMessageRepository(
 
     suspend fun setApplied(id: Long, applied: Boolean) = withContext(Dispatchers.IO) {
         dao.setApplied(id, applied)
-    }
-
-    suspend fun deleteForDoc(docId: String) = withContext(Dispatchers.IO) {
-        dao.deleteForDoc(docId)
     }
 
     suspend fun deleteForConversation(conversationId: Long) = withContext(Dispatchers.IO) {
@@ -67,16 +65,23 @@ class RoomFlowAiConversationRepository(
     private val messages: RoomFlowAiMessageRepository,
     private val summaries: RoomFlowAiSummaryRepository
 ) {
-    suspend fun create(docId: String, title: String): Long = withContext(Dispatchers.IO) {
-        dao.insert(FlowAiConversationEntity(docId = docId, title = title))
+    suspend fun create(scopeKey: String, createdByDocId: String, title: String): Long =
+        withContext(Dispatchers.IO) {
+            dao.insert(
+                FlowAiConversationEntity(
+                    docId = createdByDocId,
+                    title = title,
+                    scopeKey = scopeKey
+                )
+            )
+        }
+
+    suspend fun list(scopeKey: String): List<FlowAiConversationEntity> = withContext(Dispatchers.IO) {
+        dao.listForScope(scopeKey)
     }
 
-    suspend fun list(docId: String): List<FlowAiConversationEntity> = withContext(Dispatchers.IO) {
-        dao.listForDoc(docId)
-    }
-
-    suspend fun latestForDoc(docId: String): FlowAiConversationEntity? = withContext(Dispatchers.IO) {
-        dao.latestForDoc(docId)
+    suspend fun latest(scopeKey: String): FlowAiConversationEntity? = withContext(Dispatchers.IO) {
+        dao.latestForScope(scopeKey)
     }
 
     suspend fun rename(id: Long, title: String) = withContext(Dispatchers.IO) {
@@ -102,12 +107,28 @@ class RoomFlowAiConversationRepository(
         Unit
     }
 
-    suspend fun deleteForDoc(docId: String) = withContext(Dispatchers.IO) {
+    /**
+     * 清掉指定 scope 的所有對話（對話列＋其下訊息＋摘要），單一交易不留孤兒。
+     * 專案共用 scope 只由「刪資料夾」或明確刪對話觸發；刪單一文件只清它的 doc scope。
+     */
+    suspend fun deleteScope(scopeKeys: List<String>) = withContext(Dispatchers.IO) {
+        val keys = scopeKeys.filter { it.isNotBlank() }.distinct()
+        if (keys.isEmpty()) return@withContext
         db.withTransaction {
-            summaries.deleteForDoc(docId)
-            messages.deleteForDoc(docId)
-            dao.deleteForDoc(docId)
+            for (scopeKey in keys) {
+                val ids = dao.idsForScope(scopeKey)
+                for (id in ids) {
+                    summaries.delete(id)
+                    messages.deleteForConversation(id)
+                    dao.delete(id)
+                }
+            }
         }
         Unit
     }
+
+    suspend fun deleteDocScope(docId: String) = deleteScope(listOf(flowAiDocScope(docId)))
+
+    suspend fun deleteFolderScopes(folderIds: List<String>) =
+        deleteScope(folderIds.map { flowAiFolderScope(it) })
 }

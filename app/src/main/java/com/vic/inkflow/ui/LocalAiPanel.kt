@@ -139,6 +139,8 @@ internal fun LocalAiPanel(
     onUndoApplied: (LocalChatMessage) -> Unit,
     /** M6：目前對話 id（0＝尚未建立；對話列由編輯器層持有，面板不碰 Room）。 */
     conversationId: Long,
+    /** v44：目前開啟的文件 id；共享專案對話中拿來判斷提案是否屬於目前文件。 */
+    currentDocId: String = "",
     /** 這份文件的對話清單（最近使用在上），展開清單與切換後重讀。 */
     readConversations: suspend () -> List<com.vic.inkflow.data.FlowAiConversationEntity>,
     onSwitchConversation: (Long) -> Unit,
@@ -386,7 +388,9 @@ internal fun LocalAiPanel(
                 // 可用條件與下方 chip 顯示同一組：專案開著、有 ready 來源、runner 有接上。
                 val agentRunner = runProjectAgent
                 if (useAgent && includeProject && projectFolderId != null &&
-                    agentRunner != null && (chipProjectBlock?.sourceCount ?: 0) > 0
+                    agentRunner != null &&
+                    ((chipProjectBlock?.sourceCount ?: 0) > 0 ||
+                        (chipProjectBlock?.documentCount ?: 0) > 0)
                 ) {
                     // M5b-2：agent 現在看得到「你正在寫的這份文件」與前幾輪對話。
                     // 文件跟 chip 的開關走；歷史每輪自己帶（agent 不保存狀態）。
@@ -853,9 +857,17 @@ internal fun LocalAiPanel(
                             if (m != null && m.content.isNotBlank()) onAppend(m.content)
                         }
                         // 提案卡已改成文件內 inline diff：逐字稿的「預覽編輯」回到預覽模式。
+                        // v44 共享專案對話：別份文件時期的提案不能在目前文件預覽／套用。
                         "preview" -> {
                             val m = messages.firstOrNull { it.chatId() == id }
-                            if (m?.editsJson != null) onPreviewEdits(m.editsJson!!)
+                            if (m?.editsJson != null) {
+                                val owner = m.ownerDocId ?: currentDocId
+                                if (owner != currentDocId) {
+                                    status = "這項提案屬於另一份文件，請回到原本的文件操作"
+                                } else {
+                                    onPreviewEdits(m.editsJson!!)
+                                }
+                            }
                         }
                     }
                 },
@@ -919,14 +931,26 @@ internal fun LocalAiPanel(
                             checked = includeFullDoc,
                             onCheckedChange = { includeFullDoc = it }
                         )
-                        if (projectFolderId != null && (chipProjectBlock?.sourceCount ?: 0) > 0) {
-                            ContextSwitchRow(
-                                title = "專案講義",
-                                desc = "這個資料夾的上傳講義（${chipProjectBlock!!.sourceCount} 份）。"
-                                ,
-                                checked = includeProject,
-                                onCheckedChange = { includeProject = it }
-                            )
+                        if (projectFolderId != null &&
+                            ((chipProjectBlock?.sourceCount ?: 0) > 0 ||
+                                (chipProjectBlock?.documentCount ?: 0) > 0)
+                        ) {
+                            if ((chipProjectBlock?.sourceCount ?: 0) > 0) {
+                                ContextSwitchRow(
+                                    title = "專案講義",
+                                    desc = "這個專案的上傳講義（${chipProjectBlock!!.sourceCount} 份）。",
+                                    checked = includeProject,
+                                    onCheckedChange = { includeProject = it }
+                                )
+                            }
+                            if ((chipProjectBlock?.documentCount ?: 0) > 0) {
+                                ContextSwitchRow(
+                                    title = "專案筆記",
+                                    desc = "同專案的其他 Flow 筆記（${chipProjectBlock!!.documentCount} 份，唯讀參考）。",
+                                    checked = includeProject,
+                                    onCheckedChange = { includeProject = it }
+                                )
+                            }
                             ContextSwitchRow(
                                 title = "AI 自己搜尋",
                                 desc = "開：AI 自己多步搜尋再回答；關：只用概覽一次注入。",
@@ -936,7 +960,7 @@ internal fun LocalAiPanel(
                             )
                             if (!includeProject && useAgent) {
                                 Text(
-                                    text = "專案講義關閉中，AI 自己搜尋不生效。",
+                                    text = "專案資料關閉中，AI 自己搜尋不生效。",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(bottom = 4.dp)
@@ -954,7 +978,7 @@ internal fun LocalAiPanel(
             }
         }
 
-        // ── 新文件提案卡（agent 草擬；按「建立」才真的寫進目前資料夾）──────────
+        // ── 新文件提案卡（agent 草擬；按「建立」才真的寫進目前文件所在位置）──────────
         val newDocMessage = messages.lastOrNull { it.kind == "newdoc" && !it.applied }
         val newDocDraft = remember(newDocMessage?.id) { parseNewDocDraft(newDocMessage?.editsJson) }
         if (newDocMessage != null && newDocDraft != null) {
@@ -988,7 +1012,7 @@ internal fun LocalAiPanel(
                                     status = "已建立《${newDocDraft.title}》"
                                     android.widget.Toast.makeText(
                                         context,
-                                        "已建立《${newDocDraft.title}》，放在目前資料夾",
+                                        "已建立《${newDocDraft.title}》，可在書庫查看",
                                         android.widget.Toast.LENGTH_SHORT
                                     ).show()
                                 } else {
@@ -1078,10 +1102,12 @@ internal fun LocalAiPanel(
                             if (input.isEmpty()) {
                                 // 閒置時提示輪播（每 6 秒一句）；執行中改顯示 agent 目前動作
                                 // ＋脈動點：「AI 到底有沒有在跑」在這裡也看得到。
+                                val projectHasMaterial = (chipProjectBlock?.sourceCount ?: 0) > 0 ||
+                                    (chipProjectBlock?.documentCount ?: 0) > 0
                                 val baseHint = if (useAgent && includeProject && projectFolderId != null &&
-                                    (chipProjectBlock?.sourceCount ?: 0) > 0
+                                    projectHasMaterial
                                 ) {
-                                    "問筆記的問題（AI 會自己搜尋講義）…"
+                                    "問筆記的問題（AI 會自己搜尋講義與專案筆記）…"
                                 } else {
                                     "輸入訊息…"
                                 }
@@ -1136,7 +1162,9 @@ internal fun LocalAiPanel(
                     // 「帶入內容」：開啟中的上下文數量做成小徽章，不再是浮在框外的標籤。
                     val activeContexts =
                         (if (includeFullDoc) 1 else 0) +
-                            (if (includeProject && (chipProjectBlock?.sourceCount ?: 0) > 0) 1 else 0) +
+                            (if (includeProject &&
+                                ((chipProjectBlock?.sourceCount ?: 0) > 0 ||
+                                    (chipProjectBlock?.documentCount ?: 0) > 0)) 1 else 0) +
                             (if (selection.isNotBlank()) 1 else 0)
                     Row(
                         modifier = Modifier

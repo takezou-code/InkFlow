@@ -264,10 +264,21 @@ internal fun FolderGroupedDocumentsView(
 val collapsedSections = remember { mutableStateMapOf<String, Boolean>() }
     fun isCollapsed(sectionId: String): Boolean = collapsedSections[sectionId] == true
 
-    // 單層：不再展開 children，level 恆為 0
-    val flatFolders = remember(folderTree) {
-        folderTree.map { it to 0 }
+    // 樹狀展開：最上層（level 0）＝專案；子資料夾依展開狀態接在父層後面。
+    val flatFolders = remember(folderTree, collapsedSections.toMap()) {
+        fun flatten(nodes: List<FolderNode>, level: Int): List<Pair<FolderNode, Int>> {
+            val result = mutableListOf<Pair<FolderNode, Int>>()
+            for (node in nodes) {
+                result.add(node to level)
+                if (collapsedSections[node.folder.id] != true) {
+                    result.addAll(flatten(node.children, level + 1))
+                }
+            }
+            return result
+        }
+        flatten(folderTree, 0)
     }
+    val folderChoices = remember(availableFolders) { buildFolderChoices(availableFolders) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -389,6 +400,7 @@ val collapsedSections = remember { mutableStateMapOf<String, Boolean>() }
         items(flatFolders.size, key = { flatFolders[it].first.folder.id }) { sectionIndex ->
             val (node, level) = flatFolders[sectionIndex]
             val folder = node.folder
+            val isProject = level == 0
             val docs = node.documents
             val flowDocs = flowDocsByFolder[folder.id].orEmpty()
             var showFolderMenu by remember(folder.id) { mutableStateOf(false) }
@@ -401,29 +413,31 @@ val collapsedSections = remember { mutableStateMapOf<String, Boolean>() }
             var folderDragAccumulator by remember(folder.id) { mutableFloatStateOf(0f) }
             var isFolderDropTargetActive by remember(folder.id) { mutableStateOf(false) }
 
-            // 移動資料夾的候選：自己與自己的子孫都不能當目標（會成環），其餘資料夾都可以。
-            // 以前是 remember { emptySet() }／{ emptyList() } 且永不更新 → 對話框永遠說
-            // 「沒有可移動的目標資料夾」，只剩「移到最上層」能按。
-            val descendantFolderIds = remember(folder.id, availableFolders) {
-                val childrenByParent = availableFolders.groupBy { it.parentFolderId }
+            // 移動資料夾的候選：自己與自己的子孫不行（會成環），目前所在的父層也不用再列。
+            val descendantFolderIds = remember(folder.id, node.children) {
                 val out = HashSet<String>()
-                val stack = ArrayDeque<String>().apply { add(folder.id) }
-                while (stack.isNotEmpty()) {
-                    childrenByParent[stack.removeLast()]?.forEach { child ->
-                        if (out.add(child.id)) stack.addLast(child.id)
+                fun collect(children: List<FolderNode>) {
+                    children.forEach { child ->
+                        out.add(child.folder.id)
+                        collect(child.children)
                     }
                 }
+                collect(node.children)
                 out
             }
-            val movableParentCandidates = remember(folder.id, availableFolders) {
-                availableFolders.filter { it.id != folder.id && it.id !in descendantFolderIds }
+            val movableParentCandidates = remember(folder.id, folder.parentFolderId, descendantFolderIds, folderChoices) {
+                folderChoices.filter { choice ->
+                    choice.folder.id != folder.id &&
+                        choice.folder.id != folder.parentFolderId &&
+                        choice.folder.id !in descendantFolderIds
+                }
             }
 
                         AnimatedDialog(visible = showNewChildFolderDialog) {
                 GlassDialogCustom(
                     onDismissRequest = { showNewChildFolderDialog = false },
                     isDark = isDarkTheme,
-                    title = { Text("建立子資料夾") },
+                    title = { Text(if (isProject) "建立資料夾" else "建立子資料夾") },
                     text = {
                         androidx.compose.material3.OutlinedTextField(
                             value = newChildFolderName,
@@ -458,13 +472,13 @@ val collapsedSections = remember { mutableStateMapOf<String, Boolean>() }
                 GlassDialogCustom(
                     onDismissRequest = { showRenameFolderDialog = false },
                     isDark = isDarkTheme,
-                    title = { Text("重新命名資料夾") },
+                    title = { Text(if (isProject) "重新命名專案" else "重新命名資料夾") },
                     text = {
                         androidx.compose.material3.OutlinedTextField(
                             value = renameFolderInput,
                             onValueChange = { renameFolderInput = it },
                             singleLine = true,
-                            label = { Text("資料夾名稱") },
+                            label = { Text(if (isProject) "專案名稱" else "資料夾名稱") },
                             colors = glassFieldColors(isDarkTheme),
                             shape = ShapeLg,
                             modifier = Modifier.fillMaxWidth()
@@ -493,8 +507,16 @@ val collapsedSections = remember { mutableStateMapOf<String, Boolean>() }
                 GlassDialog(
                     onDismissRequest = { showDeleteFolderDialog = false },
                     isDark = isDarkTheme,
-                    title = { Text("刪除資料夾") },
-                    text = { Text("確定要刪除「${folder.name}」嗎？子資料夾會一併刪除，內含文件會保留並移到未分類。") },
+                    title = { Text(if (isProject) "刪除專案" else "刪除資料夾") },
+                    text = {
+                        Text(
+                            if (isProject) {
+                                "確定要刪除專案「${folder.name}」嗎？\n專案內的資料夾會一併移除，文件會保留並移到「未分類」。\n這個專案共用的 AI 對話也會一起清除。"
+                            } else {
+                                "確定要刪除資料夾「${folder.name}」嗎？子資料夾會一併刪除，內含文件會保留並移到「未分類」；專案共用的 AI 對話不受影響。"
+                            }
+                        )
+                    },
                     confirmText = "刪除",
                     onConfirm = {
                         showDeleteFolderDialog = false
@@ -508,11 +530,11 @@ val collapsedSections = remember { mutableStateMapOf<String, Boolean>() }
                 GlassDialogCustom(
                     onDismissRequest = { showMoveFolderDialog = false },
                     isDark = isDarkTheme,
-                    title = { Text("移動資料夾") },
+                    title = { Text("移動「${folder.name}」") },
                     text = {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             GlassTextButton(
-                                text = "移到最上層",
+                                text = "移到最上層（獨立成專案）",
                                 onClick = {
                                     onMoveFolderToParent(folder.id, null)
                                     showMoveFolderDialog = false
@@ -523,20 +545,21 @@ val collapsedSections = remember { mutableStateMapOf<String, Boolean>() }
 
                             if (movableParentCandidates.isEmpty()) {
                                 Text(
-                                    text = "沒有可移動的目標資料夾",
+                                    text = "沒有其他可移動的位置",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                                 )
                             } else {
-                                movableParentCandidates.forEach { candidate ->
+                                movableParentCandidates.forEach { choice ->
                                     GlassTextButton(
-                                        text = "移到「${candidate.name}」",
+                                        text = "移到「${choice.displayLabel}」",
                                         onClick = {
-                                            onMoveFolderToParent(folder.id, candidate.id)
+                                            onMoveFolderToParent(folder.id, choice.folder.id)
                                             showMoveFolderDialog = false
                                         },
-                                        alignStart = true
+                                        alignStart = true,
+                                        modifier = Modifier.padding(start = (choice.depth.coerceAtMost(4) * 10).dp)
                                     )
                                 }
                             }
@@ -554,6 +577,7 @@ val collapsedSections = remember { mutableStateMapOf<String, Boolean>() }
 
             Surface(
                 modifier = Modifier
+                    .padding(start = (level.coerceAtMost(5) * 20).dp)
                     .dragAndDropTarget(
                         shouldStartDragAndDrop = { event ->
                             extractDraggedDocumentUri(event) != null ||
@@ -606,6 +630,13 @@ val collapsedSections = remember { mutableStateMapOf<String, Boolean>() }
                             }
                             Icon(Icons.Outlined.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                             Text(folder.name, style = MaterialTheme.typography.titleMedium)
+                            if (isProject) {
+                                Text(
+                                    text = "專案",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
                             Icon(
                                 imageVector = Icons.Outlined.MoreVert,
                                 contentDescription = "拖曳排序",
@@ -646,19 +677,47 @@ val collapsedSections = remember { mutableStateMapOf<String, Boolean>() }
                             )
                             Box {
                                 IconButton(onClick = { showFolderMenu = true }) {
-                                    Icon(Icons.Outlined.MoreVert, contentDescription = "資料夾操作")
+                                    Icon(
+                                        Icons.Outlined.MoreVert,
+                                        contentDescription = if (isProject) "專案操作" else "資料夾操作"
+                                    )
                                 }
                                 GlassMenu(
                                     expanded = showFolderMenu,
                                     onDismissRequest = { showFolderMenu = false },
                                     isDark = isDarkTheme
                                 ) {
-                                    GlassMenuItem("重新命名", Icons.Outlined.Create, isDarkTheme) {
+                                    if (isProject) {
+                                        GlassMenuItem("建立資料夾", Icons.Outlined.Add, isDarkTheme) {
+                                            showFolderMenu = false
+                                            newChildFolderName = ""
+                                            showNewChildFolderDialog = true
+                                        }
+                                    } else {
+                                        GlassMenuItem("建立子資料夾", Icons.Outlined.Add, isDarkTheme) {
+                                            showFolderMenu = false
+                                            newChildFolderName = ""
+                                            showNewChildFolderDialog = true
+                                        }
+                                        GlassMenuItem("移動資料夾", Icons.Outlined.Folder, isDarkTheme) {
+                                            showFolderMenu = false
+                                            showMoveFolderDialog = true
+                                        }
+                                    }
+                                    GlassMenuItem(
+                                        if (isProject) "重新命名專案" else "重新命名資料夾",
+                                        Icons.Outlined.Create,
+                                        isDarkTheme
+                                    ) {
                                         showFolderMenu = false
                                         renameFolderInput = folder.name
                                         showRenameFolderDialog = true
                                     }
-                                    GlassMenuItem("刪除資料夾", Icons.Outlined.DeleteOutline, isDarkTheme) {
+                                    GlassMenuItem(
+                                        if (isProject) "刪除專案" else "刪除資料夾",
+                                        Icons.Outlined.DeleteOutline,
+                                        isDarkTheme
+                                    ) {
                                         showFolderMenu = false
                                         showDeleteFolderDialog = true
                                     }
@@ -669,12 +728,18 @@ val collapsedSections = remember { mutableStateMapOf<String, Boolean>() }
 
                     AnimatedVisibility(visible = !isCollapsed(folder.id)) {
                         if (docs.isEmpty() && flowDocs.isEmpty()) {
-                            Text(
-                                text = "這個資料夾目前是空的，尚未加入文件。",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp)
-                            )
+                            if (node.children.isEmpty()) {
+                                Text(
+                                    text = if (isProject) {
+                                        "這個專案目前沒有文件，可以移動文件進來或建立資料夾分類。"
+                                    } else {
+                                        "這個資料夾目前是空的，尚未加入文件。"
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                    modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp)
+                                )
+                            }
                         } else {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 docs.forEach { doc ->
@@ -709,7 +774,7 @@ val collapsedSections = remember { mutableStateMapOf<String, Boolean>() }
                             }
                         }
                     }
-                    if (projectIngester != null && projectSources != null &&
+                    if (isProject && projectIngester != null && projectSources != null &&
                         projectOverviews != null && projectOverviewGenerator != null
                     ) {
                         ProjectSourcesSection(
@@ -751,6 +816,7 @@ internal fun DocumentCard(
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var renameInput by remember(document.displayName) { mutableStateOf(document.displayName) }
     var folderInput by remember { mutableStateOf("") }
+    val folderChoices = remember(availableFolders) { buildFolderChoices(availableFolders) }
     // 整張卡同一塊玻璃：封面/收藏鈕都只用半透明，不再有實心色塊切開材質
     val cardCoverVeil = Color.White.copy(alpha = if (isDarkTheme) 0.10f else 0.35f)
     val favVeil = Color.White.copy(alpha = if (isDarkTheme) 0.18f else 0.55f)
@@ -811,7 +877,7 @@ internal fun DocumentCard(
         GlassDialogCustom(
             onDismissRequest = { showMoveDialog = false },
             isDark = isDarkTheme,
-            title = { Text("移到資料夾") },
+            title = { Text("移動到專案或資料夾") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     GlassTextButton(
@@ -822,21 +888,22 @@ internal fun DocumentCard(
                         },
                         alignStart = true
                     )
-                    if (availableFolders.isEmpty()) {
+                    if (folderChoices.isEmpty()) {
                         Text(
-                            text = "尚未建立資料夾",
+                            text = "尚未建立專案",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
-                        availableFolders.forEach { folder ->
+                        folderChoices.forEach { choice ->
                             GlassTextButton(
-                                text = folder.name,
+                                text = choice.displayLabel,
                                 onClick = {
-                                    onMoveToFolder(folder.id)
+                                    onMoveToFolder(choice.folder.id)
                                     showMoveDialog = false
                                 },
-                                alignStart = true
+                                alignStart = true,
+                                modifier = Modifier.padding(start = (choice.depth.coerceAtMost(4) * 12).dp)
                             )
                         }
                     }
@@ -850,7 +917,7 @@ internal fun DocumentCard(
                 )
                 Spacer(Modifier.width(8.dp))
                 GlassTextButton(
-                    text = "新增資料夾",
+                    text = "新增專案",
                     onClick = {
                         showMoveDialog = false
                         showCreateFolderDialog = true
@@ -864,13 +931,13 @@ internal fun DocumentCard(
         GlassDialogCustom(
             onDismissRequest = { showCreateFolderDialog = false },
             isDark = isDarkTheme,
-            title = { Text("建立資料夾") },
+            title = { Text("建立新專案") },
             text = {
                 androidx.compose.material3.OutlinedTextField(
                     value = folderInput,
                     onValueChange = { folderInput = it },
                     singleLine = true,
-                    label = { Text("資料夾名稱") },
+                    label = { Text("專案名稱") },
                     colors = glassFieldColors(isDarkTheme),
                     shape = ShapeLg,
                     modifier = Modifier.fillMaxWidth()
@@ -1015,11 +1082,11 @@ internal fun DocumentCard(
                             onDismissRequest = { showMenu = false },
                             isDark = isDarkTheme
                         ) {
-                            GlassMenuItem("移到資料夾", Icons.Outlined.Folder, isDarkTheme) {
+                            GlassMenuItem("移動到…", Icons.Outlined.Folder, isDarkTheme) {
                                 showMenu = false
                                 showMoveDialog = true
                             }
-                            GlassMenuItem("新增資料夾", Icons.Outlined.Add, isDarkTheme) {
+                            GlassMenuItem("新增專案", Icons.Outlined.Add, isDarkTheme) {
                                 showMenu = false
                                 showCreateFolderDialog = true
                             }
@@ -1066,6 +1133,7 @@ internal fun DocumentListRow(
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var renameInput by remember(document.displayName) { mutableStateOf(document.displayName) }
     var folderInput by remember { mutableStateOf("") }
+    val folderChoices = remember(availableFolders) { buildFolderChoices(availableFolders) }
 
     val dateStr = remember(document.lastOpenedAt) {
         java.text.SimpleDateFormat("yyyy/MM/dd HH:mm", java.util.Locale.getDefault())
@@ -1152,11 +1220,11 @@ internal fun DocumentListRow(
                     onDismissRequest = { showMenu = false },
                     isDark = isDarkTheme
                 ) {
-                    GlassMenuItem("移到資料夾", Icons.Outlined.Folder, isDarkTheme) {
+                    GlassMenuItem("移動到…", Icons.Outlined.Folder, isDarkTheme) {
                         showMenu = false
                         showMoveDialog = true
                     }
-                    GlassMenuItem("新增資料夾", Icons.Outlined.Add, isDarkTheme) {
+                    GlassMenuItem("新增專案", Icons.Outlined.Add, isDarkTheme) {
                         showMenu = false
                         showCreateFolderDialog = true
                     }
@@ -1178,7 +1246,7 @@ internal fun DocumentListRow(
         GlassDialogCustom(
             onDismissRequest = { showMoveDialog = false },
             isDark = isDarkTheme,
-            title = { Text("移到資料夾") },
+            title = { Text("移動到專案或資料夾") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     GlassTextButton(
@@ -1189,21 +1257,22 @@ internal fun DocumentListRow(
                         },
                         alignStart = true
                     )
-                    if (availableFolders.isEmpty()) {
+                    if (folderChoices.isEmpty()) {
                         Text(
-                            text = "尚未建立資料夾",
+                            text = "尚未建立專案",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
-                        availableFolders.forEach { folder ->
+                        folderChoices.forEach { choice ->
                             GlassTextButton(
-                                text = folder.name,
+                                text = choice.displayLabel,
                                 onClick = {
-                                    onMoveToFolder(folder.id)
+                                    onMoveToFolder(choice.folder.id)
                                     showMoveDialog = false
                                 },
-                                alignStart = true
+                                alignStart = true,
+                                modifier = Modifier.padding(start = (choice.depth.coerceAtMost(4) * 12).dp)
                             )
                         }
                     }
@@ -1217,7 +1286,7 @@ internal fun DocumentListRow(
                 )
                 Spacer(Modifier.width(8.dp))
                 GlassTextButton(
-                    text = "新增資料夾",
+                    text = "新增專案",
                     onClick = {
                         showMoveDialog = false
                         showCreateFolderDialog = true
@@ -1231,13 +1300,13 @@ internal fun DocumentListRow(
         GlassDialogCustom(
             onDismissRequest = { showCreateFolderDialog = false },
             isDark = isDarkTheme,
-            title = { Text("建立資料夾") },
+            title = { Text("建立新專案") },
             text = {
                 androidx.compose.material3.OutlinedTextField(
                     value = folderInput,
                     onValueChange = { folderInput = it },
                     singleLine = true,
-                    label = { Text("資料夾名稱") },
+                    label = { Text("專案名稱") },
                     colors = glassFieldColors(isDarkTheme),
                     shape = ShapeLg,
                     modifier = Modifier.fillMaxWidth()

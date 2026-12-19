@@ -41,7 +41,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * 資料夾（= AI Project）裡的上傳講義區。
+ * 專案（= AI Project，最上層資料夾）裡的上傳講義區。
  *
  * 狀態以 DB 列為真相：處理中每 1.5 秒重讀一次清單，回到 ready/failed 就停。
  * 上傳走 SAF 多選（PDF/文字/圖片）；圖片與掃描頁在 M4 前顯示「待 OCR」。
@@ -403,7 +403,7 @@ internal fun ProjectSourcesSection(
  */
 private fun overviewProgressLabel(progress: OverviewProgress?): String = when {
     progress == null -> "產生概覽中…"
-    progress.queued -> "等待其他資料夾的概覽完成…"
+    progress.queued -> "等待其他講義的概覽完成…"
     progress.composing -> "產生概覽中… 合成概覽"
     progress.packTotal > 0 -> buildString {
         append("產生概覽中… ")

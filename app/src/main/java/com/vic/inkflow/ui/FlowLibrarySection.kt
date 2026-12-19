@@ -63,7 +63,7 @@ import java.util.Locale
  *
  * - 卡片點擊 → onOpen(id)（導航 `flow/{id}`）
  * - 星號 → 收藏／取消收藏（`is_favorite`，與 PDF 同一個收藏頁籤）
- * - ⋮ → 移到資料夾 / 重新命名 / 移入垃圾桶（墓碑軟刪除；筆跡保留到永久刪除）
+ * - ⋮ → 移動到專案／資料夾 / 重新命名 / 移入垃圾桶（墓碑軟刪除；筆跡保留到永久刪除）
  * - 空狀態：一張「新建 Flow 文件」鬼影卡 → onCreate()
  */
 @Composable
@@ -230,7 +230,7 @@ private fun FlowDocCard(
                         onDismissRequest = { showMenu = false },
                         isDark = isDarkTheme
                     ) {
-                        GlassMenuItem("移到資料夾", Icons.Outlined.Folder, isDarkTheme) {
+                        GlassMenuItem("移動到…", Icons.Outlined.Folder, isDarkTheme) {
                             showMenu = false
                             showMove = true
                         }
@@ -279,7 +279,7 @@ private fun FlowDocCard(
 }
 
 /**
- * 資料夾／垃圾桶用的列表列。與 PDF 的 [DocumentListRow] 同高同語言，
+ * 專案／資料夾／垃圾桶用的列表列。與 PDF 的 [DocumentListRow] 同高同語言，
  * 但沒有封面縮圖（Flow 沒有頁面可截），改用文件圖示。
  */
 @Composable
@@ -369,7 +369,7 @@ internal fun FlowDocListRow(
                     onDismissRequest = { showMenu = false },
                     isDark = isDarkTheme
                 ) {
-                    GlassMenuItem("移到資料夾", Icons.Outlined.Folder, isDarkTheme) {
+                    GlassMenuItem("移動到…", Icons.Outlined.Folder, isDarkTheme) {
                         showMenu = false
                         showMove = true
                     }
@@ -418,6 +418,7 @@ private fun FlowDocDialogs(
     onDismissTrash: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val folderChoices = remember(availableFolders) { buildFolderChoices(availableFolders) }
 
     AnimatedDialog(visible = showRename) {
         GlassDialogCustom(
@@ -462,7 +463,7 @@ private fun FlowDocDialogs(
         GlassDialogCustom(
             onDismissRequest = onDismissMove,
             isDark = isDarkTheme,
-            title = { Text("移到資料夾") },
+            title = { Text("移動到專案或資料夾") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     GlassTextButton(
@@ -477,25 +478,26 @@ private fun FlowDocDialogs(
                         },
                         alignStart = true
                     )
-                    if (availableFolders.isEmpty()) {
+                    if (folderChoices.isEmpty()) {
                         Text(
-                            text = "尚未建立資料夾",
+                            text = "尚未建立專案",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
-                        availableFolders.forEach { folder ->
+                        folderChoices.forEach { choice ->
                             GlassTextButton(
-                                text = folder.name,
+                                text = choice.displayLabel,
                                 onClick = {
                                     onDismissMove()
                                     scope.launch {
                                         withContext(Dispatchers.IO) {
-                                            runCatching { repository.moveToFolder(doc.id, folder.id) }
+                                            runCatching { repository.moveToFolder(doc.id, choice.folder.id) }
                                         }
                                     }
                                 },
-                                alignStart = true
+                                alignStart = true,
+                                modifier = Modifier.padding(start = (choice.depth.coerceAtMost(4) * 12).dp)
                             )
                         }
                     }

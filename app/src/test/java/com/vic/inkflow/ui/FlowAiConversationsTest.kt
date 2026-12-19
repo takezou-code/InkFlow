@@ -2,6 +2,10 @@ package com.vic.inkflow.ui
 
 import com.vic.inkflow.agent.AgentRunTrace
 import com.vic.inkflow.data.FlowAiMessageEntity
+import com.vic.inkflow.data.flowAiDocScope
+import com.vic.inkflow.data.flowAiFolderScope
+import com.vic.inkflow.data.flowAiScopeKey
+import com.vic.inkflow.data.resolveProjectRootFolderId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -93,6 +97,7 @@ class FlowAiConversationsTest {
         val message = entity.toChatMessage()
         assertEquals(7L, message.dbId)
         assertEquals("""{"steps":3}""", message.agentTrace)
+        assertEquals("doc-1", message.ownerDocId)
 
         val back = message.toEntity(docId = "doc-1", conversationId = 42)
         assertEquals(42L, back.conversationId)
@@ -117,5 +122,32 @@ class FlowAiConversationsTest {
             .toEntity(docId = "doc-1", conversationId = 9L)
         assertEquals(9L, back.conversationId)
         assertNull(back.agentTrace)
+    }
+
+    // ── v44 專案 scope ────────────────────────────────────────────────────
+
+    @Test
+    fun `scope key 有專案根就用folder否則退回doc`() {
+        assertEquals("folder:A", flowAiFolderScope("A"))
+        assertEquals("doc:d1", flowAiDocScope("d1"))
+        assertEquals("folder:A", flowAiScopeKey("A", "d1"))
+        assertEquals("doc:d1", flowAiScopeKey(null, "d1"))
+    }
+
+    @Test
+    fun `專案根是一直往上走到最上層資料夾`() {
+        val parents = mapOf("A" to null, "B" to "A", "C" to "B", "X" to null)
+        assertEquals("A", resolveProjectRootFolderId("A", parents))
+        assertEquals("A", resolveProjectRootFolderId("C", parents))
+        assertEquals("X", resolveProjectRootFolderId("X", parents))
+        assertNull(resolveProjectRootFolderId(null, parents))
+        assertNull(resolveProjectRootFolderId("失蹤", parents))
+    }
+
+    @Test
+    fun `父層失蹤停在目前這層且循環資料不會無限跑`() {
+        assertEquals("B", resolveProjectRootFolderId("B", mapOf("B" to "不存在")))
+        val cycle = mapOf("A" to "B", "B" to "A")
+        assertTrue(resolveProjectRootFolderId("A", cycle) in setOf("A", "B"))
     }
 }

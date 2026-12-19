@@ -1126,13 +1126,8 @@ private fun TabPane(tab: WorkspaceTab, visible: Boolean, args: PaneArgs) {
             if (needsCef && !args.cefReady) {
                 WebLoading(args.cefError, args.onRetryCef)
             } else when (tab.kind) {
-                TabKind.AI -> AiPanel(
-                    onBack = { args.onCloseTab(tab.id) },
-                    initialPrompt = args.aiPrompt,
-                    reply = args.aiReply,
-                    rpc = args.rpc,
-                    modifier = Modifier.fillMaxSize()
-                )
+                // 整個面板留給 AI 網頁：沒有原生按鈕、沒有提示詞注入。
+                TabKind.AI -> AiPanel(Modifier.fillMaxSize())
                 TabKind.SETTINGS -> SettingsView(
                     settings = args.settings,
                     store = args.settingsStore,

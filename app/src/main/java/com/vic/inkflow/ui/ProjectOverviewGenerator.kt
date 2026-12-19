@@ -237,7 +237,7 @@ object ProjectOverviewPrompts {
         "你是講義整理器。用繁體中文，輸出 600 字以內的重點摘要，結構：主題、涵蓋章節、" +
             "關鍵結論與公式名稱、重要名詞。只寫摘要內容，不要客套話，不要虛構沒讀到的內容。"
     const val OVERVIEW_SYSTEM =
-        "你是課程整理器。用繁體中文寫一份資料夾概覽（Markdown，800 字以內），結構：" +
+        "你是課程整理器。用繁體中文寫一份專案概覽（Markdown，800 字以內），結構：" +
             "## 主題總覽\n## 文件地圖（每份一兩句：是什麼、涵蓋什麼）\n## 關鍵結論\n## 尚未涵蓋的問題。" +
             "只根據給的摘要寫，不要編造摘要以外的內容。"
 
@@ -303,7 +303,7 @@ object ProjectOverviewPrompts {
 
     fun buildOverviewPrompt(folderName: String, entries: List<Pair<String, String>>): String =
         buildString {
-            appendLine("【資料夾】$folderName")
+            appendLine("【專案】$folderName")
             appendLine("【各份文件摘要】")
             var used = 0
             for ((title, summary) in entries) {

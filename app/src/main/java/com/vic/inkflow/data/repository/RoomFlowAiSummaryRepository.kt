@@ -32,9 +32,4 @@ class RoomFlowAiSummaryRepository(
     suspend fun delete(conversationId: Long) = withContext(Dispatchers.IO) {
         dao.delete(conversationId)
     }
-
-    /** 刪除整份文件時清掃所有段的摘要（對話列與訊息由 conversation repo 一併處理）。 */
-    suspend fun deleteForDoc(docId: String) = withContext(Dispatchers.IO) {
-        dao.deleteForDoc(docId)
-    }
 }

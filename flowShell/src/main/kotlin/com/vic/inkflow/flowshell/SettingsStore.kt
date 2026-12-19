@@ -29,7 +29,9 @@ data class AppSettings(
     val paletteCsv: String = "#1f2328,#cf222e,#0969da,#9a6700",
     val velocityWidth: Float = 0f,
     val customAiName: String = "自訂 AI",
-    val customAiUrl: String = ""
+    val customAiUrl: String = "",
+    /** AI 分頁預設網站（AI_PROVIDERS 的 label 或「自訂」）。 */
+    val aiProvider: String = "Gemini"
 ) {
     fun mode(): ThemeMode = runCatching { ThemeMode.valueOf(theme) }.getOrDefault(ThemeMode.SYSTEM)
 }

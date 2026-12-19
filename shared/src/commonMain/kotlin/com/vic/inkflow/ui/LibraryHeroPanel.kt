@@ -223,7 +223,7 @@ fun LibraryHeroPanel(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(20.dp))
-                                Text("新增資料夾", style = MaterialTheme.typography.labelLarge)
+                                Text("新增專案", style = MaterialTheme.typography.labelLarge)
                             }
                         }
                     }

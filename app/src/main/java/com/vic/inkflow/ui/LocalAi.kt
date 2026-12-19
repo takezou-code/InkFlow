@@ -388,7 +388,12 @@ data class LocalChatMessage(
     val editsJson: String? = null,
     val applied: Boolean = false,
     /** agent run 的過程紀錄 JSON（M6b；`agentTraceLine()` 讀成一行小字）。 */
-    val agentTrace: String? = null
+    val agentTrace: String? = null,
+    /**
+     * 這則訊息（尤其編輯提案）是哪份文件時期產生的。
+     * null＝畫面上尚未落庫的進行中訊息，視為目前文件；v44 共享專案對話靠它擋跨文件預覽／套用。
+     */
+    val ownerDocId: String? = null
 )
 
 data class LocalAiMessage(val role: String, val content: String)
@@ -400,7 +405,9 @@ data class LocalAiMessage(val role: String, val content: String)
 data class ProjectBlock(
     val text: String = "",
     val citations: List<String> = emptyList(),
-    val sourceCount: Int = 0
+    val sourceCount: Int = 0,
+    /** v44：同專案（最上層資料夾含子孫）其他非空 alive Flow 筆記數（唯讀參考）。 */
+    val documentCount: Int = 0
 )
 
 sealed interface LocalAiEvent {

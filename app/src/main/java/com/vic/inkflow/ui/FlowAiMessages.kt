@@ -43,7 +43,8 @@ fun FlowAiMessageEntity.toChatMessage(): LocalChatMessage = LocalChatMessage(
     kind = kind,
     editsJson = editsJson,
     applied = applied,
-    agentTrace = agentTrace
+    agentTrace = agentTrace,
+    ownerDocId = docId
 )
 
 fun LocalChatMessage.toEntity(

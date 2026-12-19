@@ -82,6 +82,10 @@ object ProjectChunks {
         return out
     }
 
+    /** Flow 筆記是純 Markdown：整份當一頁，沿用同一套段落／標題切塊（頁碼欄位不使用）。 */
+    fun chunkMarkdown(markdown: String, targetChars: Int = TARGET_CHARS): List<ChunkDraft> =
+        chunk(listOf(PageText(1, markdown)), targetChars)
+
     /** 超長段落切細：先依行累積，單行還是太長就在句號附近硬切（最後保底純字元切）。 */
     private fun splitLongParagraph(text: String, targetChars: Int): List<String> {
         if (text.length <= targetChars) return listOf(text)

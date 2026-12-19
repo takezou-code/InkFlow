@@ -96,6 +96,8 @@ internal fun FlowAiDrawer(
     onUndoApplied: (LocalChatMessage) -> Unit,
     /** M6：目前對話 id 與清單操作（面板不碰 Room，全由編輯器層執行）。 */
     conversationId: Long,
+    /** v44：目前開啟的文件 id；用來擋掉共享專案對話裡屬於別份文件的編輯提案。 */
+    currentDocId: String = "",
     readConversations: suspend () -> List<com.vic.inkflow.data.FlowAiConversationEntity>,
     onSwitchConversation: (Long) -> Unit,
     onRenameConversation: suspend (id: Long, title: String) -> Unit,
@@ -264,6 +266,7 @@ internal fun FlowAiDrawer(
                             onDeleteMessages = onDeleteMessages,
                             onUndoApplied = onUndoApplied,
                             conversationId = conversationId,
+                            currentDocId = currentDocId,
                             readConversations = readConversations,
                             onSwitchConversation = onSwitchConversation,
                             onRenameConversation = onRenameConversation,

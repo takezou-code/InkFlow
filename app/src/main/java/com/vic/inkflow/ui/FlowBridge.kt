@@ -10,7 +10,6 @@ import androidx.core.content.FileProvider
 import com.vic.inkflow.data.FlowDocumentEntity
 import com.vic.inkflow.data.repository.RoomFlowDocumentRepository
 import com.vic.inkflow.data.repository.RoomFlowStrokeRepository
-import com.vic.inkflow.data.repository.RoomFlowAiMessageRepository
 import com.vic.inkflow.data.repository.FlowDocumentException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -40,7 +39,6 @@ class FlowBridge(
     private val context: Context,
     private val repository: RoomFlowDocumentRepository,
     private val strokes: RoomFlowStrokeRepository,
-    private val aiMessages: RoomFlowAiMessageRepository? = null,
     private val onAppendResult: (requestId: String, ok: Boolean, message: String) -> Unit =
         { _, _, _ -> },
     private val onFlowStats: (
@@ -59,6 +57,8 @@ class FlowBridge(
         penWidth: Float
     ) -> Unit = { _, _, _, _, _, _, _ -> },
     private val onFlowReady: () -> Unit = {},
+    /** 刪文件時只清「未分類文件」自己的 doc-scope 對話；共用專案對話不動。 */
+    private val deleteDocSession: suspend (String) -> Unit = {},
     private val onApplyResult: (
         requestId: String,
         applied: Int,
@@ -94,7 +94,7 @@ class FlowBridge(
                     runBlocking(Dispatchers.IO) {
                         repository.remove(id)
                         strokes.deleteForDoc(id)
-                        aiMessages?.deleteForDoc(id)
+                        deleteDocSession(id)
                     }
                     ok()
                 }

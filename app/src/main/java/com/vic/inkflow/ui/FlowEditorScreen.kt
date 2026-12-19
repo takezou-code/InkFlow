@@ -75,10 +75,13 @@ import com.vic.inkflow.agent.LlmRequest
 import com.vic.inkflow.agent.NewFlowDoc
 import com.vic.inkflow.agent.OpenDocument
 import com.vic.inkflow.agent.ProposedEdit
+import com.vic.inkflow.agent.flowDocReadTools
 import com.vic.inkflow.agent.projectReadTools
 import com.vic.inkflow.agent.projectWriteTools
 import com.vic.inkflow.ai.AiRunBus
 import com.vic.inkflow.data.AppDatabase
+import com.vic.inkflow.data.flowAiScopeKey
+import com.vic.inkflow.data.resolveProjectRootFolderId
 import com.vic.inkflow.data.repository.InkFlowRepositories
 import com.vic.inkflow.ui.theme.ShapeLg
 import kotlinx.coroutines.delay
@@ -200,15 +203,42 @@ fun FlowEditorScreen(
 ) {
     val context = LocalContext.current
     val repos = remember(db) { InkFlowRepositories(db) }
-    // 本文件所屬資料夾（= AI Project）；null = 未分類，不注入專案上下文。
+    // M6／v44：目前這段對話（0＝尚未建立；「新對話」歸零，第一則訊息落庫時才建列）。
+    // 對話列不因為開新對話而刪除——刪除是清單裡的明確動作。
+    var aiConversationId by remember(docId) { mutableLongStateOf(0L) }
+    var aiFallbackTitle by remember(docId) { mutableStateOf("") }
+    var aiNeedsAutoName by remember(docId) { mutableStateOf(false) }
+    // 畫面已載入的對話 id：persist 剛建立的對話不重載——重載會把進行中 run 的
+    // placeholder 洗掉、index 對不上，整輪回覆被默默丟棄（2026-12-16 實測）。
+    var loadedConversationId by remember(docId) { mutableLongStateOf(-1L) }
+    // 訊息存檔序列化：問題與回答幾乎同時 persist 時，不能各建出一條對話列。
+    val aiPersistMutex = remember(docId) { Mutex() }
+
+    // 本文件所在資料夾（只是文件的擺放位置，例 A/B）；null = 沒有資料夾。
     var docFolderId by remember(docId) { mutableStateOf<String?>(null) }
     var docFolderName by remember(docId) { mutableStateOf<String?>(null) }
+    // v44：AI「專案」＝往上走到的**最上層資料夾**（例 A）；A 底下所有子孫資料夾共用同一個專案。
+    var projectFolderId by remember(docId) { mutableStateOf<String?>(null) }
+    var projectFolderName by remember(docId) { mutableStateOf<String?>(null) }
+    // 對話 scope：`folder:<專案根>` 或未分類文件的 `doc:<docId>`。
+    var aiScopeKey by remember(docId) { mutableStateOf<String?>(null) }
     LaunchedEffect(docId) {
         val folderId = repos.flowDocuments.getById(docId)?.folderId
         docFolderId = folderId
-        docFolderName = folderId?.let { fid ->
-            repos.folders.getAllFolders().first().firstOrNull { it.id == fid }?.name
-        }
+        val allFolders = runCatching { repos.folders.getAllFolders().first() }.getOrDefault(emptyList())
+        docFolderName = folderId?.let { fid -> allFolders.firstOrNull { it.id == fid }?.name }
+        val rootId = resolveProjectRootFolderId(
+            folderId,
+            allFolders.associate { it.id to it.parentFolderId }
+        )
+        projectFolderId = rootId
+        projectFolderName = rootId?.let { rid -> allFolders.firstOrNull { it.id == rid }?.name }
+        // 開文件時回到這個專案（或未分類文件）最近使用的那段對話；沒有就 0，等第一則訊息再建列。
+        val scopeKey = flowAiScopeKey(rootId, docId)
+        aiScopeKey = scopeKey
+        aiConversationId = runCatching {
+            repos.flowAiConversations.latest(scopeKey)?.id
+        }.getOrNull() ?: 0L
     }
 
     /**
@@ -216,51 +246,92 @@ fun FlowEditorScreen(
      * query 空白 = 只回概覽/清單（給 chip 顯示用，不搜 chunk）。
      */
     suspend fun buildProjectBlock(query: String): ProjectBlock {
-        val fid = docFolderId ?: repos.flowDocuments.getById(docId)?.folderId ?: return ProjectBlock()
-        val ids = (repos.folders.getFolderAndDescendantIds(fid) + fid).distinct()
+        val rootId = projectFolderId ?: return ProjectBlock()
+        val projectName = projectFolderName ?: "專案"
+        val ids = (repos.folders.getFolderAndDescendantIds(rootId) + rootId).distinct()
         val sources = repos.projectSources.listForFolders(ids)
             .filter { it.status == com.vic.inkflow.data.ProjectSourceEntity.STATUS_READY }
-        if (sources.isEmpty()) return ProjectBlock()
+        // v44：同一個專案（最上層資料夾含所有子孫）裡的其他未刪除非空 Flow 筆記（唯讀參考）。
+        val otherDocs = repos.flowDocuments.getAliveSync()
+            .filter { it.folderId in ids && it.id != docId && it.markdown.isNotBlank() }
+            .sortedByDescending { it.updatedAt }
+        if (sources.isEmpty() && otherDocs.isEmpty()) return ProjectBlock()
         val titleBySource = sources.associate { it.id to it.title }
         val parts = ArrayList<String>()
-        parts += "【專案資料：${docFolderName ?: "資料夾"}】引用講義內容時請標 [來源名 p.頁]；" +
-            "查不到就明確說資料夾裡沒有，不要編造。"
-        repos.projectOverviews.get(fid)?.overviewMd?.takeIf { it.isNotBlank() }?.let {
+        parts += "【專案資料：$projectName】引用講義內容時請標 [來源名 p.頁]，引用其他 Flow 筆記時標 《筆記名》（不加頁碼）；" +
+            "查不到就明確說這個專案裡沒有，不要編造。"
+        repos.projectOverviews.get(rootId)?.overviewMd?.takeIf { it.isNotBlank() }?.let {
             parts += "【概覽】\n${it.take(4_000)}"
         }
-        val inventory = StringBuilder()
-        for (s in sources) {
-            val line = "- 《${s.title}》${s.pageCount} 頁" +
-                (s.summaryMd?.takeIf { it.isNotBlank() }?.let { "：${it.take(400)}" } ?: "")
-            if (inventory.length + line.length > 3_000 && inventory.isNotEmpty()) break
-            if (inventory.isNotEmpty()) inventory.append('\n')
-            inventory.append(line)
-        }
-        if (inventory.isNotEmpty()) parts += "【來源清單】\n$inventory"
         val citations = ArrayList<String>()
+        if (sources.isNotEmpty()) {
+            val inventory = StringBuilder()
+            for (s in sources) {
+                val line = "- 《${s.title}》${s.pageCount} 頁" +
+                    (s.summaryMd?.takeIf { it.isNotBlank() }?.let { "：${it.take(400)}" } ?: "")
+                if (inventory.length + line.length > 3_000 && inventory.isNotEmpty()) break
+                if (inventory.isNotEmpty()) inventory.append('\n')
+                inventory.append(line)
+            }
+            if (inventory.isNotEmpty()) parts += "【來源清單】\n$inventory"
+        }
+        if (otherDocs.isNotEmpty()) {
+            val notes = StringBuilder()
+            for (d in otherDocs) {
+                val line = "- 《${d.title}》（${d.markdown.length} 字）"
+                if (notes.length + line.length > 2_000 && notes.isNotEmpty()) break
+                if (notes.isNotEmpty()) notes.append('\n')
+                notes.append(line)
+            }
+            parts += "【專案筆記】同專案的其他 Flow 筆記（唯讀參考；可用 flow_doc_list／flow_doc_search／flow_doc_read 查閱，" +
+                "不能修改它們；要改目前文件用 propose_edit，要新建用 create_flow_doc）：\n$notes"
+        }
         if (query.isNotBlank()) {
-            val chunks = repos.projectSources.chunksForFolders(ids)
-            if (chunks.isNotEmpty()) {
-                val hits = ProjectSearch.search(
-                    query,
-                    chunks.map { (it.heading ?: "") + " " + it.text },
-                    topK = 8
-                )
-                val section = StringBuilder()
-                for (hit in hits) {
-                    val c = chunks[hit.chunkIndex]
-                    val cite = "${titleBySource[c.sourceId] ?: "講義"} p.${c.pageStart}" +
-                        if (c.pageEnd > c.pageStart) "-${c.pageEnd}" else ""
-                    val line = "[$cite] ${c.text}"
-                    if (section.length + line.length > 12_000 && section.isNotEmpty()) break
-                    if (section.isNotEmpty()) section.append("\n\n")
-                    section.append(line)
-                    citations += cite
+            if (sources.isNotEmpty()) {
+                val chunks = repos.projectSources.chunksForFolders(ids)
+                if (chunks.isNotEmpty()) {
+                    val hits = ProjectSearch.search(
+                        query,
+                        chunks.map { (it.heading ?: "") + " " + it.text },
+                        topK = 8
+                    )
+                    val section = StringBuilder()
+                    for (hit in hits) {
+                        val c = chunks[hit.chunkIndex]
+                        val cite = "${titleBySource[c.sourceId] ?: "講義"} p.${c.pageStart}" +
+                            if (c.pageEnd > c.pageStart) "-${c.pageEnd}" else ""
+                        val line = "[$cite] ${c.text}"
+                        if (section.length + line.length > 12_000 && section.isNotEmpty()) break
+                        if (section.isNotEmpty()) section.append("\n\n")
+                        section.append(line)
+                        citations += cite
+                    }
+                    if (section.isNotEmpty()) parts += "【相關片段】\n$section"
                 }
-                if (section.isNotEmpty()) parts += "【相關片段】\n$section"
+            }
+            if (otherDocs.isNotEmpty()) {
+                val flowCorpus = RoomFlowDocCorpus(repos, rootId, excludeDocId = docId)
+                val noteHits = runCatching { flowCorpus.search(query, 3) }.getOrDefault(emptyList())
+                if (noteHits.isNotEmpty()) {
+                    val section = StringBuilder()
+                    for (p in noteHits) {
+                        val cite = p.citation()
+                        val line = "[$cite] ${p.text}"
+                        if (section.length + line.length > 6_000 && section.isNotEmpty()) break
+                        if (section.isNotEmpty()) section.append("\n\n")
+                        section.append(line)
+                        citations += cite
+                    }
+                    if (section.isNotEmpty()) parts += "【相關筆記片段】\n$section"
+                }
             }
         }
-        return ProjectBlock(parts.joinToString("\n\n"), citations.distinct(), sources.size)
+        return ProjectBlock(
+            text = parts.joinToString("\n\n"),
+            citations = citations.distinct(),
+            sourceCount = sources.size,
+            documentCount = otherDocs.size
+        )
     }
 
     /**
@@ -277,9 +348,12 @@ fun FlowEditorScreen(
         history: String,
         onProgress: (String) -> Unit
     ): ProjectAgentResult {
-        val fid = docFolderId ?: repos.flowDocuments.getById(docId)?.folderId
-            ?: return ProjectAgentResult(failure = "這份文件不在資料夾裡，無法讀筆記（把文件移到有講義的資料夾再試）")
+        val fid = projectFolderId
+            ?: resolveProjectRootFolderId(repos, docFolderId ?: repos.flowDocuments.getById(docId)?.folderId)
+            ?: return ProjectAgentResult(failure = "這份文件尚未分類到專案，無法讀取專案內容（把文件移入專案後再試）")
         val corpus = RoomProjectCorpus(repos, fid)
+        // v44：同一個專案（根 A 含子孫）內其他 Flow 筆記，唯讀工具。
+        val flowDocs = RoomFlowDocCorpus(repos, fid, excludeDocId = docId)
         // provider 跟著面板目前的 API 站走（本地 Basalt 或 NVIDIA），不再寫死本地槽。
         val provider = OpenAiAgentProvider(config)
         val docTitle = runCatching { repos.flowDocuments.getById(docId)?.title }.getOrNull().orEmpty()
@@ -317,7 +391,7 @@ fun FlowEditorScreen(
         val hint = runCatching { buildProjectBlock("").text }.getOrDefault("").take(4_000)
         val outcome = AgentLoop(
             provider = provider,
-            tools = projectReadTools(corpus) + writeTools,
+            tools = projectReadTools(corpus) + flowDocReadTools(flowDocs) + writeTools,
             // 額度要留給「提出修改／作答」：實測 8 次工具常被搜尋與翻閱吃光，
             // 提案被拒（例如 SEARCH 空）後就沒有重試機會，只能被迫整理現有資料。
             maxSteps = 10,
@@ -327,7 +401,7 @@ fun FlowEditorScreen(
             AgentGoal(
                 instruction = instruction,
                 pageHint = hint,
-                documentUri = docFolderName.orEmpty(),
+                documentUri = projectFolderName.orEmpty(),
                 documentName = docTitle,
                 // 使用者正在寫的文件與前幾輪對話：沒有它們，agent 只能泛泛回答。
                 documentText = if (documentAttached) agentDocExcerpt(document) else "",
@@ -379,7 +453,10 @@ fun FlowEditorScreen(
         }
         // 來源頁尾只保留回答實際引用的來源（依書名合併頁碼、最多 5 條），
         // 不再把整輪看過的段落全部列出來。
-        val actualCitations = corpus.citedSourceLines(answer.markdown, answer.citations)
+        val actualCitations = (
+            corpus.citedSourceLines(answer.markdown, answer.citations) +
+                flowDocs.citedDocLines(answer.markdown, answer.citations)
+            ).distinct().take(5)
         return ProjectAgentResult(
             markdown = flagFalseProposalClaim(
                 answer.markdown,
@@ -419,7 +496,7 @@ fun FlowEditorScreen(
             context = context,
             repository = repos.flowDocuments,
             strokes = repos.flowStrokes,
-            aiMessages = repos.flowAiMessages,
+            deleteDocSession = { repos.flowAiConversations.deleteDocScope(it) },
             onAppendResult = { requestId, ok, message ->
                 // 回呼在 WebView 的 JavaBridge 執行緒；Compose 狀態一律切回主執行緒再寫。
                 Handler(Looper.getMainLooper()).post {
@@ -801,16 +878,6 @@ fun FlowEditorScreen(
     // 本地模型（OpenAI 相容 API）與網頁 AI 並存；有設定就預設用本地。
     // 對話留在 FlowEditorScreen 這一層：AI 面板關掉再開還在（並持久化在 Room）。
     val localAiMessages = remember { mutableStateListOf<LocalChatMessage>() }
-    // M6：目前這段對話（0＝尚未建立；「新對話」歸零，第一則訊息落庫時才建列）。
-    // 對話列不因為開新對話而刪除——刪除是清單裡的明確動作。
-    var aiConversationId by remember(docId) { mutableLongStateOf(0L) }
-    var aiFallbackTitle by remember(docId) { mutableStateOf("") }
-    var aiNeedsAutoName by remember(docId) { mutableStateOf(false) }
-    // 畫面已載入的對話 id：persist 剛建立的對話不重載——重載會把進行中 run 的
-    // placeholder 洗掉、index 對不上，整輪回覆被默默丟棄（2026-12-16 實測）。
-    var loadedConversationId by remember(docId) { mutableLongStateOf(-1L) }
-    // 訊息存檔序列化：問題與回答幾乎同時 persist 時，不能各建出一條對話列。
-    val aiPersistMutex = remember(docId) { Mutex() }
     val aiCustomUrl = prefs.getString(aiCustomUrlKey(aiProvider), null)
     val aiHost = aiProvider.effectiveHost(aiCustomUrl)
     val aiInitialUrl = remember(docId, aiProvider, aiCustomUrl, showAi) {
@@ -1030,7 +1097,14 @@ fun FlowEditorScreen(
                     // M6：還沒有對話列（新對話後的第一則訊息）就先建，暫名＝第一則訊息開頭。
                     if (aiConversationId == 0L) {
                         val fallback = conversationTitleFallback(message.content)
-                        val newId = repos.flowAiConversations.create(docId, fallback)
+                        val scopeKey = aiScopeKey ?: run {
+                            val folderId = runCatching { repos.flowDocuments.getById(docId)?.folderId }
+                                .getOrNull()
+                            val rootId = runCatching { resolveProjectRootFolderId(repos, folderId) }
+                                .getOrNull()
+                            flowAiScopeKey(rootId, docId).also { aiScopeKey = it }
+                        }
+                        val newId = repos.flowAiConversations.create(scopeKey, docId, fallback)
                         // 先記已載入，再換 aiConversationId：LaunchedEffect 看到相等會跳過重載，
                         // 畫面上進行中的訊息（尤其併行跑著的 agent placeholder）才不會被洗掉。
                         loadedConversationId = newId
@@ -1152,7 +1226,24 @@ fun FlowEditorScreen(
             val stored = runCatching {
                 repos.flowAiMessages.list(aiConversationId)
             }.getOrDefault(emptyList())
-            stored.forEach { localAiMessages.add(it.toChatMessage()) }
+            stored.forEach { entity ->
+                val msg = entity.toChatMessage()
+                if (entity.kind == "edit" && entity.docId != docId) {
+                    // 共享專案對話：別份文件時期產生的編輯提案不能在目前文件預覽／套用。
+                    // 只在畫面上加提示（不寫回 DB），editsJson 仍保留給手動預覽按鈕被擋時辨識。
+                    val sourceTitle = runCatching { repos.flowDocuments.getById(entity.docId)?.title }
+                        .getOrNull()
+                    val label = if (!sourceTitle.isNullOrBlank()) "《$sourceTitle》" else "另一份文件"
+                    localAiMessages.add(
+                        msg.copy(
+                            content = msg.content +
+                                "\n\n（這是${label}時期的提案，不能在目前文件預覽／套用）"
+                        )
+                    )
+                } else {
+                    localAiMessages.add(msg)
+                }
+            }
         }
         // 上次 process 在 AI 執行中被系統殺掉：標記還在就補一則可重試的說明，不留孤兒。
         // 標記由面板在 run 開始時寫、結束時清；別段對話的標記先留著，等它被開啟。
@@ -1172,12 +1263,7 @@ fun FlowEditorScreen(
             }
         }
     }
-    // 開文件時回到最近使用的那段對話（沒有就 0＝空的，等第一則訊息再建列）。
-    LaunchedEffect(docId) {
-        aiConversationId = runCatching {
-            repos.flowAiConversations.latestForDoc(docId)?.id
-        }.getOrNull() ?: 0L
-    }
+    // 開文件時回到最近使用的那段對話已併入上面的 LaunchedEffect(docId)（v44 專案 scope）。
 
     val palette = remember(webSettings.paletteHex, isDarkTheme) {
         webSettings.paletteHex.ifEmpty {
@@ -1362,7 +1448,8 @@ fun FlowEditorScreen(
             // autoPreviewedJson 記住已送的提案：放棄後不自動重開，想再看走逐字稿的
             // 「預覽編輯」按鈕；換對話或新提案（editsJson 變了）才會再自動進預覽。
             val latestProposalJson = localAiMessages.lastOrNull {
-                it.kind == "edit" && !it.editsJson.isNullOrBlank() && !it.applied
+                it.kind == "edit" && !it.editsJson.isNullOrBlank() && !it.applied &&
+                    (it.ownerDocId == null || it.ownerDocId == docId)
             }?.editsJson
             var autoPreviewedJson by remember { mutableStateOf<String?>(null) }
             LaunchedEffect(latestProposalJson) {
@@ -1384,7 +1471,8 @@ fun FlowEditorScreen(
                     val (applied, _, length) = done
                     if (applied > 0) {
                         val message = localAiMessages.lastOrNull {
-                            it.kind == "edit" && it.editsJson == aiPreviewJson
+                            it.kind == "edit" && it.editsJson == aiPreviewJson &&
+                                (it.ownerDocId == null || it.ownerDocId == docId)
                         }
                         if (message != null) markAiApplied(message)
                         appendNotice = AppendNotice(
@@ -1440,7 +1528,10 @@ fun FlowEditorScreen(
                 },
                 onUndoApplied = { message -> undoAiEdit(message) },
                 conversationId = aiConversationId,
-                readConversations = { repos.flowAiConversations.list(docId) },
+                currentDocId = docId,
+                readConversations = {
+                    aiScopeKey?.let { repos.flowAiConversations.list(it) } ?: emptyList()
+                },
                 onSwitchConversation = { id ->
                     // 清單點選＝切換；逐字稿由 LaunchedEffect(aiConversationId) 統一重載。
                     aiConversationId = id
@@ -1477,8 +1568,8 @@ fun FlowEditorScreen(
                         }
                     }
                 },
-                projectFolderId = docFolderId,
-                projectFolderName = docFolderName,
+                projectFolderId = projectFolderId,
+                projectFolderName = projectFolderName,
                 readProjectBlock = { q -> buildProjectBlock(q) },
                 runProjectAgent = { instruction, config, document, documentAttached, history, onProgress ->
                     runProjectAgent(instruction, config, document, documentAttached, history, onProgress)
@@ -1707,8 +1798,8 @@ fun FlowEditorScreen(
                     runCatching {
                         repos.flowDocuments.remove(docId)
                         repos.flowStrokes.deleteForDoc(docId)
-                        // M6：對話列＋其下訊息＋摘要一起清（repo 內收斂成三表同刪）。
-                        repos.flowAiConversations.deleteForDoc(docId)
+                        // v44：只清這份文件自己的 doc-scope 對話（未分類文件）；共用專案對話不動。
+                        repos.flowAiConversations.deleteDocScope(docId)
                     }.onSuccess { exitToLibrary() }
                         .onFailure {
                             android.widget.Toast.makeText(

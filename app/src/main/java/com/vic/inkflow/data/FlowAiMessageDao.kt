@@ -27,9 +27,6 @@ interface FlowAiMessageDao {
     @Query("UPDATE flow_ai_messages SET applied = :applied WHERE id = :id")
     suspend fun setApplied(id: Long, applied: Boolean)
 
-    @Query("DELETE FROM flow_ai_messages WHERE doc_id = :docId")
-    suspend fun deleteForDoc(docId: String)
-
     @Query("DELETE FROM flow_ai_messages WHERE conversation_id = :conversationId")
     suspend fun deleteForConversation(conversationId: Long)
 

@@ -66,7 +66,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
                 FlowAiConversationEntity::class,
                 FlowAiSummaryEntity::class, ProjectSourceEntity::class,
                 ProjectChunkEntity::class, ProjectOverviewEntity::class],
-    version = 43
+    version = 44
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun strokeDao(): StrokeDao
@@ -1113,6 +1113,81 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v44 — AI 對話改掛在「專案」scope：最上層資料夾（含所有子孫）共用一份對話清單；
+         * 未分類文件退回各自 doc scope。**必須冪等**：ALTER 先讀 PRAGMA table_info；
+         * backfill 只碰 `scope_key = ''` 的列，已歸屬的不動；用 Kotlin 沿 parentFolderId
+         * 往上找最上層（與執行期 [resolveProjectRootFolderId] 同一套語意），
+         * 找不到文件或資料夾的孤兒列落到 `doc:<docId>`，不炸、不刪資料。
+         * 索引名必須與 Room 由 `@Entity(indices = [Index("scope_key")])` 產生的完全一致。
+         */
+        private val MIGRATION_43_44 = object : Migration(43, 44) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                var hasScopeKey = false
+                db.query("PRAGMA table_info(`flow_ai_conversations`)").use { c ->
+                    val nameIdx = c.getColumnIndexOrThrow("name")
+                    while (c.moveToNext()) {
+                        if (c.getString(nameIdx) == "scope_key") hasScopeKey = true
+                    }
+                }
+                if (!hasScopeKey) {
+                    db.execSQL(
+                        "ALTER TABLE `flow_ai_conversations` ADD COLUMN `scope_key` " +
+                            "TEXT NOT NULL DEFAULT ''"
+                    )
+                }
+                val pending = ArrayList<Pair<Long, String>>()
+                db.query(
+                    "SELECT `id`, `doc_id` FROM `flow_ai_conversations` WHERE `scope_key` = ''"
+                ).use { c ->
+                    val idIdx = c.getColumnIndexOrThrow("id")
+                    val docIdx = c.getColumnIndexOrThrow("doc_id")
+                    while (c.moveToNext()) {
+                        pending.add(c.getLong(idIdx) to c.getString(docIdx))
+                    }
+                }
+                if (pending.isNotEmpty()) {
+                    val parentById = HashMap<String, String?>()
+                    db.query("SELECT `id`, `parentFolderId` FROM `folders`").use { c ->
+                        val idIdx = c.getColumnIndexOrThrow("id")
+                        val parentIdx = c.getColumnIndexOrThrow("parentFolderId")
+                        while (c.moveToNext()) {
+                            parentById[c.getString(idIdx)] =
+                                if (c.isNull(parentIdx)) null else c.getString(parentIdx)
+                        }
+                    }
+                    val folderByDoc = HashMap<String, String?>()
+                    db.query("SELECT `id`, `folder_id` FROM `flow_documents`").use { c ->
+                        val idIdx = c.getColumnIndexOrThrow("id")
+                        val folderIdx = c.getColumnIndexOrThrow("folder_id")
+                        while (c.moveToNext()) {
+                            folderByDoc[c.getString(idIdx)] =
+                                if (c.isNull(folderIdx)) null else c.getString(folderIdx)
+                        }
+                    }
+                    for ((id, docId) in pending) {
+                        val folderId = folderByDoc[docId]
+                        val root = resolveProjectRootFolderId(folderId, parentById)
+                        val scopeKey = if (root != null) flowAiFolderScope(root) else flowAiDocScope(docId)
+                        db.execSQL(
+                            "UPDATE `flow_ai_conversations` SET `scope_key` = ? " +
+                                "WHERE `id` = ? AND `scope_key` = ''",
+                            arrayOf<Any>(scopeKey, id)
+                        )
+                    }
+                }
+                // 文件列已不在（purge／壞資料）的孤兒對話列：退回 doc scope。
+                db.execSQL(
+                    "UPDATE `flow_ai_conversations` SET `scope_key` = 'doc:' || `doc_id` " +
+                        "WHERE `scope_key` = ''"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_flow_ai_conversations_scope_key` " +
+                        "ON `flow_ai_conversations` (`scope_key`)"
+                )
+            }
+        }
+
         private val MIGRATION_34_35 = object : Migration(34, 35) {            override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
                     "CREATE TABLE IF NOT EXISTS `flow_documents` (" +
@@ -1201,7 +1276,8 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRATION_39_40,
                     MIGRATION_40_41,
                     MIGRATION_41_42,
-                    MIGRATION_42_43
+                    MIGRATION_42_43,
+                    MIGRATION_43_44
                 )
                 // Only allow destructive migration on downgrade (e.g. user reverts to an
                 // older APK). Unknown *upgrade* paths surface as a hard crash rather than

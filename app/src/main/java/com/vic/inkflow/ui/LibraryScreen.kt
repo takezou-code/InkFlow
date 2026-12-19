@@ -448,13 +448,13 @@ fun DocumentLibraryScreen(
             onDismissRequest = { showCreateFolderDialog = false },
             isDark = isDarkTheme,
             hazeState = libraryHazeState,
-            title = { Text("建立新資料夾") },
+            title = { Text("建立新專案") },
             text = {
                 androidx.compose.material3.OutlinedTextField(
                     value = createFolderInput,
                     onValueChange = { createFolderInput = it },
                     singleLine = true,
-                    label = { Text("資料夾名稱") },
+                    label = { Text("專案名稱") },
                     colors = glassFieldColors(isDarkTheme),
                     shape = ShapeLg,
                     modifier = Modifier.fillMaxWidth()
@@ -591,7 +591,7 @@ fun DocumentLibraryScreen(
             matchesQuery && matchesTab
         }
     }
-    // 單層模式：扁平化，不再組巢狀樹
+    // Flow 文件專區（首頁＝全部；收藏頁＝isFavorite 篩選；搜尋時依標題過濾）
     val favoriteFlowDocs = remember(flowDocs) { flowDocs.filter { it.isFavorite } }
     val flowDocsForLibrary = remember(flowDocs, normalizedQuery) {
         if (normalizedQuery.isEmpty()) flowDocs
@@ -606,23 +606,28 @@ fun DocumentLibraryScreen(
             .filter { it.folderId != null && it.folderId in knownFolderIds }
             .groupBy { it.folderId!! }
     }
+    // 最上層資料夾＝專案，底下可再巢狀分類資料夾；壞資料（孤兒／成環）用 effectiveFolderParents 收成頂層。
     val folderTree = remember(folders, documents, normalizedQuery, flowDocsByFolder) {
         val docsByFolder = documents.groupBy { it.folderId }
-        folders
-            .sortedWith(compareBy<Folder>({ it.sortOrder }, { it.name.lowercase() }))
-            .mapNotNull { folder ->
-                val docs = docsByFolder[folder.id].orEmpty()
-                val flowCount = flowDocsByFolder[folder.id].orEmpty().size
-                if (normalizedQuery.isNotEmpty()) {
-                    val matchedDocs = docs.filter { it.displayName.contains(normalizedQuery, ignoreCase = true) }
-                    val folderMatches = folder.name.contains(normalizedQuery, ignoreCase = true)
-                    if (matchedDocs.isNotEmpty() || flowCount > 0 || folderMatches) {
-                        FolderNode(folder, matchedDocs, emptyList())
-                    } else null
-                } else {
-                    FolderNode(folder, docs, emptyList())
-                }
+        val parents = effectiveFolderParents(folders)
+        val childrenByParent = folders.groupBy { parents[it.id] }
+        val order = compareBy<Folder>({ it.sortOrder }, { it.name.lowercase() })
+        fun build(folder: Folder): FolderNode? {
+            val docs = docsByFolder[folder.id].orEmpty()
+            val flowCount = flowDocsByFolder[folder.id].orEmpty().size
+            val childNodes = childrenByParent[folder.id].orEmpty()
+                .sortedWith(order)
+                .mapNotNull { build(it) }
+            if (normalizedQuery.isEmpty()) return FolderNode(folder, docs, childNodes)
+            val matchedDocs = docs.filter { it.displayName.contains(normalizedQuery, ignoreCase = true) }
+            val folderMatches = folder.name.contains(normalizedQuery, ignoreCase = true)
+            return if (matchedDocs.isNotEmpty() || flowCount > 0 || folderMatches || childNodes.isNotEmpty()) {
+                FolderNode(folder, matchedDocs, childNodes)
+            } else {
+                null
             }
+        }
+        childrenByParent[null].orEmpty().sortedWith(order).mapNotNull { build(it) }
     }
     val uncategorizedDocs = remember(folders, documents, normalizedQuery) {
         documents.filter { doc ->
@@ -631,9 +636,16 @@ fun DocumentLibraryScreen(
             matchesQuery && noFolder
         }
     }
+    val folderDocumentsCount = remember(folderTree, flowDocsByFolder) {
+        fun count(nodes: List<FolderNode>): Int = nodes.sumOf { node ->
+            node.documents.size +
+                flowDocsByFolder[node.folder.id].orEmpty().size +
+                count(node.children)
+        }
+        count(folderTree)
+    }
     val visibleDocumentCount = when (selectedNavIndex) {
-        1 -> folderTree.sumOf { it.documents.size + flowDocsByFolder[it.folder.id].orEmpty().size } +
-            uncategorizedDocs.size + uncategorizedFlowDocs.size
+        1 -> folderDocumentsCount + uncategorizedDocs.size + uncategorizedFlowDocs.size
         2 -> filteredDocs.size + favoriteFlowDocs.count {
             normalizedQuery.isEmpty() || it.title.contains(normalizedQuery, ignoreCase = true)
         }
@@ -729,7 +741,7 @@ fun DocumentLibraryScreen(
                 selected = selectedNavIndex == 1,
                 onClick = { selectedNavIndex = 1 },
                 icon = Icons.Outlined.Folder,
-                label = "資料夾",
+                label = "專案",
                 hazeState = libraryChromeHaze,
                 isDarkTheme = isDarkTheme
             )

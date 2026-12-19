@@ -1,6 +1,8 @@
 package com.vic.inkflow.flowshell
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +37,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -130,7 +133,8 @@ fun SettingsView(
                 autoBackup = d.autoBackup, backupKeepCount = d.backupKeepCount
             )
             SettingsCategory.AI -> draft.copy(
-                customAiName = d.customAiName, customAiUrl = d.customAiUrl
+                customAiName = d.customAiName, customAiUrl = d.customAiUrl,
+                aiProvider = d.aiProvider
             )
             SettingsCategory.ADVANCED -> draft
         }
@@ -201,9 +205,9 @@ fun SettingsView(
                     .padding(horizontal = 28.dp, vertical = 16.dp)
             ) {
                 when (current) {
-                    SettingsCategory.APPEARANCE -> AppearanceSettings(draft) { draft = it }
-                    SettingsCategory.WRITING -> WritingSettings(draft) { draft = it }
-                    SettingsCategory.SYNC -> SyncSettings(
+                    SettingsCategory.APPEARANCE -> SettingsCard { AppearanceSettings(draft) { draft = it } }
+                    SettingsCategory.WRITING -> SettingsCard { WritingSettings(draft) { draft = it } }
+                    SettingsCategory.SYNC -> SettingsCard { SyncSettings(
                         syncInfo = syncInfo,
                         syncing = syncing,
                         onDiscover = {
@@ -242,8 +246,8 @@ fun SettingsView(
                                 }
                             }
                         }
-                    )
-                    SettingsCategory.BACKUP -> BackupSettings(
+                    ) }
+                    SettingsCategory.BACKUP -> SettingsCard { BackupSettings(
                         draft = draft,
                         onChange = { draft = it },
                         onBackup = {
@@ -271,13 +275,15 @@ fun SettingsView(
                                 else onToast("還原失敗，備份檔可能已損毀。")
                             }
                         }
-                    )
-                    SettingsCategory.AI -> AiSettings(draft) { draft = it }
-                    SettingsCategory.ADVANCED -> AdvancedSettings(
-                        draft = draft,
-                        onImport = { draft = it },
-                        onToast = onToast
-                    )
+                    ) }
+                    SettingsCategory.AI -> SettingsCard { AiSettings(draft) { draft = it } }
+                    SettingsCategory.ADVANCED -> SettingsCard {
+                        AdvancedSettings(
+                            draft = draft,
+                            onImport = { draft = it },
+                            onToast = onToast
+                        )
+                    }
                 }
 
                 if (current != SettingsCategory.SYNC && current != SettingsCategory.ADVANCED) {
@@ -322,9 +328,29 @@ private fun CategoryRow(cat: SettingsCategory, selected: Boolean, onClick: () ->
     }
 }
 
+/** 每個分類一張主題卡片：與殼層同一套 surface／outline／圓角。 */
+@Composable
+private fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(16.dp), content = content)
+    }
+}
+
 @Composable
 private fun SectionTitle(text: String) {
-    Text(text, style = MaterialTheme.typography.titleMedium)
+    Text(
+        text,
+        style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.primary
+    )
     Spacer(Modifier.height(8.dp))
 }
 
@@ -367,7 +393,11 @@ private fun AppearanceSettings(draft: AppSettings, onChange: (AppSettings) -> Un
     Spacer(Modifier.height(16.dp))
     SectionTitle("調色盤")
     val palette = draft.paletteCsv.split(',').filter { it.isNotBlank() }
-    Row(modifier = Modifier.fillMaxWidth()) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+    ) {
         for (c in palette.take(8)) {
             OutlinedButton(
                 onClick = { onChange(draft.copy(paletteCsv = palette.filterNot { it == c }.joinToString(","))) },
@@ -503,14 +533,45 @@ private fun BackupSettings(
 
 @Composable
 private fun AiSettings(draft: AppSettings, onChange: (AppSettings) -> Unit) {
-    SectionTitle("自訂 AI 來源")
+    SectionTitle("預設 AI 網站")
+    Text(
+        "AI 分頁只顯示這個網站；提示詞直接打在網站裡。",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    Spacer(Modifier.height(6.dp))
+    for (p in AI_PROVIDERS) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            RadioButton(
+                selected = draft.aiProvider == p.label,
+                onClick = { onChange(draft.copy(aiProvider = p.label)) }
+            )
+            Text(p.label)
+            Spacer(Modifier.weight(1f))
+            Text(
+                p.url.removePrefix("https://").take(32),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        RadioButton(
+            selected = draft.aiProvider == CUSTOM_AI_LABEL,
+            onClick = { onChange(draft.copy(aiProvider = CUSTOM_AI_LABEL)) }
+        )
+        Text(CUSTOM_AI_LABEL)
+    }
     OutlinedTextField(
         value = draft.customAiName, onValueChange = { onChange(draft.copy(customAiName = it)) },
-        label = { Text("名稱") }, modifier = Modifier.fillMaxWidth(), singleLine = true
+        label = { Text("自訂名稱") }, modifier = Modifier.fillMaxWidth(), singleLine = true
     )
     OutlinedTextField(
         value = draft.customAiUrl, onValueChange = { onChange(draft.copy(customAiUrl = it)) },
-        label = { Text("網址（https://…）") }, modifier = Modifier.fillMaxWidth(), singleLine = true
+        label = { Text("自訂網址（https://…）") }, modifier = Modifier.fillMaxWidth(), singleLine = true
     )
 }
 
@@ -547,7 +608,7 @@ private fun AdvancedSettings(
                     "fingerOffsetX", "fingerOffsetY", "highlighterColor", "highlighterWidth",
                     "accentColor", "backgroundStyle", "auroraEnabled", "trashRetentionDays",
                     "autoBackup", "backupKeepCount", "paletteCsv", "velocityWidth",
-                    "customAiName", "customAiUrl"
+                    "customAiName", "customAiUrl", "aiProvider"
                 )
                 val missing = required.filterNot { obj.has(it) }
                 check(missing.isEmpty()) { "設定檔缺少欄位：${missing.joinToString()}" }

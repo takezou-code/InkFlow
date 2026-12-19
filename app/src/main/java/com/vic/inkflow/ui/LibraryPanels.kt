@@ -281,7 +281,7 @@ internal fun DocumentLibraryFab(
             GlassMenuItem("開啟 PDF", Icons.Outlined.Description, isDarkTheme, onOpenPdf)
             GlassMenuItem("空白筆記", Icons.Outlined.Add, isDarkTheme, onCreateBlank)
             GlassMenuItem("Flow 文件", Icons.Outlined.AutoStories, isDarkTheme, onCreateFlow)
-            GlassMenuItem("新增資料夾", Icons.Outlined.Folder, isDarkTheme, onCreateFolder)
+            GlassMenuItem("新增專案", Icons.Outlined.Folder, isDarkTheme, onCreateFolder)
         }
     }
 }
