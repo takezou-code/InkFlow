@@ -1283,6 +1283,8 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
             if (insertedPageCount <= 0) {
                 _pageOperationMessage.value = "匯入 PDF 沒有可新增的頁面"
                 _isPageOperationInProgress.value = false
+                // 這份複本只有在下面 try 的 finally 才會被刪；早退要先自己清掉。
+                localSourceUri.path?.let { File(it).delete() }
                 return@launch
             }
 
@@ -1661,8 +1663,9 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
                         repos.pageOps.deletePage(documentUri, index)
                         shiftDocYForDeleteLocked(documentUri, index)
                     }
-                    PageOpJournal.deleteBackup(getApplication(), backup)
                 }
+                // 備份只能在交易成功後刪：交易失敗時上面的 catch 還要靠它還原 PDF。
+                PageOpJournal.deleteBackup(getApplication(), backup)
                     val tDbMs = System.currentTimeMillis() - tDb0
                     android.util.Log.d("PdfViewModel", "deletePages perf: total=${System.currentTimeMillis() - tOp0}ms lock=${tLockMs}ms file=${tFileMs}ms db=${tDbMs}ms pages=${sortedIndices.size}")
                 } else {
@@ -1757,21 +1760,23 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             var rotated = false
+            var backupRestored = false
             val ok = runCatching {
                 renderMutex.withLock { closeRendererOnly() }
                 rotated = com.vic.inkflow.util.PdfManager.rotatePages(fileUri, indices, deltaDegrees)
                 if (!rotated) {
-                    PageOpJournal.restoreBackup(getApplication(), backup, targetFile)
+                    backupRestored = PageOpJournal.restoreBackup(getApplication(), backup, targetFile)
                     _pageOperationMessage.value = "旋轉頁面失敗，請再試一次"
                 }
                 rotated
             }.getOrElse {
                 android.util.Log.e("PdfViewModel", "rotatePages failed", it)
-                PageOpJournal.restoreBackup(getApplication(), backup, targetFile)
+                backupRestored = PageOpJournal.restoreBackup(getApplication(), backup, targetFile)
                 _pageOperationMessage.value = "旋轉頁面失敗，請再試一次"
                 false
             }
-            PageOpJournal.deleteBackup(getApplication(), backup)
+            // 還原失敗時保留備份：那是使用者救回文件的唯一副本。
+            if (ok || backupRestored) PageOpJournal.deleteBackup(getApplication(), backup)
             PageOpJournal.clear(getApplication())
 
             // 重開 renderer：旋轉會換頁寬高，PdfRenderer 必須重新建立才會套用。
@@ -1831,6 +1836,11 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
         resetRenderPlanBookkeeping()
         hiTierRange = IntRange.EMPTY
         _currentPdfUri.value = null
+        // 與 closeRendererOnly 同一套：先讓排隊中的 render 失效，否則它們醒來會對著
+        // 新文件把舊頁圖快取到新 index。呼叫端（openPdf）已持有 renderMutex。
+        renderGen++
+        renderScope.cancel()
+        renderScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         pdfRenderer?.close()
         parcelFileDescriptor?.close()
         pdfRenderer = null
