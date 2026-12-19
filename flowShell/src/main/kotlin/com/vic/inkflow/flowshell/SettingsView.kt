@@ -329,7 +329,8 @@ private fun CategoryChip(cat: SettingsCategory, selected: Boolean, onClick: () -
 private fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surface,
+        // 比根層高一階，卡片才看得出浮起來（根層是 surface）。
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
         border = BorderStroke(
             1.dp,
             MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)

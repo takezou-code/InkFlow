@@ -192,12 +192,10 @@ fun main(args: Array<String>) {
             undecorated = true,
             state = windowState
         ) {
-            // 自繪標題列＋自己做的邊緣縮放熱區（見 WindowResizeOverlay）。
+            // 自繪標題列在 ShellApp 內（必須在 MaterialTheme 之內，否則拿到 M3 預設淺色），
+            // 這裡只多疊一層邊緣縮放熱區。
             Box(Modifier.fillMaxSize()) {
-                Column(Modifier.fillMaxSize()) {
-                    ShellTitleBar()
-                    Box(Modifier.weight(1f)) {
-                        ShellApp(
+                ShellApp(
                 workspace = workspace,
                 workspaceStore = workspaceStore,
                 // 一律以「當下最新的 workspace」為基準做轉換：
@@ -223,9 +221,7 @@ fun main(args: Array<String>) {
                 onExit = {
                     if (workspace.tabs.any { it.dirty }) pendingExit = true else quit()
                 }
-                        )
-                    }
-                }
+                )
                 WindowResizeOverlay(window)
             }
         }
@@ -649,8 +645,13 @@ private fun FrameWindowScope.ShellApp(
     }
 
     MaterialTheme(colorScheme = scheme) {
-        Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
+        // 根層用 surface：Material3 的 background（海軍藍）與 surface 系列（鋅灰）
+        // 不同色系，而側欄／分頁列／標題列都是 surface；根層若用 background，
+        // 內容區就會露出一條不同顏色的底。
+        Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize()) {
+                // 自繪標題列（無系統標題列；圖示大小由我們決定）。
+                ShellTitleBar()
                 // 沒有傳統選單列：動作在側欄、快捷鍵與分頁右側的「⋯」。
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TabStrip(

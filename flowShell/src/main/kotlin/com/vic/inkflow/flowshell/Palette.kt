@@ -91,7 +91,7 @@ fun PaletteOverlay(
                 .widthIn(max = 620.dp)
                 .fillMaxWidth()
                 .padding(horizontal = 24.dp)
-                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(12.dp))
                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
         ) {
             Row(
