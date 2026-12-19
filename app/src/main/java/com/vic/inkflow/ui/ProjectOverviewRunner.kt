@@ -62,6 +62,17 @@ object ProjectOverviewRunner {
         synchronized(this) { jobs.remove(folderId) }?.cancel()
     }
 
+    /**
+     * 資料層的背景觸發點（匯入／OCR 完成、resumePending 續跑完成）：
+     * 概覽過期才開跑，不過期不浪費。已在跑的資料夾 [start] 是 no-op，
+     * 所以多份講義先後完成也不會重複跑。
+     */
+    suspend fun autoStartIfStale(folderId: String, generator: ProjectOverviewGenerator) {
+        if (runCatching { generator.isStale(folderId) }.getOrDefault(false)) {
+            start(folderId, generator)
+        }
+    }
+
     private suspend fun runLocked(folderId: String, generator: ProjectOverviewGenerator) {
         // 取消可能發生在還沒拿到鎖的時候：那時不能 unlock（鎖是別人的）。
         var locked = false

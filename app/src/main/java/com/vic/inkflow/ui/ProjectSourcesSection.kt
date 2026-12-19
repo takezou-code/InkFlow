@@ -102,14 +102,18 @@ internal fun ProjectSourcesSection(
         wasOverviewRunning = overviewRun.running
     }
 
-    // 來源就緒且概覽過期（缺或 hash 不符）→ 背景自動產生一次。
+    // 來源集合變了（新增／刪除／OCR 完成）→ 概覽過期就自動產生一次。
+    // （匯入管線完成時也會直接觸發，見 ProjectIngester；這裡是畫面上的同一路徑。）
     // key 刻意不含 running：失敗後 sources 沒變就不自動重跑（要按「重試」），
     // 否則沒有供應商時會失敗→重跑→失敗無限循環。
     LaunchedEffect(folderId, sources.map { it.id to it.status }) {
-        if (!overviewRun.running && sources.any { it.status == ProjectSourceEntity.STATUS_READY }) {
-            if (runCatching { overviewGenerator.isStale(folderId) }.getOrDefault(false)) {
-                generateOverview()
-            }
+        if (overviewRun.running) return@LaunchedEffect
+        if (sources.any { it.status == ProjectSourceEntity.STATUS_READY }) {
+            ProjectOverviewRunner.autoStartIfStale(folderId, overviewGenerator)
+        } else if (overview != null) {
+            // 最後一份講義也刪掉了：舊概覽跟著清掉，不留過期內容。
+            overviewRepository.delete(folderId)
+            overview = null
         }
     }
 

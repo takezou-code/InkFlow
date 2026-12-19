@@ -49,6 +49,11 @@ class ProjectIngester(
     /** 同一份來源同時只跑一條管線（UI 連點／resume 與手動重試撞在一起時自我保護）。 */
     private val inFlight: MutableSet<Long> = java.util.Collections.synchronizedSet(mutableSetOf())
 
+    /** 匯入完成（READY）時檢查該專案概覽是否過期、該跑就交給背景 runner。 */
+    private val overviewGenerator by lazy {
+        ProjectOverviewGenerator(repos, context.getSharedPreferences("inkflow_settings", 0))
+    }
+
     private data class UriMeta(val name: String, val size: Long, val mime: String?)
 
     private fun queryMeta(uri: Uri): UriMeta {
@@ -198,6 +203,10 @@ class ProjectIngester(
                 newChunks = entities,
                 clearSummary = staleSummary
             )
+            // 來源集合變了 → 概覽過期。觸發點放在管線完成這裡（而不是等使用者回到
+            // 書庫畫面）：人不在書庫、甚至 App 重啟後 resumePending 續跑完成，概覽
+            // 都會在背景接著補。已在跑時 runner.start 是 no-op，多份完成也不重複。
+            ProjectOverviewRunner.autoStartIfStale(source.folderId, overviewGenerator)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
