@@ -25,6 +25,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -101,6 +103,19 @@ class TabletSyncServer(
                 ): Boolean = size > 64
             }
         )
+
+    /**
+     * 仲裁一次只跑一個。
+     *
+     * `recentProposals` 的「先查再寫」跨越整個仲裁過程：兩個連線同時重送同一個
+     * proposalId（客戶端超時重試、舊請求其實還在跑）會雙雙通過去重檢查，同一提案
+     * 套用兩次。upsert 冪等還無所謂，但 Merge 會替衝突 op 各建一份新副本
+     * （新 UUID）→ 重送一次就多一組重複的衝突副本。
+     *
+     * 順帶把「讀版本快照 → 比較 → 寫入」也收成臨界區：否則兩個不同提案可以
+     * 在同一個 base 上各自通過仲裁、後寫的蓋掉先寫的。
+     */
+    private val proposalMutex = Mutex()
 
     /** v4：文字註解筆數快取，與 [strokeCounts] 同一套邏輯與同一套預熱理由。 */
     private val textCounts = StrokeCountCache(scope)
@@ -370,7 +385,10 @@ class TabletSyncServer(
      * 併發寫入走 `repos.transaction`：提案的 ops 必須同生同死，否則一半 ops 落庫
      * 而另一半沒有，文件就處於桌面和提案都沒描述過的狀態。
      */
-    private suspend fun arbitrateProposal(p: ProposalSubmitPayload): ProposalStatusPayload {
+    private suspend fun arbitrateProposal(p: ProposalSubmitPayload): ProposalStatusPayload =
+        proposalMutex.withLock { arbitrateProposalLocked(p) }
+
+    private suspend fun arbitrateProposalLocked(p: ProposalSubmitPayload): ProposalStatusPayload {
         recentProposals[p.proposalId]?.let { return it }
 
         val doc = try {
@@ -423,6 +441,7 @@ class TabletSyncServer(
         // 應用前先校驗每個 op 的目標屬於這份文件：否則一個提案可以把別的文件的
         // 物件寫進來，而 requireDocument 只檢查了文件本身。
         val decoded = p.ops.map { decodeOp(p.documentUri, it) }
+        validateDeleteTargets(p.documentUri, decoded)
 
         repos.transaction {
             decoded.forEach { applyOp(it) }
@@ -467,6 +486,7 @@ class TabletSyncServer(
         // 先校驗全部（跨文件 op 必須拒絕，不能只套一半）。
         val decodedAccepted = acceptedOps.map { decodeOp(p.documentUri, it) }
         val decodedConflicted = conflictOps.map { decodeOp(p.documentUri, it) }
+        validateDeleteTargets(p.documentUri, decodedAccepted + decodedConflicted)
 
         repos.transaction {
             decodedAccepted.forEach { applyOp(it) }
@@ -644,6 +664,36 @@ class TabletSyncServer(
             DecodedOp.DeleteText(id)
         }
         else -> throw SyncRequestException("unknown op ${op.op}")
+    }
+
+    /**
+     * delete op 只帶 id：必須確認這個 id 不是別的文件的物件。
+     *
+     * upsert 的 payload 自帶 documentUri，[decodeOp] 可以直接比對；delete 沒有 payload，
+     * 只能回資料庫查。id 在本機完全不存在時放行（墓碑 UPDATE 本來就是 no-op：
+     * 對端刪了一筆這裡從沒收到過的物件，不是錯誤）；存在但屬於別的文件才是提案越界。
+     */
+    private suspend fun validateDeleteTargets(documentUri: String, ops: List<DecodedOp>) {
+        if (ops.none { it is DecodedOp.DeleteStroke || it is DecodedOp.DeleteText }) return
+        val strokeIds = repos.strokes.getStrokeVersions(documentUri).map { it.id }.toHashSet()
+        val textIds = repos.texts.getTextVersions(documentUri).map { it.id }.toHashSet()
+        for (op in ops) {
+            when (op) {
+                is DecodedOp.DeleteStroke -> {
+                    val exists = repos.strokes.getStrokeVersion(op.id) != null
+                    if (exists && op.id !in strokeIds) {
+                        throw SyncRequestException("delete_stroke targets a different document")
+                    }
+                }
+                is DecodedOp.DeleteText -> {
+                    val exists = repos.texts.getTextVersion(op.id) != null
+                    if (exists && op.id !in textIds) {
+                        throw SyncRequestException("delete_text targets a different document")
+                    }
+                }
+                else -> Unit
+            }
+        }
     }
 
     private sealed interface DecodedOp {
