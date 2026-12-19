@@ -117,6 +117,14 @@ internal suspend fun AwaitPointerEventScope.imageGesture(
                     // 算出這次 commit 會讓 DB 變成什麼，等熱流回報對上了才清預覽
                     // （否則放手瞬間圖片會閃回原位再跳回來，見 PendingImageSettle）。
                     val targetRot = ((selAnn.rotation + imageRotatePreview) % 360f + 360f) % 360f
+                    // 沒轉就別提交：commitImageAnnotationRotation 對相同角度直接 early return，
+                    // 熱流不會重發，pendingImageSettle 就永遠等不到、預覽差值卡在下一手勢。
+                    if (kotlin.math.abs(targetRot - selAnn.rotation) < 0.01f) {
+                        imageRotatePreview = 0f
+                        pendingImageSettle = null
+                        activePathVersion++
+                        return
+                    }
                     viewModel.commitImageAnnotationRotation(
                         selAnn.id, selAnn.rotation + imageRotatePreview
                     )
