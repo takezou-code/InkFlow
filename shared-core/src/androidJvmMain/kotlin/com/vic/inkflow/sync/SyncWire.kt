@@ -58,9 +58,13 @@ object SyncWire {
      * Reads one frame. **A clean EOF returns null**; a truncated length prefix is
      * a broken connection.
      *
-     * @throws IOException if the length prefix is invalid or the payload is short.
+     * [maxPayload] bounds the allocation: a peer that has not authenticated yet
+     * must not be able to make us allocate [MAX_FRAME_BYTES] just by claiming it.
+     *
+     * @throws IOException if the length prefix is invalid, too large, or the
+     *   payload is short.
      */
-    fun readFrame(input: DataInputStream): ByteArray? {
+    fun readFrame(input: DataInputStream, maxPayload: Int = MAX_FRAME_BYTES): ByteArray? {
         val header = ByteArray(4)
         try {
             input.readFully(header)
@@ -72,14 +76,17 @@ object SyncWire {
         } catch (e: SyncFrameException) {
             throw IOException(e.message, e)
         }
+        if (len > maxPayload) {
+            throw IOException("Frame length $len exceeds the allowed $maxPayload")
+        }
         if (len == 0) return ByteArray(0)
         val buf = ByteArray(len)
         input.readFully(buf)
         return buf
     }
 
-    fun readText(input: DataInputStream): String? =
-        readFrame(input)?.toString(Charsets.UTF_8)
+    fun readText(input: DataInputStream, maxPayload: Int = MAX_FRAME_BYTES): String? =
+        readFrame(input, maxPayload)?.toString(Charsets.UTF_8)
 
     /**
      * SHA-256 of a file, or null when the file is missing.

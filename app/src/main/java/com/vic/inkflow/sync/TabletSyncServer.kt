@@ -194,7 +194,11 @@ class TabletSyncServer(
                 // 同一條連線上 handshake 只需成功一次（§4 的流程是握手後才送資料）。
                 var authenticated = false
                 while (running.get() && !socket.isClosed) {
-                    val text = SyncWire.readText(input) ?: break // 乾淨 EOF = client 收工
+                    val text = SyncWire.readText(
+                        input,
+                        // 握手前誰都還不是自己人：不讓未認證的連線要求 512 MB 的單幀。
+                        if (authenticated) SyncWire.MAX_FRAME_BYTES else PREAUTH_MAX_FRAME_BYTES
+                    ) ?: break // 乾淨 EOF = client 收工
                     val req = runCatching { gson.fromJson(text, SyncRequest::class.java) }.getOrNull()
                     if (req == null) {
                         respondError(out, "", "malformed request frame")
@@ -1044,6 +1048,12 @@ class TabletSyncServer(
     private companion object {
         /** 桌面端 soTimeout 是 60 s；我們給得比它寬，避免對端先放棄。 */
         const val SOCKET_TIMEOUT_MS = 120_000
+
+        /**
+         * 握手前的單幀上限。handshake 請求只是一小段 JSON；在通過認證之前
+         * 不讓對端用長度前綴要求我們配置到 [SyncWire.MAX_FRAME_BYTES]。
+         */
+        const val PREAUTH_MAX_FRAME_BYTES = 64 * 1024
 
         const val BUFFER_BYTES = 32 * 1024
         const val DEFAULT_CHUNK_BYTES = 1 shl 20
