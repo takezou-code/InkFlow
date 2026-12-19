@@ -903,26 +903,32 @@ val isDarkPanel = MaterialTheme.colorScheme.background.luminance() < 0.5f
                         }
                         @android.webkit.JavascriptInterface
                         fun onPickedJson(json: String) {
-                            try {
-                                android.util.Log.d("AiWebPanel", "onPickedJson len=${json.length}")
-                                AiDiag.log(context, currentProvider.value, "PICK", "len=${json.length}")
-                                if (collectAllMode.value) {
-                                    collectAllMode.value = false
-                                    collectedCallback.value(json)
-                                } else {
-                                    pickedCallback.value(json)
-                                }
-                            } catch (t: Throwable) { }
+                            // JavaBridge 執行緒不是主執行緒：Compose state 與 UI callback
+                            // 一律回 Main 再碰（同檔的 Toast 也是這樣 post）。
+                            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                try {
+                                    android.util.Log.d("AiWebPanel", "onPickedJson len=${json.length}")
+                                    AiDiag.log(context, currentProvider.value, "PICK", "len=${json.length}")
+                                    if (collectAllMode.value) {
+                                        collectAllMode.value = false
+                                        collectedCallback.value(json)
+                                    } else {
+                                        pickedCallback.value(json)
+                                    }
+                                } catch (t: Throwable) { }
+                            }
                         }
                         /** 圈選浮動列的「完成」：網頁端按下 → 觸發收集，不必再回工具列。 */
                         @android.webkit.JavascriptInterface
                         fun onPickAction(action: String) {
-                            try {
-                                android.util.Log.d("InkFlowDbg", "PICK action=$action")
-                                if (action == "done") {
-                                    pickDoneSignal.value = pickDoneSignal.value + 1
-                                }
-                            } catch (t: Throwable) { }
+                            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                try {
+                                    android.util.Log.d("InkFlowDbg", "PICK action=$action")
+                                    if (action == "done") {
+                                        pickDoneSignal.value = pickDoneSignal.value + 1
+                                    }
+                                } catch (t: Throwable) { }
+                            }
                         }
                     }
                     this.addJavascriptInterface(jsBridge, "AndroidBridge")
