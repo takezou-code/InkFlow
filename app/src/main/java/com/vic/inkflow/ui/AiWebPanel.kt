@@ -603,6 +603,12 @@ fun AiWebPanel(
         // closure 建在第一次 composition，直接讀參數 request 會永遠停在舊值。
         val req = currentRequest.value ?: return
         if (!notYetHandled(req)) return
+        if (target == null) {
+            // WebView 還沒出現：所有 JS 都送不出去。不要消耗掉這次請求，
+            // 讓它在下一次投遞時機（頁面載入／update）再試。
+            uploadState.lastHandledKey = null
+            return
+        }
         val provider = currentProvider.value
         val uri = req.image
         AiDiag.log(
