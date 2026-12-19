@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Article
+import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
@@ -381,10 +382,16 @@ private fun tabIcon(kind: TabKind): ImageVector = when (kind) {
     TabKind.LIBRARY -> Icons.Filled.Home
     TabKind.FLOW -> Icons.AutoMirrored.Filled.Article
     TabKind.PDF -> Icons.Filled.PictureAsPdf
+    TabKind.AI -> Icons.Filled.SmartToy
+    TabKind.SETTINGS -> Icons.Filled.Settings
+    TabKind.CALC -> Icons.Filled.Calculate
 }
 
 private fun kindLabel(kind: TabKind): String = when (kind) {
     TabKind.LIBRARY -> "書庫"
     TabKind.FLOW -> "Flow"
     TabKind.PDF -> "PDF"
+    TabKind.AI -> "AI"
+    TabKind.SETTINGS -> "設定"
+    TabKind.CALC -> "計算機"
 }

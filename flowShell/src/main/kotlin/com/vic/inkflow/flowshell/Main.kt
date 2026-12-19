@@ -261,9 +261,6 @@ private fun FrameWindowScope.ShellApp(
     val scope = rememberCoroutineScope()
     val settingsStore = remember { SettingsStore() }
     var settings by remember { mutableStateOf(settingsStore.load()) }
-    var showSettings by remember { mutableStateOf(System.getenv("INKFLOW_TEST_SETTINGS") == "1") }
-    var showCalc by remember { mutableStateOf(System.getenv("INKFLOW_TEST_CALC") == "1") }
-    var showAi by remember { mutableStateOf(System.getenv("INKFLOW_TEST_AI") == "1") }
     var showAbout by remember { mutableStateOf(false) }
     var showOverflow by remember { mutableStateOf(false) }
     var palette by remember { mutableStateOf<PaletteMode?>(null) }
@@ -321,12 +318,27 @@ private fun FrameWindowScope.ShellApp(
         ?: workspace.tabs.firstOrNull()
 
     fun openTab(tab: WorkspaceTab) {
-        showSettings = false
-        showCalc = false
-        showAi = false
         updateWorkspace { ws ->
             if (ws.tabs.any { it.id == tab.id }) ws.copy(activeTabId = tab.id)
             else ws.copy(tabs = ws.tabs + tab, activeTabId = tab.id)
+        }
+    }
+
+    /** 單例分頁（AI／設定／計算機）：已存在就啟用，否則建立。 */
+    fun openSingleton(tab: WorkspaceTab) = openTab(tab)
+
+    /**
+     * 開 AI：若目前是文件分頁，AI 直接分割到右側（文件留在左側）；
+     * 否則 AI 成為作用中分頁。這樣「AI 應該在文件旁邊」是預設行為，不是使用者要自己拼。
+     */
+    fun openAiTab() {
+        updateWorkspace { ws ->
+            val tabs = if (ws.tabs.any { it.id == WorkspaceState.AI_TAB.id }) ws.tabs
+            else ws.tabs + WorkspaceState.AI_TAB
+            val active = ws.tabs.firstOrNull { it.id == ws.activeTabId }
+            val activeIsDoc = active != null && active.kind != TabKind.AI && active.kind != TabKind.SETTINGS
+            if (activeIsDoc) tabs.let { ws.copy(tabs = it, secondaryTabId = WorkspaceState.AI_TAB.id) }
+            else ws.copy(tabs = tabs, activeTabId = WorkspaceState.AI_TAB.id)
         }
     }
 
@@ -433,7 +445,7 @@ private fun FrameWindowScope.ShellApp(
                     }
                     openTab(WorkspaceState.flowTab(doc.id, title))
                 }
-                "inkbak" -> showSettings = true
+                "inkbak" -> openSingleton(WorkspaceState.SETTINGS_TAB)
                 else -> DebugLog.w("Drop", "ignored ${file.name}")
             }
         }
@@ -501,13 +513,7 @@ private fun FrameWindowScope.ShellApp(
             when (e.keyCode) {
                 KeyEvent.VK_TAB -> { cycleTab(if (e.isShiftDown) -1 else 1); true }
                 KeyEvent.VK_W -> {
-                    when {
-                        palette != null -> palette = null
-                        showSettings -> showSettings = false
-                        showCalc -> showCalc = false
-                        showAi -> showAi = false
-                        else -> requestClose(workspace.activeTabId)
-                    }
+                    if (palette != null) palette = null else requestClose(workspace.activeTabId)
                     true
                 }
                 KeyEvent.VK_P -> { palette = PaletteMode.OPEN_DOC; true }
@@ -516,7 +522,7 @@ private fun FrameWindowScope.ShellApp(
                 KeyEvent.VK_B -> {
                     updateWorkspace { it.copy(sidebarVisible = !it.sidebarVisible) }; true
                 }
-                KeyEvent.VK_COMMA -> { showSettings = true; true }
+                KeyEvent.VK_COMMA -> { openSingleton(WorkspaceState.SETTINGS_TAB); true }
                 KeyEvent.VK_T -> { newFlowTab(); true }
                 else -> false
             }
@@ -554,7 +560,7 @@ private fun FrameWindowScope.ShellApp(
         val invalid = withContext(Dispatchers.IO) {
             snapshot.filter { tab ->
                 when (tab.kind) {
-                    TabKind.LIBRARY -> false
+                    TabKind.LIBRARY, TabKind.AI, TabKind.SETTINGS, TabKind.CALC -> false
                     TabKind.FLOW -> runCatching {
                         serialDb.io { repository.getById(tab.docId!!) == null }
                     }.getOrDefault(false)
@@ -583,13 +589,20 @@ private fun FrameWindowScope.ShellApp(
         if (initialPdfUri != null) openTab(WorkspaceState.pdfTab(initialPdfUri, initialPdfUri.substringAfterLast('/')))
     }
 
+    // 回歸測試用的入口（一般啟動不帶這些環境變數）。
+    LaunchedEffect(Unit) {
+        if (System.getenv("INKFLOW_TEST_SETTINGS") == "1") openSingleton(WorkspaceState.SETTINGS_TAB)
+        if (System.getenv("INKFLOW_TEST_CALC") == "1") openSingleton(WorkspaceState.CALC_TAB)
+        if (System.getenv("INKFLOW_TEST_AI") == "1") openAiTab()
+    }
+
     // 網頁回報未存檔狀態 → 對應分頁顯示圓點（docId 對齊，不誤標作用中分頁）。
     rpc.onDocState = { docId, dirty, _ ->
         updateWorkspace { ws ->
             ws.copy(tabs = ws.tabs.map { if (it.docId == docId) it.copy(dirty = dirty) else it })
         }
     }
-    rpc.onOpenAi = { showAi = true }
+    rpc.onOpenAi = { openAiTab() }
     rpc.onAiText = { aiPrompt = it }
     rpc.onAiReply = { aiReply = it }
 
@@ -702,11 +715,17 @@ private fun FrameWindowScope.ShellApp(
                             )
                             DropdownMenuItem(
                                 text = { Text("計算機") },
-                                onClick = { showOverflow = false; showCalc = true }
+                                onClick = {
+                                    showOverflow = false
+                                    openSingleton(WorkspaceState.CALC_TAB)
+                                }
                             )
                             DropdownMenuItem(
                                 text = { Text("設定（Ctrl+,）") },
-                                onClick = { showOverflow = false; showSettings = true }
+                                onClick = {
+                                    showOverflow = false
+                                    openSingleton(WorkspaceState.SETTINGS_TAB)
+                                }
                             )
                             DropdownMenuItem(
                                 text = { Text("切換主題") },
@@ -743,68 +762,60 @@ private fun FrameWindowScope.ShellApp(
                         dark = dark,
                         onActivate = { id -> activateTab(id) },
                         onClose = { id -> requestClose(id) },
-                        onOpenSettings = { showSettings = true },
-                        onOpenAi = { showAi = true },
+                        onOpenSettings = { openSingleton(WorkspaceState.SETTINGS_TAB) },
+                        onOpenAi = { openAiTab() },
                         onToggleTheme = { toggleTheme() },
                         onLibraryNav = { libraryNav = it }
                     )
 
                     Box(Modifier.weight(1f)) {
-                        // 設定／計算機／命令面板是覆蓋層；AI 是右側面板，不搶走文件。
-                        val overlay = showCalc || showSettings || palette != null
-                        Row(Modifier.fillMaxSize()) {
-                            // 覆蓋層顯示時，分頁區縮成 0 大小但保持組成 → JCEF 實例不被銷毀。
-                            Box(
-                                Modifier.weight(1f).then(
-                                    if (overlay) Modifier.size(0.dp) else Modifier.fillMaxSize()
+                        // 一切都是分頁：書庫、文件、AI、設定、計算機。沒有覆蓋層。
+                        TabHost(
+                            tabs = workspace.tabs,
+                            activeId = workspace.activeTabId,
+                            visited = visited,
+                            rpc = rpc,
+                            repository = repository,
+                            pdfRepository = pdfRepository,
+                            serialDb = serialDb,
+                            isDarkTheme = dark,
+                            settings = settings,
+                            settingsStore = settingsStore,
+                            tokens = tokens,
+                            cefReady = cefReady,
+                            cefError = cefError,
+                            onRetryCef = { cefAttempt++ },
+                            secondaryId = workspace.secondaryTabId,
+                            onSelectSecondary = { id ->
+                                updateWorkspace { it.copy(secondaryTabId = id) }
+                            },
+                            onCloseSplit = { updateWorkspace { it.copy(secondaryTabId = null) } },
+                            onOpenDoc = { id, kind -> openDoc(id, kind) },
+                            onOpenSettings = { openSingleton(WorkspaceState.SETTINGS_TAB) },
+                            onToggleTheme = { toggleTheme() },
+                            onOpenCalc = { openSingleton(WorkspaceState.CALC_TAB) },
+                            onCloseTab = { id -> requestClose(id) },
+                            libraryNav = libraryNav,
+                            onLibraryNavConsumed = { libraryNav = null },
+                            aiPrompt = aiPrompt,
+                            aiReply = aiReply,
+                            onSettingsChanged = { settings = it },
+                            onRestore = { stagedDb ->
+                                serialDb.close()
+                                runCatching { stagedDb.copyTo(FlowDb.defaultDbFile(), overwrite = true) }
+                                JOptionPane.showMessageDialog(
+                                    null, "還原完成，請重新啟動 InkFlow Flow。", "InkFlow Flow",
+                                    JOptionPane.INFORMATION_MESSAGE
                                 )
-                            ) {
-                                TabHost(
-                                    tabs = workspace.tabs,
-                                    activeId = workspace.activeTabId,
-                                    visited = visited,
-                                    rpc = rpc,
-                                    repository = repository,
-                                    serialDb = serialDb,
-                                    isDarkTheme = dark,
-                                    settings = settings,
-                                    tokens = tokens,
-                                    cefReady = cefReady,
-                                    cefError = cefError,
-                                    onRetryCef = { cefAttempt++ },
-                                    secondaryId = workspace.secondaryTabId,
-                                    onSelectSecondary = { id ->
-                                        updateWorkspace { it.copy(secondaryTabId = id) }
-                                    },
-                                    onCloseSplit = { updateWorkspace { it.copy(secondaryTabId = null) } },
-                                    onOpenDoc = { id, kind -> openDoc(id, kind) },
-                                    onOpenSettings = { showSettings = true },
-                                    onToggleTheme = { toggleTheme() },
-                                    onOpenCalc = { showCalc = true },
-                                    onCloseTab = { id -> closeTab(id) },
-                                    libraryNav = libraryNav,
-                                    onLibraryNavConsumed = { libraryNav = null }
-                                )
-                            }
-                            if (showAi && !overlay) {
-                                Box(Modifier.width(420.dp).fillMaxHeight()) {
-                                    if (cefReady) {
-                                        AiPanel(
-                                            onBack = { showAi = false },
-                                            initialPrompt = aiPrompt,
-                                            reply = aiReply,
-                                            rpc = rpc,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        WebLoading(cefError) { cefAttempt++ }
-                                    }
-                                }
-                            }
-                        }
+                                exitProcess(0)
+                            },
+                            pdfStrokes = pdfStrokes,
+                            pdfAnnotations = pdfAnnotations,
+                            onToast = { toast = it }
+                        )
 
-                        when {
-                            palette != null -> PaletteOverlay(
+                        if (palette != null) {
+                            PaletteOverlay(
                                 placeholder = if (palette == PaletteMode.OPEN_DOC) {
                                     "輸入檔名或路徑以開啟文件…"
                                 } else {
@@ -825,7 +836,9 @@ private fun FrameWindowScope.ShellApp(
                                         PaletteItem("open-doc", "快速開啟文件", "Ctrl+P") {
                                             palette = PaletteMode.OPEN_DOC
                                         },
-                                        PaletteItem("settings", "設定", "Ctrl+,") { showSettings = true },
+                                        PaletteItem("settings", "設定", "Ctrl+,") {
+                                            openSingleton(WorkspaceState.SETTINGS_TAB)
+                                        },
                                         PaletteItem("sidebar", "切換側欄", "Ctrl+B") {
                                             updateWorkspace { it.copy(sidebarVisible = !it.sidebarVisible) }
                                         },
@@ -844,41 +857,6 @@ private fun FrameWindowScope.ShellApp(
                                     )
                                 },
                                 onDismiss = { palette = null }
-                            )
-                            // 計算機是工具，不是目的地：置中浮卡，不再整頁。
-                            showCalc -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Surface(
-                                    modifier = Modifier.width(430.dp).fillMaxHeight(0.94f),
-                                    shape = RoundedCornerShape(16.dp),
-                                    tonalElevation = 6.dp,
-                                    shadowElevation = 12.dp
-                                ) {
-                                    CalculatorPanel(
-                                        onBack = { showCalc = false },
-                                        initialExpr = System.getenv("INKFLOW_TEST_CALC_EXPR") ?: "",
-                                        autoEval = System.getenv("INKFLOW_TEST_CALC_EXPR") != null
-                                    )
-                                }
-                            }
-                            showSettings -> SettingsView(
-                                settings = settings,
-                                store = settingsStore,
-                                onBack = { showSettings = false },
-                                onChanged = { settings = it },
-                                onRestore = { stagedDb ->
-                                    serialDb.close()
-                                    runCatching { stagedDb.copyTo(FlowDb.defaultDbFile(), overwrite = true) }
-                                    JOptionPane.showMessageDialog(
-                                        null, "還原完成，請重新啟動 InkFlow Flow。", "InkFlow Flow",
-                                        JOptionPane.INFORMATION_MESSAGE
-                                    )
-                                    exitProcess(0)
-                                },
-                                pdfs = pdfRepository,
-                                pdfStrokes = pdfStrokes,
-                                pdfAnnotations = pdfAnnotations,
-                                db = serialDb,
-                                onToast = { toast = it }
                             )
                         }
                     }
@@ -1004,9 +982,11 @@ private fun TabHost(
     visited: Set<String>,
     rpc: FlowRpc,
     repository: JdbcFlowDocumentRepository,
+    pdfRepository: PdfRepository,
     serialDb: SerialDb,
     isDarkTheme: Boolean,
     settings: AppSettings,
+    settingsStore: SettingsStore,
     tokens: String,
     cefReady: Boolean,
     cefError: String?,
@@ -1017,12 +997,20 @@ private fun TabHost(
     onOpenCalc: () -> Unit,
     onCloseTab: (String) -> Unit,
     libraryNav: String?,
-    onLibraryNavConsumed: () -> Unit
+    onLibraryNavConsumed: () -> Unit,
+    aiPrompt: String,
+    aiReply: String,
+    onSettingsChanged: (AppSettings) -> Unit,
+    onRestore: (File) -> Unit,
+    pdfStrokes: JdbcPdfStrokeRepository,
+    pdfAnnotations: JdbcPdfAnnotationRepository,
+    onToast: (String) -> Unit
 ) {
     val paneArgs = PaneArgs(
-        visited, rpc, repository, serialDb, isDarkTheme, settings, tokens,
-        cefReady, cefError, onRetryCef, onOpenDoc, onOpenSettings, onToggleTheme,
-        onOpenCalc, onCloseTab, libraryNav, onLibraryNavConsumed
+        visited, rpc, repository, pdfRepository, serialDb, isDarkTheme, settings,
+        settingsStore, tokens, cefReady, cefError, onRetryCef, onOpenDoc, onOpenSettings,
+        onToggleTheme, onOpenCalc, onCloseTab, libraryNav, onLibraryNavConsumed,
+        aiPrompt, aiReply, onSettingsChanged, onRestore, pdfStrokes, pdfAnnotations, onToast
     )
     val secondary = secondaryId?.let { id -> tabs.firstOrNull { it.id == id } }
 
@@ -1101,9 +1089,11 @@ private class PaneArgs(
     val visited: Set<String>,
     val rpc: FlowRpc,
     val repository: JdbcFlowDocumentRepository,
+    val pdfRepository: PdfRepository,
     val serialDb: SerialDb,
     val isDarkTheme: Boolean,
     val settings: AppSettings,
+    val settingsStore: SettingsStore,
     val tokens: String,
     val cefReady: Boolean,
     val cefError: String?,
@@ -1114,7 +1104,14 @@ private class PaneArgs(
     val onOpenCalc: () -> Unit,
     val onCloseTab: (String) -> Unit,
     val libraryNav: String?,
-    val onLibraryNavConsumed: () -> Unit
+    val onLibraryNavConsumed: () -> Unit,
+    val aiPrompt: String,
+    val aiReply: String,
+    val onSettingsChanged: (AppSettings) -> Unit,
+    val onRestore: (File) -> Unit,
+    val pdfStrokes: JdbcPdfStrokeRepository,
+    val pdfAnnotations: JdbcPdfAnnotationRepository,
+    val onToast: (String) -> Unit
 )
 
 @Composable
@@ -1122,9 +1119,46 @@ private fun TabPane(tab: WorkspaceTab, visible: Boolean, args: PaneArgs) {
     if (!visible && tab.id !in args.visited) return
     key(tab.id) {
         Box(Modifier.then(if (visible) Modifier.fillMaxSize() else Modifier.size(0.dp))) {
-            if (!args.cefReady) {
+            val needsCef = when (tab.kind) {
+                TabKind.LIBRARY, TabKind.FLOW, TabKind.PDF, TabKind.AI -> true
+                else -> false
+            }
+            if (needsCef && !args.cefReady) {
                 WebLoading(args.cefError, args.onRetryCef)
             } else when (tab.kind) {
+                TabKind.AI -> AiPanel(
+                    onBack = { args.onCloseTab(tab.id) },
+                    initialPrompt = args.aiPrompt,
+                    reply = args.aiReply,
+                    rpc = args.rpc,
+                    modifier = Modifier.fillMaxSize()
+                )
+                TabKind.SETTINGS -> SettingsView(
+                    settings = args.settings,
+                    store = args.settingsStore,
+                    onBack = { args.onCloseTab(tab.id) },
+                    onChanged = args.onSettingsChanged,
+                    onRestore = args.onRestore,
+                    pdfs = args.pdfRepository,
+                    pdfStrokes = args.pdfStrokes,
+                    pdfAnnotations = args.pdfAnnotations,
+                    db = args.serialDb,
+                    onToast = args.onToast
+                )
+                TabKind.CALC -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Surface(
+                        modifier = Modifier.width(430.dp).fillMaxHeight(0.94f),
+                        shape = RoundedCornerShape(16.dp),
+                        tonalElevation = 6.dp,
+                        shadowElevation = 12.dp
+                    ) {
+                        CalculatorPanel(
+                            onBack = { args.onCloseTab(tab.id) },
+                            initialExpr = System.getenv("INKFLOW_TEST_CALC_EXPR") ?: "",
+                            autoEval = System.getenv("INKFLOW_TEST_CALC_EXPR") != null
+                        )
+                    }
+                }
                 TabKind.LIBRARY -> LibraryPane(
                     rpc = args.rpc,
                     isDarkTheme = args.isDarkTheme,

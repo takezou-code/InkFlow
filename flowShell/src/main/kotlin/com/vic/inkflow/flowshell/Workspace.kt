@@ -16,8 +16,11 @@ import java.nio.file.StandardCopyOption
 fun inkTokensParam(scheme: ColorScheme): String =
     "tokens=" + URLEncoder.encode(InkTokens.cssTokensParam(scheme), Charsets.UTF_8)
 
-/** 分頁類型。書庫是固定分頁（不可關），文件分頁可開可關。 */
-enum class TabKind { LIBRARY, FLOW, PDF }
+/**
+ * 分頁類型。書庫是固定分頁（不可關），其餘可開可關。
+ * AI／設定／計算是「單例分頁」：同一個 kind 只會有一個。
+ */
+enum class TabKind { LIBRARY, FLOW, PDF, AI, SETTINGS, CALC }
 
 data class WorkspaceTab(
     val id: String,
@@ -56,6 +59,10 @@ data class WorkspaceState(
 
         fun pdfTab(uri: String, title: String) =
             WorkspaceTab("pdf:$uri", TabKind.PDF, title.ifBlank { "PDF" }, uri)
+
+        val AI_TAB = WorkspaceTab("ai", TabKind.AI, "AI")
+        val SETTINGS_TAB = WorkspaceTab("settings", TabKind.SETTINGS, "設定")
+        val CALC_TAB = WorkspaceTab("calc", TabKind.CALC, "計算機")
     }
 }
 
@@ -88,7 +95,11 @@ class WorkspaceStore(
             if (id == WorkspaceState.LIBRARY_TAB_ID) continue
             val kind = runCatching { TabKind.valueOf(t.kind ?: "") }.getOrNull() ?: continue
             if (kind == TabKind.LIBRARY) continue
-            val docId = t.docId?.takeIf { it.isNotBlank() } ?: continue
+            val docId = t.docId?.takeIf { it.isNotBlank() }
+            // 文件分頁一定要有 docId；AI／設定／計算機是單例，沒有 docId。
+            val singleton = kind == TabKind.AI || kind == TabKind.SETTINGS || kind == TabKind.CALC
+            if (!singleton && docId == null) continue
+            if (singleton && tabs.any { it.kind == kind }) continue
             if (tabs.any { it.id == id }) continue
             tabs += WorkspaceTab(id, kind, t.title?.takeIf { it.isNotBlank() } ?: "未命名", docId)
         }
