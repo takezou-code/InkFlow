@@ -1531,7 +1531,6 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
 
                 if (moved) {
                     PageOpJournal.markFileDone(getApplication(), entry)
-                    pageMoved = true
 
                     // 2. Transact DB index updates
                     val tDb0 = System.currentTimeMillis()
@@ -1541,6 +1540,9 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
                     repos.pageOps.movePage(documentUri, fromIndex, toIndex)
                     shiftDocYForMoveLocked(documentUri, fromIndex, toIndex)
                 }
+                    // 交易成功才算真的搬好：交易失敗時上面的 catch 會把 PDF 還原，
+                    // 這時再 remap 縮圖就會顯示「搬了」但文件其實沒搬。
+                    pageMoved = true
                     val tDbMs = System.currentTimeMillis() - tDb0
                     android.util.Log.d("PdfViewModel", "movePage perf: total=${System.currentTimeMillis() - tOp0}ms file=${tFileMs}ms db=${tDbMs}ms")
                 } else {
