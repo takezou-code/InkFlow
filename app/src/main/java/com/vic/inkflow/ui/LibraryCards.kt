@@ -401,8 +401,23 @@ val collapsedSections = remember { mutableStateMapOf<String, Boolean>() }
             var folderDragAccumulator by remember(folder.id) { mutableFloatStateOf(0f) }
             var isFolderDropTargetActive by remember(folder.id) { mutableStateOf(false) }
 
-            val descendantFolderIds = remember { emptySet<String>() }
-            val movableParentCandidates = remember { emptyList<Folder>() }
+            // 移動資料夾的候選：自己與自己的子孫都不能當目標（會成環），其餘資料夾都可以。
+            // 以前是 remember { emptySet() }／{ emptyList() } 且永不更新 → 對話框永遠說
+            // 「沒有可移動的目標資料夾」，只剩「移到最上層」能按。
+            val descendantFolderIds = remember(folder.id, availableFolders) {
+                val childrenByParent = availableFolders.groupBy { it.parentFolderId }
+                val out = HashSet<String>()
+                val stack = ArrayDeque<String>().apply { add(folder.id) }
+                while (stack.isNotEmpty()) {
+                    childrenByParent[stack.removeLast()]?.forEach { child ->
+                        if (out.add(child.id)) stack.addLast(child.id)
+                    }
+                }
+                out
+            }
+            val movableParentCandidates = remember(folder.id, availableFolders) {
+                availableFolders.filter { it.id != folder.id && it.id !in descendantFolderIds }
+            }
 
                         AnimatedDialog(visible = showNewChildFolderDialog) {
                 GlassDialogCustom(
