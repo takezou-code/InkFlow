@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -41,6 +42,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,7 +53,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.io.File
 import com.google.gson.Gson
 import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
@@ -581,6 +586,58 @@ private fun AdvancedSettings(
     onImport: (AppSettings) -> Unit,
     onToast: (String) -> Unit
 ) {
+    // ── Log 檢視器（不必跳出 App 去找檔案）────────────────────
+    var logText by remember { mutableStateOf("載入中…") }
+    val scope = rememberCoroutineScope()
+    fun refreshLog() {
+        scope.launch {
+            logText = withContext(Dispatchers.IO) {
+                runCatching {
+                    val f = File(FlowDb.inkflowDir, "webui-debug.log")
+                    if (!f.isFile) "（還沒有 log 檔）"
+                    else f.readLines().takeLast(200).joinToString("\n")
+                }.getOrDefault("讀取失敗")
+            }
+        }
+    }
+    LaunchedEffect(Unit) { refreshLog() }
+
+    SectionTitle("Log")
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Button(onClick = { refreshLog() }) { Text("重新整理") }
+        Spacer(Modifier.width(6.dp))
+        OutlinedButton(onClick = {
+            val clip = java.awt.Toolkit.getDefaultToolkit().systemClipboard
+            clip.setContents(java.awt.datatransfer.StringSelection(logText), null)
+            onToast("Log 已複製")
+        }) { Text("複製") }
+        Spacer(Modifier.width(6.dp))
+        OutlinedButton(onClick = {
+            runCatching { java.awt.Desktop.getDesktop().open(FlowDb.inkflowDir) }
+        }) { Text("開啟資料夾") }
+    }
+    Spacer(Modifier.height(6.dp))
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        SelectionContainer {
+            Text(
+                logText,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 10.sp,
+                lineHeight = 13.sp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(200.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(8.dp)
+            )
+        }
+    }
+
+    Spacer(Modifier.height(18.dp))
     SectionTitle("環境資訊")
     Text("資料庫：${FlowDb.defaultDbFile().absolutePath}", style = MaterialTheme.typography.bodySmall)
     Text("InkFlow Flow · JCEF / Chromium 152", style = MaterialTheme.typography.bodySmall)
