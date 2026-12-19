@@ -184,6 +184,9 @@ internal fun Workspace(
     // zoom/旋轉導致邊界縮小：只在 viewport/zoom 變化時收斂一次（直給，不用 spring 追移動目標）。
     // 不以 clampedPanX 為 key——手勢寫入的值出場已鉗制，放手後不再有外力寫回。
     LaunchedEffect(viewportWpx, docZoom, sidePadPx) {
+        // 量到寬度前 panRangePx 是 0..0：轉屏／config change 後 ViewModel 還帶著舊的
+        // panOffsetX，這裡若照常夾鉗會把它歸零（第一個 frame 的假收斂）。
+        if (viewportWpx <= 0) return@LaunchedEffect
         val cur = viewModel.panOffsetX.value
         val fixed = clampPan(cur)
         if (fixed != cur) viewModel.setPanOffsetX(fixed)
@@ -348,7 +351,15 @@ val allowSinglePan = startedBlank || fingerPanOnPaperAllowed(
                 // zoom 永遠不疊加＝捏合看起來死了（AGENTS 快照訂閱地雷同族）。
                 val old = viewModel.docZoom.value
                 val new = (old * factor).coerceIn(0.4f, 4f)
-                if (!new.isFinite() || new.isNaN() || new == old) return
+                if (!new.isFinite() || new.isNaN()) return
+                if (new == old) {
+                    // 撞到 0.4x/4x 上限：這一幀沒有縮放，但重心基準要跟上；
+                    // 否則下一幀 factor==1 會拿撞牆前的舊基準算出一段假的水平位移。
+                    lastZoomFx = fx
+                    lastZoomFy = fy
+                    haveZoomFocus = true
+                    return
+                }
                 // 錨定在雙指中心 fx 下：**紙面座標**在縮放前後必須是同一個點。
                 // 紙寬 = 視窗 × z − 40dp（左右各 20dp 墊），紙在視窗內置中＋panOffsetX。
                 // 直接把「左緣也要跟著縮放」的等式解開（panAfterZoom），比用 ratio 近似
