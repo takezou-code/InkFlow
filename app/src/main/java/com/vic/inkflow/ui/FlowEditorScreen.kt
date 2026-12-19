@@ -485,6 +485,11 @@ fun FlowEditorScreen(
     var aiPreviewJson by remember { mutableStateOf<String?>(null) }
     var aiPreviewDone by remember { mutableStateOf<Triple<Int, String, Int>?>(null) }
     var aiPreviewError by remember { mutableStateOf<String?>(null) }
+    // 直接套用的結果回呼（requestId → callback）：bridge 的 applyResult 用它領回，
+    // 讓呼叫端（web 提案卡）能在「真的套上」時才把訊息標成已套用。
+    val pendingApplyResults = remember {
+        java.util.concurrent.ConcurrentHashMap<String, (Int, String, String?) -> Unit>()
+    }
 
     // ── 原生頂欄狀態：單一快照（由 webui 的 inkState / flowStats 通知驅動）──────
     // 一個 immutable state 一次更新：不會出現「模式換了、顏色還沒」的中間畫面，
@@ -531,8 +536,10 @@ fun FlowEditorScreen(
                     flowUiState = flowUiState.copy(ready = true)
                 }
             },
-            onApplyResult = { _, applied, failedJson, length, error ->
+            onApplyResult = { requestId, applied, failedJson, length, error ->
                 Handler(Looper.getMainLooper()).post {
+                    // 有掛回呼的直接套用（web 提案卡）：先回呼（卡片據此標記已套用），再發通知。
+                    pendingApplyResults.remove(requestId)?.invoke(applied, failedJson, error)
                     appendNotice = when {
                         error != null -> AppendNotice(false, "套用失敗：$error", canUndo = false)
                         applied > 0 -> AppendNotice(
@@ -1008,14 +1015,38 @@ fun FlowEditorScreen(
         }
     }
 
-    fun applyAiEdits(editsJson: String) {
+    /**
+     * 套用編輯提案（webui `inkApplyEdits`）。
+     *
+     * [onResult] 在主執行緒回報 `(applied, failedJson, error)`：
+     * - `error != null`：編輯器未載入／webui 尚未就緒（腳本根本沒跑），呼叫端不要當成套用成功。
+     * - `applied == 0`：提案在目前文件找不到原文，呼叫端不該把卡片標成已套用。
+     * 直接套用的結果走 bridge `applyResult`（[pendingApplyResults] 用 requestId 領回）。
+     */
+    fun applyAiEdits(
+        editsJson: String,
+        onResult: ((applied: Int, failedJson: String, error: String?) -> Unit)? = null
+    ) {
+        val wv = webViewHolder[0]
+        if (wv == null) {
+            appendNotice = AppendNotice(false, "編輯器尚未載入完成，請稍後再試", canUndo = false)
+            onResult?.invoke(0, "[]", "editor_not_ready")
+            return
+        }
         val requestId = "edit-${System.currentTimeMillis()}"
+        if (onResult != null) pendingApplyResults[requestId] = onResult
         val script = "window.inkApplyEdits&&window.inkApplyEdits(" +
             "${JSONObject.quote(editsJson)}, ${JSONObject.quote(requestId)})"
-        webViewHolder[0]?.evaluateJavascript(script) { raw ->
-            val result = decodeJsString(raw)
-            if (result.isNotEmpty()) {
-                appendNotice = AppendNotice(false, "套用編輯失敗：$result", canUndo = false)
+        wv.evaluateJavascript(script) { raw ->
+            // 正常路徑：webui 同步回傳套用段數（JSON 數字），詳細結果另走 applyResult 通知。
+            // 回傳不是數字＝`window.inkApplyEdits` 還沒定義（undefined → "null"）：
+            // notifyNative 根本沒發，bridge 的 applyResult 不會來——在這裡把回呼收掉，
+            // 別讓卡片永遠等，也不要靜默（使用者按了按鈕卻什麼都沒發生）。
+            if (raw?.trim()?.toIntOrNull() == null) {
+                Handler(Looper.getMainLooper()).post {
+                    pendingApplyResults.remove(requestId)?.invoke(0, "[]", "editor_not_ready")
+                    appendNotice = AppendNotice(false, "編輯器尚未載入完成，請稍後再試", canUndo = false)
+                }
             }
         }
     }
@@ -1025,10 +1056,21 @@ fun FlowEditorScreen(
      * 逐段按鈕，回傳可套用段數；>0 才收抽屜、開底部審閱列，0 段就地說明原因。
      */
     fun previewAiEdits(editsJson: String) {
+        val wv = webViewHolder[0]
+        if (wv == null) {
+            appendNotice = AppendNotice(false, "編輯器尚未載入完成，請稍後再試", canUndo = false)
+            return
+        }
         val script = "window.inkPreviewEdits&&window.inkPreviewEdits(" +
             JSONObject.quote(editsJson) + ")"
-        webViewHolder[0]?.evaluateJavascript(script) { raw ->
+        wv.evaluateJavascript(script) { raw ->
             val result = decodeJsString(raw)
+            if (result.isEmpty()) {
+                // webui 還沒就緒（函式未定義 → undefined → null）：這不是「找不到段落」，
+                // 舊版會在這裡誤報「提案無法套用」。
+                appendNotice = AppendNotice(false, "編輯器尚未載入完成，請稍後再試", canUndo = false)
+                return@evaluateJavascript
+            }
             val planned = runCatching {
                 JSONObject(result).optInt("planned", 0)
             }.getOrDefault(0)
@@ -1183,9 +1225,14 @@ fun FlowEditorScreen(
 
     fun onWebProposalApply(indices: List<Int>) {
         val chosen = indices.mapNotNull { webProposal.getOrNull(it) }
-        if (chosen.isNotEmpty()) {
-            applyAiEdits(FlowEditBlocks.encode(chosen))
-            localAiMessages.firstOrNull { it.id == webProposalId }?.let { markAiApplied(it) }
+        if (chosen.isEmpty()) return
+        val messageId = webProposalId
+        // 等真的套上才標記已套用：0 段（找不到原文）或失敗時卡片保持可再試，
+        // 舊版樂觀標記會讓「其實沒套上」的提案看起來像完成了。
+        applyAiEdits(FlowEditBlocks.encode(chosen)) { applied, _, error ->
+            if (error == null && applied > 0) {
+                localAiMessages.firstOrNull { it.id == messageId }?.let { markAiApplied(it) }
+            }
         }
     }
 
@@ -1452,7 +1499,10 @@ fun FlowEditorScreen(
                     (it.ownerDocId == null || it.ownerDocId == docId)
             }?.editsJson
             var autoPreviewedJson by remember { mutableStateOf<String?>(null) }
-            LaunchedEffect(latestProposalJson) {
+            // gate 在編輯器就緒：舊版開文件自動預覽搶在 webui 載入前跑，會誤報
+            // 「提案無法套用」。ready 翻 true 時這個 effect 會重跑，不會漏。
+            LaunchedEffect(latestProposalJson, flowUiState.ready) {
+                if (!flowUiState.ready) return@LaunchedEffect
                 if (latestProposalJson != null && latestProposalJson != autoPreviewedJson) {
                     autoPreviewedJson = latestProposalJson
                     previewAiEdits(latestProposalJson)
@@ -1468,16 +1518,18 @@ fun FlowEditorScreen(
                 val done = aiPreviewDone
                 if (done != null) {
                     aiPreviewDone = null
-                    val (applied, _, length) = done
+                    val (applied, failedJson, length) = done
                     if (applied > 0) {
                         val message = localAiMessages.lastOrNull {
                             it.kind == "edit" && it.editsJson == aiPreviewJson &&
                                 (it.ownerDocId == null || it.ownerDocId == docId)
                         }
                         if (message != null) markAiApplied(message)
+                        // 部分套用也要講清楚：舊版 failed 清單直接丟掉，使用者以為全部套上了。
+                        val failedNote = failedHint(failedJson)
                         appendNotice = AppendNotice(
                             true,
-                            "已套用 $applied 段編輯（全文 $length 字，可復原）",
+                            "已套用 $applied 段編輯（全文 $length 字，可復原）$failedNote",
                             canUndo = true
                         )
                     } else {
