@@ -20,6 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,7 +37,6 @@ import com.vic.inkflow.data.repository.RoomFlowDocumentRepository
 import com.vic.inkflow.data.repository.RoomProjectOverviewRepository
 import com.vic.inkflow.data.repository.RoomProjectSourceRepository
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -45,6 +45,9 @@ import kotlinx.coroutines.launch
  *
  * 狀態以 DB 列為真相：處理中每 1.5 秒重讀一次清單，回到 ready/failed 就停。
  * 上傳走 SAF 多選（PDF/文字/圖片）；圖片與掃描頁在 M4 前顯示「待 OCR」。
+ *
+ * 概覽生成跑在 [ProjectOverviewRunner]（app 層級 scope）：離開這個畫面照跑，
+ * 回來時觀察狀態接著顯示，結束（含在背景結束）就重讀清單。
  */
 @Composable
 internal fun ProjectSourcesSection(
@@ -65,11 +68,10 @@ internal fun ProjectSourcesSection(
     var confirmOcr by remember(folderId) { mutableStateOf<ProjectSourceEntity?>(null) }
     var ocrBusy by remember(folderId) { mutableStateOf(false) }
     var overview by remember(folderId) { mutableStateOf<ProjectOverviewEntity?>(null) }
-    var generating by remember(folderId) { mutableStateOf(false) }
-    var overviewJob by remember(folderId) { mutableStateOf<Job?>(null) }
-    var overviewProgress by remember(folderId) { mutableStateOf<OverviewProgress?>(null) }
-    var overviewError by remember(folderId) { mutableStateOf<String?>(null) }
-    var overviewFailed by remember(folderId) { mutableStateOf<List<String>>(emptyList()) }
+    // 概覽執行狀態由 app 層級的 runner 持有（不綁這個 composition）。
+    val overviewRun by ProjectOverviewRunner.runState(folderId).collectAsState(
+        initial = ProjectOverviewRunner.RunState()
+    )
     var overviewExpanded by remember(folderId) { mutableStateOf(false) }
     var savedDocMsg by remember(folderId) { mutableStateOf<String?>(null) }
 
@@ -86,35 +88,25 @@ internal fun ProjectSourcesSection(
     }
 
     fun generateOverview() {
-        if (overviewJob?.isActive == true) return
-        generating = true
-        overviewError = null
-        overviewFailed = emptyList()
-        overviewProgress = null
-        overviewJob = scope.launch {
-            try {
-                val result = overviewGenerator.generate(folderId) { progress ->
-                    overviewProgress = progress
-                }
-                overviewFailed = result.failedTitles
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                overviewError = e.message?.takeIf { it.isNotBlank() } ?: "概覽產生失敗"
-            } finally {
-                generating = false
-                overviewProgress = null
-                overviewJob = null
-                reload()
-            }
-        }
+        // 交給 runner：離開畫面也繼續跑；狀態（進度／錯誤）從 runner 的 flow 觀察。
+        ProjectOverviewRunner.start(folderId, overviewGenerator)
     }
 
     LaunchedEffect(folderId) { reload() }
 
+    // 生成結束（完成或失敗）時重讀清單——包括在背景結束、回來才看到的那次。
+    // 只看 running 的變化（true→false 才 reload），progress 更新不觸發。
+    var wasOverviewRunning by remember(folderId) { mutableStateOf(false) }
+    LaunchedEffect(overviewRun.running) {
+        if (wasOverviewRunning && !overviewRun.running) reload()
+        wasOverviewRunning = overviewRun.running
+    }
+
     // 來源就緒且概覽過期（缺或 hash 不符）→ 背景自動產生一次。
+    // key 刻意不含 running：失敗後 sources 沒變就不自動重跑（要按「重試」），
+    // 否則沒有供應商時會失敗→重跑→失敗無限循環。
     LaunchedEffect(folderId, sources.map { it.id to it.status }) {
-        if (!generating && sources.any { it.status == ProjectSourceEntity.STATUS_READY }) {
+        if (!overviewRun.running && sources.any { it.status == ProjectSourceEntity.STATUS_READY }) {
             if (runCatching { overviewGenerator.isStale(folderId) }.getOrDefault(false)) {
                 generateOverview()
             }
@@ -166,31 +158,31 @@ internal fun ProjectSourcesSection(
             )
         }
 
-        if (generating) {
+        if (overviewRun.running) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = overviewProgressLabel(overviewProgress),
+                    text = overviewProgressLabel(overviewRun.progress),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f).padding(vertical = 6.dp, horizontal = 4.dp)
                 )
                 GlassTextButton(
                     text = "取消",
-                    onClick = { overviewJob?.cancel() },
+                    onClick = { ProjectOverviewRunner.cancel(folderId) },
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-        } else if (overviewError != null || overviewFailed.isNotEmpty()) {
+        } else if (overviewRun.error != null || overviewRun.failedTitles.isNotEmpty()) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = overviewError
-                        ?: "${overviewFailed.size} 份摘要失敗（概覽不含）：${overviewFailed.joinToString("、")}",
+                    text = overviewRun.error
+                        ?: "${overviewRun.failedTitles.size} 份摘要失敗（概覽不含）：${overviewRun.failedTitles.joinToString("、")}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.weight(1f).padding(vertical = 6.dp, horizontal = 4.dp)
@@ -202,7 +194,7 @@ internal fun ProjectSourcesSection(
                 )
             }
         }
-        if (!generating && overview != null) {
+        if (!overviewRun.running && overview != null) {
             Column(modifier = Modifier.padding(vertical = 4.dp, horizontal = 4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
