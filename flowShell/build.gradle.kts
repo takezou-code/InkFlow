@@ -67,6 +67,8 @@ compose.desktop {
         jvmArgs += "--add-opens=java.base/java.nio=ALL-UNNAMED"
 
         nativeDistributions {
+            // 預設只出 app image（createDistributable）；明確要求 MSI 安裝器。
+            targetFormats(org.jetbrains.compose.desktop.application.dsl.TargetFormat.Msi)
             packageName = "InkFlow Flow"
             packageVersion = "1.0.0"
 
