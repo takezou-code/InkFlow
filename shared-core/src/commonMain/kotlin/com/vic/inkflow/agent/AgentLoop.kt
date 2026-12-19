@@ -738,19 +738,35 @@ class AgentLoop(
         if (observations.isEmpty()) return emptyList()
         var total = 0
         val kept = ArrayDeque<String>()
+        val evictedIndex = ArrayList<String>()
         for (observation in observations.asReversed()) {
             val text = if (observation.length <= MAX_OBSERVATION_CHARS) {
                 observation
             } else {
                 observation.take(MAX_OBSERVATION_CHARS) + "…（已截斷）"
             }
-            if (total + text.length > MAX_TOTAL_OBSERVATION_CHARS && kept.isNotEmpty()) break
+            if (total + text.length > MAX_TOTAL_OBSERVATION_CHARS && kept.isNotEmpty()) {
+                // 整段擠掉，但留一行索引：模型知道自己看過什麼、是哪個來源與範圍，
+                // 要細節時「精準重讀那一段」——舊文案「要細節請重新查詢」等於明示它
+                // 從頭再讀一輪（實測讀過的東西被擠掉後就整份重搜重讀，token 全燒在重複上）。
+                if (evictedIndex.size < MAX_SEEN_INDEX_LINES) {
+                    evictedIndex.add(0, observation.take(MAX_SEEN_INDEX_CHARS).replace('\n', ' '))
+                }
+                continue
+            }
             kept.addFirst(text)
             total += text.length
         }
         val dropped = observations.size - kept.size
         return buildList {
-            if (dropped > 0) add("（較早的 $dropped 項觀察已省略；要細節請重新查詢）")
+            if (dropped > 0) {
+                add(
+                    "（較早的 $dropped 項觀察全文已省略，只留下面這份「已看過」索引；" +
+                        "要細節請針對索引裡的來源與範圍精準重讀，不要從頭重讀、也不要重搜同一段。）"
+                )
+                add("Seen so far (index only):")
+                evictedIndex.forEach { add("- $it") }
+            }
             addAll(kept)
         }
     }
@@ -907,8 +923,19 @@ class AgentLoop(
          */
         const val MAX_OBSERVATION_CHARS = 4_800
 
-        /** Everything the gather phase remembers at once; older entries are dropped. */
-        const val MAX_TOTAL_OBSERVATION_CHARS = 14_000
+        /**
+         * Everything the gather phase remembers at once; older entries are dropped
+         * to a one-line index ([MAX_SEEN_INDEX_CHARS]). 16k chars ≈ 11–16k tokens：
+         * compose 再帶一次觀察＋8192 輸出仍在 Basalt 的 32k 內，又明顯少逼模型重讀
+         * （實測 14k 時三份講義的讀取結果就開始互相擠掉，模型被迫從頭重讀）。
+         */
+        const val MAX_TOTAL_OBSERVATION_CHARS = 16_000
+
+        /** 被擠掉的觀察留一行索引的字數上限：足以辨識「哪個工具、哪個來源、哪個範圍」。 */
+        const val MAX_SEEN_INDEX_CHARS = 160
+
+        /** 索引行數上限：極端長 run 也不讓索引本身養成第二份觀察區。 */
+        const val MAX_SEEN_INDEX_LINES = 12
 
         /** Native providers may ask for several tools in one turn; more than this is runaway. */
         const val MAX_TOOL_CALLS_PER_TURN = 4

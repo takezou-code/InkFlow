@@ -1,7 +1,9 @@
 package com.vic.inkflow.agent
 
 import com.vic.inkflow.json.JsonValue
+import com.vic.inkflow.json.asNumber
 import com.vic.inkflow.json.asObject
+import com.vic.inkflow.json.asString
 import com.vic.inkflow.schema.SchemaNode
 import com.vic.inkflow.schema.SchemaProp
 import kotlinx.coroutines.test.runTest
@@ -416,8 +418,9 @@ class AgentLoopTest {
     @Test
     fun `old observations are dropped once the budget is full`() = runTest {
         val provider = ScriptedProvider(supportsToolCalls = true)
-        // Twelve calls with a ~1.4k observation each: the oldest must fall out.
-        val tool = RecordingTool(result = ToolResult(ok = true, summary = "x".repeat(1_400)))
+        // Eleven ~1.6k observations ≈ 17.7k > 16k budget: the oldest must fall out
+        // by the 12th gather request.（每筆含「renderPage: 」前綴）
+        val tool = RecordingTool(result = ToolResult(ok = true, summary = "x".repeat(1_600)))
         repeat(12) { page -> provider.enqueue(nativeCall("renderPage", """{"page":${page + 1}}""")) }
         provider.enqueue(nativeDone())
         provider.enqueue(noteAnswer())
@@ -425,7 +428,45 @@ class AgentLoopTest {
         AgentLoop(provider, listOf(tool), maxSteps = 12, maxToolCalls = 12).run(goal())
         val gather = provider.requests[11].userPrompt
         assertTrue(gather.contains("已省略"), gather.take(300))
-        assertTrue(gather.length < 18_000, "prompt should stay bounded: ${gather.length}")
+        assertTrue(gather.length < 24_000, "prompt should stay bounded: ${gather.length}")
+    }
+
+    @Test
+    fun `evicted observations leave a seen index so the model can re-read a targeted range`() = runTest {
+        val provider = ScriptedProvider(supportsToolCalls = true)
+        // 每次觀察 ~2.2k、共 12 次（26k ≫ 16k 預算）：最舊的幾筆整段被擠掉，
+        // 但索引行必須留下「PAGE-1…」，讓模型知道看過什麼、可精準重讀，而不是忘掉從頭來。
+        val tool = object : AgentTool {
+            override val name = "renderPage"
+            override val description = "Renders one page."
+            override val inputSchema = SchemaNode.Obj(
+                listOf(SchemaProp("page", SchemaNode.Num(integer = true)))
+            )
+            override suspend fun run(input: JsonValue): ToolResult {
+                val page = input.asObject?.get("page")?.asNumber?.toInt() ?: 0
+                return ToolResult(ok = true, summary = "PAGE-$page " + "x".repeat(2_200))
+            }
+        }
+        repeat(12) { page -> provider.enqueue(nativeCall("renderPage", """{"page":${page + 1}}""")) }
+        provider.enqueue(nativeDone())
+        provider.enqueue(noteAnswer())
+
+        AgentLoop(provider, listOf(tool), maxSteps = 14, maxToolCalls = 12).run(goal())
+        val gather = provider.requests[11].userPrompt
+        assertTrue(gather.contains("全文已省略"), gather.take(300))
+        assertTrue(gather.contains("Seen so far (index only):"), gather.take(300))
+        // 最舊的 PAGE-1 早已被擠掉，但索引行要還在：
+        assertTrue(gather.contains("PAGE-1"), "index must keep the oldest evicted observation")
+        // 索引行是單行（截到 160 字）；保留的全文觀察是 2.2k 長行。逐行切：
+        // 「Seen so far」之後、遇到第一個長行（>250 字＝保留的全文觀察）之前都是索引。
+        val promptLines = gather.lines()
+        val markerIdx = promptLines.indexOfFirst { it.contains("Seen so far (index only):") }
+        assertTrue(markerIdx >= 0)
+        val indexLines = promptLines.drop(markerIdx + 1).takeWhile { it.startsWith("- ") && it.length < 250 }
+        assertTrue(indexLines.isNotEmpty(), "index lines must exist")
+        assertTrue(indexLines.size <= 12, "index lines are capped")
+        assertTrue(indexLines.any { it.contains("PAGE-1") }, "oldest evicted observation stays in the index")
+        assertTrue(indexLines.none { it.length >= 250 }, "index lines are one-liners, not full text")
     }
 
     @Test
