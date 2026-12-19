@@ -266,4 +266,31 @@ class OpenAiAgentProviderTest {
         assertFalse(overviewUsesNvidia(prefs))
         assertEquals(DEFAULT_LOCAL_AI_BASE_URL, overviewStationConfig(prefs).baseUrl)
     }
+
+    @Test
+    fun `概覽候選預設NVIDIA優先`() {
+        val prefs = overviewPrefs(station = null, nvidiaKey = "nvapi-x")
+        assertEquals(
+            listOf(OVERVIEW_STATION_ID_NVIDIA, OVERVIEW_STATION_ID_LOCAL),
+            overviewStationCandidates(prefs).map { it.id }
+        )
+    }
+
+    @Test
+    fun `概覽候選選本地時本地排前面`() {
+        val prefs = overviewPrefs(station = "local", nvidiaKey = "nvapi-x")
+        assertEquals(
+            listOf(OVERVIEW_STATION_ID_LOCAL, OVERVIEW_STATION_ID_NVIDIA),
+            overviewStationCandidates(prefs).map { it.id }
+        )
+    }
+
+    @Test
+    fun `概覽候選NVIDIA沒key就只剩本地`() {
+        val prefs = overviewPrefs(station = null, nvidiaKey = "  ")
+        assertEquals(
+            listOf(OVERVIEW_STATION_ID_LOCAL),
+            overviewStationCandidates(prefs).map { it.id }
+        )
+    }
 }

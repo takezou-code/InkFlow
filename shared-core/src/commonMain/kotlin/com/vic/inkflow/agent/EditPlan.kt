@@ -136,14 +136,17 @@ data class EditPlan(val ops: List<EditOp>) {
             )
         )
 
-        /** Decodes an EditPlan from the model's JSON answer. */
+        /**
+         * Decodes an EditPlan from the model's JSON answer.
+         *
+         * 模型偶爾會多吐一個不合 schema 的 op；一個壞 op 只丟那一個——
+         * 整份作廢會把十幾輪工具呼叫換來的合法編輯一起陪葬。
+         * array 非空但全部解不動才回 null（呼叫端可以帶著錯誤訊息重試）。
+         */
         fun decode(json: JsonValue): EditPlan? {
             val opsArray = json.asObject?.get("ops")?.asArray ?: return null
-            val ops = mutableListOf<EditOp>()
-            for (raw in opsArray) {
-                val op = decodeOp(raw) ?: return null
-                ops += op
-            }
+            val ops = opsArray.mapNotNull { decodeOp(it) }
+            if (opsArray.isNotEmpty() && ops.isEmpty()) return null
             return EditPlan(ops)
         }
 

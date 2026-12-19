@@ -26,14 +26,18 @@ object AiSecretCrypto {
     fun isEncrypted(stored: String?): Boolean = stored?.startsWith(PREFIX) == true
 
     /**
-     * 加密；Keystore 異常時回傳明文（功能優先，不讓輸入框中斷，舊版讀取路徑仍看得懂）。
+     * 加密；Keystore 異常時回 **null**（不回明文）。
+     *
+     * 舊版失敗時回明文，呼叫端照樣 `putString` → API key 直接躺在 SharedPreferences
+     * 裡，而且沒有任何訊號。現在呼叫端（[putAiSecret]／[migratePlaintextAiSecrets]）
+     * 拿到 null 就不寫、保留原值並記 log：金鑰丟了可以重填，明文進 prefs 不可逆。
      */
-    fun encrypt(plain: String): String = runCatching {
+    fun encrypt(plain: String): String? = runCatching {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, secretKey())
         val body = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
         PREFIX + Base64.encodeToString(cipher.iv + body, Base64.NO_WRAP)
-    }.getOrElse { plain }
+    }.getOrNull()
 
     /** 解密；空值回空字串，無前綴視為舊明文；壞資料／金鑰失效回空字串（視同未設定）。 */
     fun decrypt(stored: String?): String {
@@ -72,13 +76,25 @@ object AiSecretCrypto {
 fun SharedPreferences.getAiSecret(key: String): String =
     AiSecretCrypto.decrypt(getString(key, "").orEmpty())
 
-/** 寫 AI API key（Keystore 加密後才進 prefs）；空值就存空字串。 */
-fun SharedPreferences.Editor.putAiSecret(key: String, value: String): SharedPreferences.Editor =
-    putString(key, if (value.isEmpty()) "" else AiSecretCrypto.encrypt(value))
+/**
+ * 寫 AI API key（Keystore 加密後才進 prefs）；空值就存空字串。
+ * 加密失敗時**不覆寫**（保留原本的值，可能是空或舊密文）並記 log——
+ * 使用者下次打開設定頁會看到舊值，知道要重填，而不是以為存好了。
+ */
+fun SharedPreferences.Editor.putAiSecret(key: String, value: String): SharedPreferences.Editor {
+    if (value.isEmpty()) return putString(key, "")
+    val encrypted = AiSecretCrypto.encrypt(value)
+    if (encrypted == null) {
+        android.util.Log.e("AiSecretCrypto", "encrypt failed for $key; keeping previous stored value")
+        return this
+    }
+    return putString(key, encrypted)
+}
 
 /**
  * 一次性遷移：把 `inkflow_settings` 內還以明文存的 AI key 換成密文。
  * 在 MainActivity 的 IO scope 呼叫；冪等（已是密文就跳過）。
+ * 單一欄位加密失敗就跳過那格（明文留到下次啟動再試），其他欄位照樣遷移。
  */
 fun migratePlaintextAiSecrets(prefs: SharedPreferences) {
     val keys = listOf(KEY_LOCAL_AI_API_KEY, KEY_NVIDIA_API_KEY)
@@ -88,6 +104,18 @@ fun migratePlaintextAiSecrets(prefs: SharedPreferences) {
     }
     if (plain.isEmpty()) return
     val editor = prefs.edit()
-    plain.forEach { (key, value) -> editor.putString(key, AiSecretCrypto.encrypt(value)) }
-    editor.apply()
+    var changed = false
+    plain.forEach { (key, value) ->
+        val encrypted = AiSecretCrypto.encrypt(value)
+        if (encrypted != null) {
+            editor.putString(key, encrypted)
+            changed = true
+        } else {
+            android.util.Log.e(
+                "AiSecretCrypto",
+                "migrate encrypt failed for $key; plaintext left for next startup"
+            )
+        }
+    }
+    if (changed) editor.apply()
 }

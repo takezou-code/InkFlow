@@ -912,9 +912,12 @@ fun GlobalSettingsScreen(
                     }
                     Text(
                         text = when {
-                            overviewStation == OVERVIEW_STATION_LOCAL -> "快篩走本地模型（Basalt）"
-                            nvidiaKeyInput.isBlank() -> "尚未填上面的 NVIDIA key，快篩會自動退回本地"
-                            else -> "快篩走 NVIDIA：逐份摘要與概覽合成都用它（會消耗額度，約 40 RPM）"
+                            overviewStation == OVERVIEW_STATION_LOCAL ->
+                                "快篩優先走本地模型；連不上時自動改試 NVIDIA"
+                            nvidiaKeyInput.isBlank() ->
+                                "尚未填 NVIDIA key，快篩會自動走本地模型"
+                            else ->
+                                "快篩優先走 NVIDIA；連不上時自動改試本地模型（約 40 RPM）"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

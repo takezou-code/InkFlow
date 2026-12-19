@@ -352,18 +352,94 @@ const val KEY_OVERVIEW_STATION = "overview_station"
 const val OVERVIEW_STATION_NVIDIA = "nvidia"
 const val OVERVIEW_STATION_LOCAL = "local"
 
+/** 概覽快篩用的一個可行 HTTP 站台（網頁 AI 是 WebView DOM 驅動，不能跑背景批次）。 */
+data class OverviewStation(
+    val id: String,
+    val label: String,
+    val config: LocalAiConfig
+)
+
+const val OVERVIEW_STATION_ID_NVIDIA = "nvidia"
+const val OVERVIEW_STATION_ID_LOCAL = "local"
+
 /**
  * 概覽快篩實際用 NVIDIA 嗎：設定選 NVIDIA（或未設定，預設 NVIDIA）**且** key 已填。
  *
- * key 沒填就退回本地——快篩是整批背景工作，「選了 NVIDIA 卻沒 key」不該讓整批失敗。
+ * 這是同步的偏好判斷（相容舊呼叫端）；實際生成走 [probeOverviewStation] 自動探測，
+ * 選了但連不上會改試另一站。
  */
 fun overviewUsesNvidia(prefs: SharedPreferences): Boolean =
     prefs.getString(KEY_OVERVIEW_STATION, OVERVIEW_STATION_NVIDIA) != OVERVIEW_STATION_LOCAL &&
         nvidiaStationConfigured(prefs)
 
-/** 概覽快篩的設定：跟 [overviewUsesNvidia] 同一條規則解析。 */
+/** 概覽快篩的偏好設定（同步、不探測）；實際生成用 [probeOverviewStation]。 */
 fun overviewStationConfig(prefs: SharedPreferences): LocalAiConfig =
     if (overviewUsesNvidia(prefs)) nvidiaLocalAiConfig(prefs) else LocalAiConfig.read(prefs)
+
+/**
+ * 目前「理論上可行」的 HTTP 站台，依設定偏好排序：
+ * - 預設（NVIDIA）：NVIDIA（有填並有 key）→ 本地；
+ * - 設定選本地：本地 → NVIDIA（有填並有 key）。
+ * 只列 ready 的站台；網頁 AI 不在候選內。
+ */
+fun overviewStationCandidates(prefs: SharedPreferences): List<OverviewStation> {
+    val local = LocalAiConfig.read(prefs)
+    val nvidia = nvidiaLocalAiConfig(prefs)
+    val localStation = OverviewStation(
+        id = OVERVIEW_STATION_ID_LOCAL,
+        label = "本地模型",
+        config = local
+    ).takeIf { local.ready }
+    val nvidiaStation = OverviewStation(
+        id = OVERVIEW_STATION_ID_NVIDIA,
+        label = "NVIDIA",
+        config = nvidia
+    ).takeIf { nvidiaStationConfigured(prefs) && nvidia.ready }
+    val preferLocal =
+        prefs.getString(KEY_OVERVIEW_STATION, OVERVIEW_STATION_NVIDIA) == OVERVIEW_STATION_LOCAL
+    return if (preferLocal) {
+        listOfNotNull(localStation, nvidiaStation)
+    } else {
+        listOfNotNull(nvidiaStation, localStation)
+    }
+}
+
+/** 自動探測結果：station＝可用的第一站（null＝全部不可用）；failures＝各站不可用原因。 */
+data class OverviewStationProbe(
+    val station: OverviewStation?,
+    val failures: List<String>
+)
+
+/**
+ * 探測目前真正可用的概覽供應商：依 [overviewStationCandidates] 順序呼叫 `/models`；
+ * 連得上且模型清單含目前模型（或清單空＝伺服器不列）就選它，其餘記下原因試下一站。
+ * 全部不可用回 station=null，讓 UI 顯示兩站各自失敗原因。
+ */
+suspend fun probeOverviewStation(prefs: SharedPreferences): OverviewStationProbe {
+    val candidates = overviewStationCandidates(prefs)
+    if (candidates.isEmpty()) {
+        return OverviewStationProbe(
+            station = null,
+            failures = listOf("尚未設定 NVIDIA key，本地模型位址／模型也不完整")
+        )
+    }
+    val failures = ArrayList<String>()
+    for (station in candidates) {
+        val result = LocalAiClient.listModels(station.config)
+        val models = result.getOrNull()
+        if (models == null) {
+            val reason = result.exceptionOrNull()?.message?.takeIf { it.isNotBlank() } ?: "無法連線"
+            failures += "${station.label}：$reason"
+            continue
+        }
+        if (models.isNotEmpty() && station.config.model !in models) {
+            failures += "${station.label}：找不到模型 ${station.config.model}"
+            continue
+        }
+        return OverviewStationProbe(station, failures)
+    }
+    return OverviewStationProbe(station = null, failures = failures)
+}
 
 /**
  * 網頁 AI 沒有「系統訊息」這一層，格式說明必須直接塞進 prompt。

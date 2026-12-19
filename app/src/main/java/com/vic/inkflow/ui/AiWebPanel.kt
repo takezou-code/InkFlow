@@ -342,6 +342,10 @@ fun AiWebPanel(
             // 自動貼圖退路（feed pendingImage）每個請求只餵一次；
             // 之後使用者手動點上傳就走系統選擇器，不會被舊圖卡住。
             var fedImageKey: String? = null
+            // 1500ms paste 退路已經把圖補出去的請求：站方 chooser 若「之後才」晚到，
+            // 不可以再把同一張 pending 圖餵一次（同一張圖變兩份，實測踩過）。
+            var fallbackImageKey: String? = null
+            var fallbackImageAtMs: Long = 0L
         }
     }
 
@@ -625,9 +629,11 @@ fun AiWebPanel(
                 }
                 if (bytes == null || bytes.isEmpty()) {
                     // 這裡以前只寫 android.util.Log：使用者看到「圖完全沒反應」，
-                    // 而診斷頁一個字都沒有。讀不到檔就是讀不到，要留下證據。
+                    // 而診斷頁一個字都沒有。讀不到檔就是讀不到，要留下證據，
+                    // 也要讓使用者知道（不是靜默吞掉這次請求）。
                     AiDiag.log(context, provider, "DELIVER_FAIL", "tag=$tag reason=image_unreadable")
                     android.util.Log.d("InkFlowDbg", "UPLOAD read failed ($tag)")
+                    toastUploadError("圖片讀取失敗")
                 } else {
                     val base64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
                     val key = req.dedupeKey()
@@ -649,7 +655,11 @@ fun AiWebPanel(
                         target?.postDelayed({
                             // chooser 沒開（fedImageKey 沒被設）＝`input.click()` 被 WebView 擋掉，
                             // 圖根本沒進去。這時才補合成 paste——只補一次，所以不會兩張。
+                            // 補 paste 的當下記住請求鍵與時間：同一發 click 觸發的 chooser
+                            // 若晚到（站方頁面忙），稍後會被收掉、不再餵第二次。
                             if (uploadState.fedImageKey != key) {
+                                uploadState.fallbackImageKey = key
+                                uploadState.fallbackImageAtMs = System.currentTimeMillis()
                                 AiDiag.log(
                                     context, provider, "IMG_FALLBACK",
                                     "reason=chooser_not_fired wait=${CHOOSER_WAIT_MS}ms"
@@ -1006,6 +1016,24 @@ val isDarkPanel = MaterialTheme.colorScheme.background.luminance() < 0.5f
                             // 每個請求只餵一次，避免之後使用者手動上傳被舊圖卡住。
                             val req = currentRequest.value
                             val pendingImage = req?.image
+                            // paste 退路剛補完圖、站方 chooser 才慢半拍晚到：收掉這個 chooser，
+                            // 不能再餵同一張圖（圖進去兩份）。超過時間窗的比較可能是使用者
+                            // 手動點上傳，不能擋。
+                            if (req != null && !req.isEmpty &&
+                                shouldCancelLateChooser(
+                                    fallbackKey = uploadState.fallbackImageKey,
+                                    fallbackAtMs = uploadState.fallbackImageAtMs,
+                                    chooserKey = req.dedupeKey(),
+                                    nowMs = System.currentTimeMillis()
+                                )
+                            ) {
+                                AiDiag.log(
+                                    context, currentProvider.value, "CHOOSER",
+                                    "tag=late_cancel key=${req.dedupeKey()}"
+                                )
+                                try { filePathCallback?.onReceiveValue(null) } catch (_: Throwable) { }
+                                return true
+                            }
                             if (pendingImage != null && !req.isEmpty && uploadState.fedImageKey != req.dedupeKey()) {
                                 uploadState.fedImageKey = req.dedupeKey()
                                 // 這一行是「圖到底有沒有交到網頁手上」的唯一證據：
@@ -1273,6 +1301,22 @@ private const val UPLOAD_ATTEMPTS_UPDATE = 10
  * 現在點完等一段，chooser 沒開才改走模擬 paste（只走一條，不會兩張）。
  */
 private const val CHOOSER_WAIT_MS = 1500L
+
+/**
+ * 1500ms paste 退路已補圖後，站方 chooser 才晚到多久內要收掉。
+ * chooser 晚到是因為站方頁面忙；拖很久才出現的比較可能是使用者手動點上傳，不能擋。
+ */
+internal const val LATE_CHOOSER_CANCEL_MS = 4_000L
+
+/** paste 退路剛補完圖的同一發 click 晚到 → 收掉 chooser（純函式供單測）。 */
+internal fun shouldCancelLateChooser(
+    fallbackKey: String?,
+    fallbackAtMs: Long,
+    chooserKey: String,
+    nowMs: Long,
+    windowMs: Long = LATE_CHOOSER_CANCEL_MS
+): Boolean =
+    fallbackKey == chooserKey && nowMs - fallbackAtMs in 0..windowMs
 
 /** [buildImagePasteJs] 的兩種模式：只點站方上傳入口／只合成 paste。 */
 internal const val IMAGE_MODE_CLICK = "click"

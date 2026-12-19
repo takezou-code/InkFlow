@@ -39,7 +39,8 @@ private const val MAX_ATTEMPTS = 3
 /**
  * Project 概覽生成：逐份摘要（map-reduce）→ 資料夾概覽合成。
  *
- * 站台走設定頁的快篩選擇（[overviewStationConfig]：預設 NVIDIA 有 key 時、否則本地）：
+ * 站台會自動判斷目前可行的 HTTP 供應商（[probeOverviewStation]：依設定偏好先試 NVIDIA／本地，
+ * 探測失敗就自動改試另一站，全不可用才回報原因）：
  * 單份文件切成 ≤7000 字 packs 逐包摘要，
  * 再合成為該份的 summary_md；資料夾概覽由所有 ready 來源的摘要合成。
  *
@@ -95,16 +96,23 @@ class ProjectOverviewGenerator(
         folderId: String,
         onProgress: (OverviewProgress) -> Unit
     ): OverviewResult = withContext(Dispatchers.IO) {
-        // 快篩站台跟設定頁的選擇走（預設 NVIDIA 有 key 時、否則本地）；key 沒填自動退本地。
-        val config = overviewStationConfig(prefs)
-        check(config.ready) {
-            if (overviewUsesNvidia(prefs)) "NVIDIA 尚未設定（key/模型）" else "本地模型尚未設定（位址/模型）"
-        }
         val sources = readySources(folderId)
         if (sources.isEmpty()) {
             repos.projectOverviews.delete(folderId)
             return@withContext OverviewResult()
         }
+        // 自動判斷目前真正可用的供應商（NVIDIA／本地 OpenAI 相容），依設定偏好順序探測；
+        // 不再只看 key 有沒有填——填了但連不上就改試另一站，全掛才回報原因。
+        val probe = probeOverviewStation(prefs)
+        val station = probe.station ?: throw IllegalStateException(
+            if (probe.failures.isEmpty()) {
+                "沒有可用的 AI 供應商（請在設定頁設定 NVIDIA 或本地模型）"
+            } else {
+                "沒有可用的 AI 供應商：${probe.failures.joinToString("；")}"
+            }
+        )
+        val config = station.config
+        Log.i(TAG, "station=${station.id} model=${config.model} base=${config.baseUrl}")
         val failed = ArrayList<String>()
         sources.forEachIndexed { index, source ->
             if (source.summaryMd.isNullOrBlank()) {
