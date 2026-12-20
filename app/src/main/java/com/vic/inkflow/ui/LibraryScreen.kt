@@ -206,6 +206,7 @@ import com.vic.inkflow.R
 import com.vic.inkflow.data.repository.InkFlowRepositories
 import com.vic.inkflow.data.AppDatabase
 import com.vic.inkflow.data.Document
+import com.vic.inkflow.data.FlowDocumentEntity
 import com.vic.inkflow.data.Folder
 import com.vic.inkflow.data.ImageAnnotation
 import com.vic.inkflow.data.StrokeWithSamples
@@ -237,6 +238,22 @@ import kotlinx.coroutines.withContext
 
 @Volatile
 private var webViewPrewarmed = false
+
+/** 主畫面混合清單項：Flow 與一般 PDF 共存同一格/列，只靠小標註區分。 */
+private sealed interface LibraryDocItem {
+    val key: String
+    val updatedAt: Long
+
+    data class Pdf(val doc: Document) : LibraryDocItem {
+        override val key: String = "pdf:${doc.uri}"
+        override val updatedAt: Long = doc.lastOpenedAt
+    }
+
+    data class Flow(val doc: FlowDocumentEntity) : LibraryDocItem {
+        override val key: String = "flow:${doc.id}"
+        override val updatedAt: Long = doc.updatedAt
+    }
+}
 
 @Composable
 fun DocumentLibraryScreen(
@@ -591,11 +608,23 @@ fun DocumentLibraryScreen(
             matchesQuery && matchesTab
         }
     }
-    // Flow 文件專區（首頁＝全部；收藏頁＝isFavorite 篩選；搜尋時依標題過濾）
+    // Flow 文件：不再獨立成區，與一般文件同清單共存（只在卡片上標註 Flow）。
     val favoriteFlowDocs = remember(flowDocs) { flowDocs.filter { it.isFavorite } }
     val flowDocsForLibrary = remember(flowDocs, normalizedQuery) {
         if (normalizedQuery.isEmpty()) flowDocs
         else flowDocs.filter { it.title.contains(normalizedQuery, ignoreCase = true) }
+    }
+    val libraryItems = remember(filteredDocs, flowDocsForLibrary, favoriteFlowDocs, selectedNavIndex, normalizedQuery) {
+        if (selectedNavIndex == 1 || selectedNavIndex == 3) emptyList()
+        else {
+            val flows = when (selectedNavIndex) {
+                2 -> if (normalizedQuery.isEmpty()) favoriteFlowDocs
+                else favoriteFlowDocs.filter { it.title.contains(normalizedQuery, ignoreCase = true) }
+                else -> flowDocsForLibrary
+            }
+            (filteredDocs.map { LibraryDocItem.Pdf(it) } + flows.map { LibraryDocItem.Flow(it) })
+                .sortedByDescending { it.updatedAt }
+        }
     }
     val knownFolderIds = remember(folders) { folders.map { it.id }.toHashSet() }
     val uncategorizedFlowDocs = remember(flowDocsForLibrary, knownFolderIds) {
@@ -646,17 +675,13 @@ fun DocumentLibraryScreen(
     }
     val visibleDocumentCount = when (selectedNavIndex) {
         1 -> folderDocumentsCount + uncategorizedDocs.size + uncategorizedFlowDocs.size
-        2 -> filteredDocs.size + favoriteFlowDocs.count {
-            normalizedQuery.isEmpty() || it.title.contains(normalizedQuery, ignoreCase = true)
-        }
+        2, 0 -> libraryItems.size
         3 -> trashed.count {
             normalizedQuery.isEmpty() || it.document.displayName.contains(normalizedQuery, ignoreCase = true)
         } + trashedFlowDocs.count {
             normalizedQuery.isEmpty() || it.title.contains(normalizedQuery, ignoreCase = true)
         }
-        else -> filteredDocs.size + if (normalizedQuery.isEmpty()) 0 else flowDocs.count {
-            it.title.contains(normalizedQuery, ignoreCase = true)
-        }
+        else -> libraryItems.size
     }
     var isGridView by rememberSaveable { mutableStateOf(true) }
 
@@ -875,19 +900,7 @@ fun DocumentLibraryScreen(
                     }
                 }
 
-                // Flow 文件專區（首頁＝全部；收藏頁＝isFavorite 篩選；搜尋時依標題過濾）
-                if (selectedNavIndex == 0 || selectedNavIndex == 2) {
-                    FlowLibrarySection(
-                        repository = flowRepo,
-                        isDarkTheme = isDarkTheme,
-                        availableFolders = folders,
-                        query = normalizedQuery,
-                        docs = if (selectedNavIndex == 0) flowDocs else favoriteFlowDocs,
-                        showCreate = selectedNavIndex == 0,
-                        onOpen = { id -> navController.navigate("flow/$id") },
-                        onCreate = if (selectedNavIndex == 0) createFlowAndOpen else null
-                    )
-                }
+                // Flow 不再獨立成專區：與 PDF 混在同一個清單/網格，由卡片上的小標註區分。
 
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 if (selectedNavIndex == 3) {
@@ -963,39 +976,20 @@ fun DocumentLibraryScreen(
                             projectOverviewGenerator = projectOverviewGenerator
                         )
                     }
-                } else if (filteredDocs.isEmpty() &&
-                    !(selectedNavIndex == 2 && favoriteFlowDocs.any {
-                        normalizedQuery.isEmpty() || it.title.contains(normalizedQuery, ignoreCase = true)
-                    })
-                ) {
-                    if (selectedNavIndex == 0 && normalizedQuery.isEmpty()) {
-                        // Home 頁籤上方已有 Flow 專區（含「新建 Flow 文件」卡片），
-                        // 不要再疊一整頁「尚無文件」；PDF 的新增/匯入仍在右下角 FAB。
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "尚無 PDF 文件 — 用右下角 ＋ 新增或匯入",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    } else {
-                        LibraryEmptyState(
-                            modifier = Modifier.fillMaxSize(),
-                            brandGradient = brandGradient,
-                            isSearchActive = normalizedQuery.isNotEmpty(),
-                            searchQuery = normalizedQuery,
-                            onClearSearch = { searchQuery = "" },
-                            onOpenPdf = { pdfLauncher.launch(arrayOf("application/pdf")) },
-                            onCreateBlank = { showNewDocSizeDialog = true },
-                            hazeState = libraryChromeHaze,
-                            isDarkTheme = isDarkTheme
-                        )
-                    }
+                } else if (libraryItems.isEmpty()) {
+                    LibraryEmptyState(
+                        modifier = Modifier.fillMaxSize(),
+                        brandGradient = brandGradient,
+                        isSearchActive = normalizedQuery.isNotEmpty(),
+                        searchQuery = normalizedQuery,
+                        onClearSearch = { searchQuery = "" },
+                        onOpenPdf = { pdfLauncher.launch(arrayOf("application/pdf")) },
+                        onCreateBlank = { showNewDocSizeDialog = true },
+                        hazeState = libraryChromeHaze,
+                        isDarkTheme = isDarkTheme
+                    )
                 } else {
-                    // 下方 grid/list 佔滿剩餘高度（Flow 專區已移到上層，零 PDF 也看得到）
+                    // grid/list：PDF 與 Flow 共存同一清單，只靠卡片上的小標註區分。
                     Column(modifier = Modifier.fillMaxSize()) {
                         Box(modifier = Modifier.weight(1f)) {
                     // 入場動畫：一支 screen-level 預算＋每張卡純算式（graphicsLayer 合成器層）。
@@ -1033,9 +1027,11 @@ fun DocumentLibraryScreen(
                             horizontalArrangement = Arrangement.spacedBy(18.dp),
                             verticalArrangement = Arrangement.spacedBy(18.dp)
                         ) {
-                            items(filteredDocs.size, key = { filteredDocs[it].uri }) { index ->
-                                val doc = filteredDocs[index]
-                                val coverBitmap by docViewModel.getDocumentThumbnail(context, doc.uri).collectAsState()
+                            items(libraryItems.size, key = { libraryItems[it].key }) { index ->
+                                val item = libraryItems[index]
+                                val coverBitmap = if (item is LibraryDocItem.Pdf) {
+                                    docViewModel.getDocumentThumbnail(context, item.doc.uri).collectAsState().value
+                                } else null
                                 Box(
                                     modifier = Modifier.graphicsLayer {
                                         val t = libraryEntranceT(entranceBudget.value, index)
@@ -1046,23 +1042,38 @@ fun DocumentLibraryScreen(
                                         scaleY = s
                                     }
                                 ) {
-                                    DocumentCard(
-                                        document = doc,
-                                        coverBitmap = coverBitmap,
-                                        availableFolders = folders,
-                                        onClick = {
-                                            val encodedUri = URLEncoder.encode(doc.uri, StandardCharsets.UTF_8.toString())
-                                            navController.navigate("editor/$encodedUri")
-                                        },
-                                        onDelete = { moveToTrash(doc.uri) },
-                                        onFavoriteToggle = { isFav -> docViewModel.toggleFavorite(doc.uri, isFav) },
-                                        onRename = { newName -> docViewModel.rename(doc.uri, newName) },
-                                        onMoveToFolder = { folderId -> docViewModel.moveDocumentToFolder(doc.uri, folderId) },
-                                        onCreateFolder = { folderName -> docViewModel.createFolder(folderName) },
-                                        // 卡片實底：每卡一個即時模糊是滾動卡頓主因
-                                        hazeState = null,
-                                        isDarkTheme = isDarkTheme
-                                    )
+                                    when (item) {
+                                        is LibraryDocItem.Pdf -> {
+                                            val doc = item.doc
+                                            DocumentCard(
+                                                document = doc,
+                                                coverBitmap = coverBitmap,
+                                                availableFolders = folders,
+                                                onClick = {
+                                                    val encodedUri = URLEncoder.encode(doc.uri, StandardCharsets.UTF_8.toString())
+                                                    navController.navigate("editor/$encodedUri")
+                                                },
+                                                onDelete = { moveToTrash(doc.uri) },
+                                                onFavoriteToggle = { isFav -> docViewModel.toggleFavorite(doc.uri, isFav) },
+                                                onRename = { newName -> docViewModel.rename(doc.uri, newName) },
+                                                onMoveToFolder = { folderId -> docViewModel.moveDocumentToFolder(doc.uri, folderId) },
+                                                onCreateFolder = { folderName -> docViewModel.createFolder(folderName) },
+                                                // 卡片實底：每卡一個即時模糊是滾動卡頓主因
+                                                hazeState = null,
+                                                isDarkTheme = isDarkTheme
+                                            )
+                                        }
+                                        is LibraryDocItem.Flow -> {
+                                            val flow = item.doc
+                                            FlowDocGridCard(
+                                                doc = flow,
+                                                repository = flowRepo,
+                                                availableFolders = folders,
+                                                isDarkTheme = isDarkTheme,
+                                                onOpen = { navController.navigate("flow/${flow.id}") }
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1073,9 +1084,11 @@ fun DocumentLibraryScreen(
                             contentPadding = PaddingValues(top = 6.dp, bottom = 120.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            items(filteredDocs.size, key = { filteredDocs[it].uri }) { index ->
-                                val doc = filteredDocs[index]
-                                val coverBitmap by docViewModel.getDocumentThumbnail(context, doc.uri).collectAsState()
+                            items(libraryItems.size, key = { libraryItems[it].key }) { index ->
+                                val item = libraryItems[index]
+                                val coverBitmap = if (item is LibraryDocItem.Pdf) {
+                                    docViewModel.getDocumentThumbnail(context, item.doc.uri).collectAsState().value
+                                } else null
                                 Box(
                                     modifier = Modifier.graphicsLayer {
                                         val t = libraryEntranceT(entranceBudget.value, index)
@@ -1086,23 +1099,38 @@ fun DocumentLibraryScreen(
                                         scaleY = s
                                     }
                                 ) {
-                                    DocumentListRow(
-                                        document = doc,
-                                        coverBitmap = coverBitmap,
-                                        availableFolders = folders,
-                                        onClick = {
-                                            val encodedUri = URLEncoder.encode(doc.uri, StandardCharsets.UTF_8.toString())
-                                            navController.navigate("editor/$encodedUri")
-                                        },
-                                        onDelete = { moveToTrash(doc.uri) },
-                                        onFavoriteToggle = { isFav -> docViewModel.toggleFavorite(doc.uri, isFav) },
-                                        onRename = { newName -> docViewModel.rename(doc.uri, newName) },
-                                        onMoveToFolder = { folderId -> docViewModel.moveDocumentToFolder(doc.uri, folderId) },
-                                        onCreateFolder = { folderName -> docViewModel.createFolder(folderName) },
-                                        // 列表行實底：同卡片
-                                        hazeState = null,
-                                        isDarkTheme = isDarkTheme
-                                    )
+                                    when (item) {
+                                        is LibraryDocItem.Pdf -> {
+                                            val doc = item.doc
+                                            DocumentListRow(
+                                                document = doc,
+                                                coverBitmap = coverBitmap,
+                                                availableFolders = folders,
+                                                onClick = {
+                                                    val encodedUri = URLEncoder.encode(doc.uri, StandardCharsets.UTF_8.toString())
+                                                    navController.navigate("editor/$encodedUri")
+                                                },
+                                                onDelete = { moveToTrash(doc.uri) },
+                                                onFavoriteToggle = { isFav -> docViewModel.toggleFavorite(doc.uri, isFav) },
+                                                onRename = { newName -> docViewModel.rename(doc.uri, newName) },
+                                                onMoveToFolder = { folderId -> docViewModel.moveDocumentToFolder(doc.uri, folderId) },
+                                                onCreateFolder = { folderName -> docViewModel.createFolder(folderName) },
+                                                // 列表行實底：同卡片
+                                                hazeState = null,
+                                                isDarkTheme = isDarkTheme
+                                            )
+                                        }
+                                        is LibraryDocItem.Flow -> {
+                                            val flow = item.doc
+                                            FlowDocListRow(
+                                                doc = flow,
+                                                repository = flowRepo,
+                                                availableFolders = folders,
+                                                isDarkTheme = isDarkTheme,
+                                                onOpen = { navController.navigate("flow/${flow.id}") }
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

@@ -1,14 +1,25 @@
 package com.vic.inkflow.ui
 
+import android.graphics.Bitmap
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -32,13 +43,18 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.vic.inkflow.data.FlowDocumentEntity
@@ -323,21 +339,36 @@ internal fun FlowDocListRow(
                     .background(MaterialTheme.colorScheme.surfaceContainerLow),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    Icons.Outlined.Description,
-                    contentDescription = "Flow",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(28.dp)
-                )
+                val preview = rememberFlowPreview(doc.id, doc.markdown, doc.updatedAt)
+                if (preview != null) {
+                    Image(
+                        bitmap = preview.asImageBitmap(),
+                        contentDescription = "Flow",
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+                } else {
+                    Icon(
+                        Icons.Outlined.Description,
+                        contentDescription = "Flow",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
             }
             Spacer(Modifier.width(16.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = doc.title.ifBlank { "未命名" },
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = doc.title.ifBlank { "未命名" },
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    FlowDocTypeBadge()
+                }
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = dateStr,
@@ -400,6 +431,233 @@ internal fun FlowDocListRow(
         showTrash = showTrash,
         onDismissTrash = { showTrash = false }
     )
+}
+
+/** 主畫面共存時的小標註：讓 Flow 與一般 PDF 看起來一致，只多一個小小標記。 */
+@Composable
+internal fun FlowDocTypeBadge(modifier: Modifier = Modifier) {
+    androidx.compose.material3.Surface(
+        modifier = modifier,
+        shape = ShapeSm,
+        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+        contentColor = MaterialTheme.colorScheme.primary,
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+        )
+    ) {
+        Text(
+            text = "Flow",
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            maxLines = 1
+        )
+    }
+}
+
+/**
+ * 主畫面網格用的 Flow 卡：外殼/尺寸語言對齊 [DocumentCard]，只用圖示+小標註區分。
+ */
+@Composable
+internal fun FlowDocGridCard(
+    doc: FlowDocumentEntity,
+    repository: RoomFlowDocumentRepository,
+    availableFolders: List<Folder>,
+    isDarkTheme: Boolean,
+    onOpen: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var showMenu by remember { mutableStateOf(false) }
+    var showRename by remember { mutableStateOf(false) }
+    var showMove by remember { mutableStateOf(false) }
+    var showTrash by remember { mutableStateOf(false) }
+    var renameInput by remember(doc.title) { mutableStateOf(doc.title) }
+    val dateStr = remember(doc.updatedAt) {
+        SimpleDateFormat("yyyy/MM/dd", Locale.getDefault()).format(Date(doc.updatedAt))
+    }
+    val cardInteractionSource = remember { MutableInteractionSource() }
+    val cardCoverVeil = Color.White.copy(alpha = if (isDarkTheme) 0.10f else 0.35f)
+    val favVeil = Color.White.copy(alpha = if (isDarkTheme) 0.18f else 0.55f)
+    val cardModifier = Modifier
+        .fillMaxWidth()
+        .aspectRatio(0.85f)
+        .glassCardSurface(isDarkTheme, ShapeLg, null)
+        .glassSweep(cardInteractionSource, ShapeLg)
+
+    androidx.compose.material3.Card(
+        onClick = onOpen,
+        modifier = cardModifier,
+        shape = ShapeLg,
+        colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = Color.Transparent),
+        border = null,
+        elevation = androidx.compose.material3.CardDefaults.cardElevation(defaultElevation = 0.dp),
+        interactionSource = cardInteractionSource
+    ) {
+        Column(modifier = Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(0.6f)
+                    .clip(ShapeMd)
+                    .background(cardCoverVeil),
+                contentAlignment = Alignment.Center
+            ) {
+                val preview = rememberFlowPreview(doc.id, doc.markdown, doc.updatedAt)
+                if (preview != null) {
+                    Image(
+                        bitmap = preview.asImageBitmap(),
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.06f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Description,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                            modifier = Modifier.size(48.dp)
+                        )
+                    }
+                }
+                Box(modifier = Modifier.align(Alignment.TopStart).padding(10.dp)) {
+                    FlowDocTypeBadge()
+                }
+                Box(modifier = Modifier.align(Alignment.TopEnd).padding(16.dp)) {
+                    androidx.compose.material3.IconButton(
+                        onClick = {
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    runCatching { repository.setFavorite(doc.id, !doc.isFavorite) }
+                                }
+                            }
+                        },
+                        modifier = Modifier.size(32.dp).background(favVeil, CircleShape)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Star,
+                            contentDescription = "Favorite",
+                            tint = if (doc.isFavorite) BrandAmber else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(0.4f)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Text(
+                        text = doc.title.ifBlank { "未命名" },
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Box {
+                        IconButton(onClick = { showMenu = true }, modifier = Modifier.size(24.dp)) {
+                            Icon(Icons.Outlined.MoreVert, contentDescription = "More", modifier = Modifier.size(16.dp))
+                        }
+                        GlassMenu(
+                            expanded = showMenu,
+                            onDismissRequest = { showMenu = false },
+                            isDark = isDarkTheme
+                        ) {
+                            GlassMenuItem("移動到…", Icons.Outlined.Folder, isDarkTheme) {
+                                showMenu = false
+                                showMove = true
+                            }
+                            GlassMenuItem("重新命名", Icons.Outlined.Edit, isDarkTheme) {
+                                showMenu = false
+                                showRename = true
+                            }
+                            GlassMenuItem("移入垃圾桶", Icons.Outlined.DeleteOutline, isDarkTheme) {
+                                showMenu = false
+                                showTrash = true
+                            }
+                        }
+                    }
+                }
+                Text(
+                    text = dateStr,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+
+    FlowDocDialogs(
+        doc = doc,
+        repository = repository,
+        availableFolders = availableFolders,
+        isDarkTheme = isDarkTheme,
+        showRename = showRename,
+        onDismissRename = { showRename = false },
+        renameInput = renameInput,
+        onRenameInputChange = { renameInput = it },
+        showMove = showMove,
+        onDismissMove = { showMove = false },
+        showTrash = showTrash,
+        onDismissTrash = { showTrash = false }
+    )
+}
+
+
+/** Flow 文件預覽縮圖：把 markdown 純文字畫成小圖，給主畫面卡片用（不讀 WebView）。 */
+@Composable
+private fun rememberFlowPreview(flowId: String, markdown: String, updatedAt: Long): Bitmap? {
+    val preview by produceState<Bitmap?>(initialValue = null, flowId, updatedAt, markdown) {
+        value = withContext(Dispatchers.Default) { renderFlowPreviewBitmap(markdown) }
+    }
+    return preview
+}
+
+private fun renderFlowPreviewBitmap(markdown: String): Bitmap? {
+    val text = markdown
+        .replace(Regex("`[\\s\\S]*?`"), " ")
+        .replace(Regex("([^]*)"), "")
+        .replace(Regex("!\\[[^\\]]*\\]\\([^)]*\\)"), " ")
+        .replace(Regex("\\[([^\\]]*)\\]\\([^)]*\\)"), "")
+        .replace(Regex("(?m)^#{1,6}\\s*"), "")
+        .replace(Regex("[*_~>#-]"), " ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+        .take(220)
+    if (text.isBlank()) return null
+    val w = 360
+    val h = 480
+    val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val canvas = AndroidCanvas(bitmap)
+    canvas.drawColor(android.graphics.Color.parseColor("#FAFAF8"))
+    val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.parseColor("#2B2B2B")
+        textSize = 26f
+        typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
+    }
+    val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, w - 48)
+        .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+        .setLineSpacing(6f, 1f)
+        .setMaxLines(14)
+        .setEllipsize(android.text.TextUtils.TruncateAt.END)
+        .build()
+    canvas.save()
+    canvas.translate(24f, 28f)
+    layout.draw(canvas)
+    canvas.restore()
+    return bitmap
 }
 
 @Composable
