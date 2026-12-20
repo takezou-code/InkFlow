@@ -3,6 +3,7 @@
  * 縮圖、多選、拖曳排序、只看書籤、刪除/匯出選取頁。
  */
 import { cefCall } from './pdfRpc';
+import { icon } from './ui/icons';
 
 export function createPageGrid(docUri: string, inkToolbar: HTMLElement): void {
   const btn = document.createElement('button');
@@ -54,7 +55,7 @@ export function createPageGrid(docUri: string, inkToolbar: HTMLElement): void {
       canvas.className = 'pagegrid-thumb';
       const label = document.createElement('div');
       label.className = 'pagegrid-label';
-      label.textContent = `第 ${page} 頁${bookmarked.has(page) ? ' 🔖' : ''}`;
+      label.innerHTML = `第 ${page} 頁${bookmarked.has(page) ? ' ' + icon('bookmark') : ''}`;
       const check = document.createElement('input');
       check.type = 'checkbox';
       check.checked = selected.has(page);

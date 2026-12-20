@@ -89,6 +89,11 @@ html, body {
 .select { padding: 0 8px; }
 .icon-btn { width: 30px; padding: 0; }
 .ghost:hover, .icon-btn:hover, .select:hover { border-color: var(--accent); }
+
+/* 圖示（ui/icons.ts）：跟著字級縮放、與文字基線對齊。 */
+.ic { width: 1.1em; height: 1.1em; flex: none; vertical-align: -0.18em; }
+/* 純圖示按鈕：置中而不是靠 baseline。 */
+.icon-btn, .doc-actions button, .folder-btn { display: inline-flex; align-items: center; justify-content: center; }
 .primary {
   border: 0;
   background: var(--accent);

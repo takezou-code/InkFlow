@@ -461,6 +461,11 @@ body[data-mode="write"] .preview-content code {
   opacity: 0.8;
 }
 
+/* 圖示（ui/icons.ts）：跟著字級縮放、與文字基線對齊。 */
+.ic { width: 1.1em; height: 1.1em; flex: none; vertical-align: -0.18em; }
+/* 工具列按鈕：圖示與文字都垂直置中。 */
+.ink-btn { display: inline-flex; align-items: center; justify-content: center; }
+
 .ink-btn:hover {
   border-color: var(--divider);
 }

@@ -17,18 +17,18 @@
         <div class="hero-title" id="hero-title">所有文件</div>
         <div class="hero-tools">
           <div class="search-wrap">
-            <span class="search-ic">⌕</span>
+            <span class="search-ic" data-icon="search"></span>
             <input id="search" placeholder="搜尋文件…" />
           </div>
-          <button class="icon-btn" id="view-btn" title="切換網格／清單">▦</button>
+          <button class="icon-btn" id="view-btn" title="切換網格／清單" data-icon="grid"></button>
           <select id="sort" class="select">
             <option value="recent">最近修改</option>
             <option value="title">名稱</option>
             <option value="created">建立時間</option>
           </select>
-          <button class="primary" id="new-flow">＋ Flow 文件</button>
-          <button class="ghost" id="new-pdf">＋ PDF</button>
-          <button class="ghost" id="new-blank" title="建立空白筆記（選紙張大小）">＋ 空白筆記</button>
+          <button class="primary" id="new-flow"><span data-icon="plus"></span> Flow 文件</button>
+          <button class="ghost" id="new-pdf"><span data-icon="plus"></span> PDF</button>
+          <button class="ghost" id="new-blank" title="建立空白筆記（選紙張大小）"><span data-icon="plus"></span> 空白筆記</button>
           <button class="ghost danger" id="empty-trash" style="display:none">清空垃圾桶</button>
         </div>
       </header>
@@ -39,10 +39,10 @@
   <div id="batch-bar">
     <span id="batch-count">已選 0 項</span>
     <button id="batch-merge" title="合併選取的 PDF（依選取順序）" style="display:none">合併 PDF</button>
-    <button id="batch-fav" title="加入收藏">★ 收藏</button>
-    <button id="batch-move" title="移動到資料夾">▤ 移動</button>
-    <button id="batch-trash" title="移入垃圾桶">⌫ 刪除</button>
-    <button id="batch-clear" title="取消選擇">✕ 取消</button>
+    <button id="batch-fav" title="加入收藏"><span data-icon="star"></span> 收藏</button>
+    <button id="batch-move" title="移動到資料夾"><span data-icon="folder"></span> 移動</button>
+    <button id="batch-trash" title="移入垃圾桶"><span data-icon="trash"></span> 刪除</button>
+    <button id="batch-clear" title="取消選擇"><span data-icon="x"></span> 取消</button>
   </div>
   <div id="toast"></div>
   <div id="dialog-root"></div>

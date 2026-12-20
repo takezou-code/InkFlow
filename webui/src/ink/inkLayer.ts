@@ -20,6 +20,7 @@ import {
   flingStep,
 } from '../touch/scrollFling';
 import { forcedTheme } from '../ui/themeOverride';
+import { icon } from '../ui/icons';
 import { notifyNative } from '../bridge/nativeBridge';
 
 /** 原生頂欄（Android）接管工具列；Windows（JCEF）不帶這個參數，維持浮動工具列。 */
@@ -251,7 +252,8 @@ export function createInkLayer(
   const writeBtn = mkButton('手寫', 'ink-mode', () => setMode(true), '在渲染結果上寫字');
   const penBtn = mkButton('筆', 'ink-tool-btn', () => setTool('pen'), '畫筆');
   const eraserBtn = mkButton('橡皮', 'ink-tool-btn', () => setTool('eraser'), '整筆擦除');
-  const handBtn = mkButton('✋', 'ink-tool-btn', () => setHand(!hand), '手指捲動（不畫）');
+  const handBtn = mkButton('', 'ink-tool-btn', () => setHand(!hand), '手指捲動（不畫）');
+  handBtn.innerHTML = icon('hand');
   const undoBtn = mkButton('復原', 'ink-tool-btn', () => undo(), 'Ctrl+Z');
   const redoBtn = mkButton('重做', 'ink-tool-btn', () => redo(), 'Ctrl+Y');
   const clearBtn = mkButton('清除', 'ink-tool-btn', () => clear(), '清掉本頁全部筆跡');

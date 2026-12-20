@@ -1,4 +1,5 @@
 import './libraryStyles.css';
+import { hydrateIcons, icon, setIcon } from '../ui/icons';
 import {
   NativeLibraryApi,
   type Folder,
@@ -127,6 +128,9 @@ const content = $('content');
 const heroTitle = $('hero-title');
 const toastEl = $('toast');
 
+// HTML 外殼的靜態圖示（搜尋、批次列…）統一由 ui/icons 填，不在 HTML 裡重複路徑。
+hydrateIcons();
+
 function toast(msg: string, action?: () => void): void {
   toastEl.innerHTML = '';
   const span = document.createElement('span');
@@ -209,12 +213,12 @@ function docCard(d: LibraryDoc): HTMLElement {
     </div>
     <div class="doc-actions">
       ${d.trashed
-        ? `<button data-act="restore" title="還原">↩</button><button data-act="purge" title="永久刪除">✕</button>`
-        : `<button data-act="fav" title="收藏">${d.favorite ? '★' : '☆'}</button>
-           <button data-act="rename" title="重新命名">✎</button>
-           <button data-act="export" title="匯出／分享">⬇</button>
-           <button data-act="move" title="移動">▤</button>
-           <button data-act="trash" title="移入垃圾桶">⌫</button>`}
+        ? `<button data-act="restore" title="還原">${icon('restore')}</button><button data-act="purge" title="永久刪除">${icon('x')}</button>`
+        : `<button data-act="fav" title="收藏">${icon(d.favorite ? 'star-filled' : 'star')}</button>
+           <button data-act="rename" title="重新命名">${icon('edit')}</button>
+           <button data-act="export" title="匯出／分享">${icon('download')}</button>
+           <button data-act="move" title="移動">${icon('folder')}</button>
+           <button data-act="trash" title="移入垃圾桶">${icon('trash')}</button>`}
     </div>`;
   card.draggable = true;
   card.addEventListener('dragstart', (e) => {
@@ -269,7 +273,7 @@ function renderFolders(): HTMLElement {
     const el = document.createElement('div');
     el.className = 'folder-card';
     const count = state.docs.filter((d) => !d.trashed && d.folderId === f.id).length;
-    el.innerHTML = `<div class="folder-ic" style="color:${f.color}">▤</div><div class="folder-name">${escapeHtml(f.name)}</div><div class="folder-count">${count} 份文件</div>`;
+    el.innerHTML = `<div class="folder-ic" style="color:${f.color}">${icon('folder')}</div><div class="folder-name">${escapeHtml(f.name)}</div><div class="folder-count">${count} 份文件</div>`;
     el.ondblclick = () => { activeFolder = f.id; nav = 'folders'; syncNav(); render(); };
     // Android dragAndDropTarget 對等：把文件卡拖到資料夾卡即移動。
     el.addEventListener('dragover', (e) => { e.preventDefault(); el.classList.add('drop-target'); });
@@ -281,7 +285,7 @@ function renderFolders(): HTMLElement {
       if (id) void api.moveDoc(id, f.id).then(refresh);
     });
     const rename = document.createElement('button');
-    rename.textContent = '✎'; rename.className = 'folder-btn'; rename.title = '重新命名';
+    setIcon(rename, 'edit'); rename.className = 'folder-btn'; rename.title = '重新命名';
     rename.onclick = (e) => {
       e.stopPropagation();
       dialog('重新命名資料夾', `<input id="d-name" value="${escapeHtml(f.name)}" />`, async (root) => {
@@ -291,7 +295,7 @@ function renderFolders(): HTMLElement {
       });
     };
     const del = document.createElement('button');
-    del.textContent = '✕'; del.className = 'folder-btn'; del.title = '刪除資料夾';
+    setIcon(del, 'x'); del.className = 'folder-btn'; del.title = '刪除資料夾';
     del.onclick = (e) => {
       e.stopPropagation();
       dialog('刪除資料夾', `<p>「${escapeHtml(f.name)}」裡的文件會變成未分類（不會被刪除）。</p>`, async () => {
@@ -301,13 +305,13 @@ function renderFolders(): HTMLElement {
       });
     };
     const up = document.createElement('button');
-    up.textContent = '▲'; up.className = 'folder-btn'; up.title = '上移';
+    setIcon(up, 'chevron-up'); up.className = 'folder-btn'; up.title = '上移';
     up.onclick = (e) => { e.stopPropagation(); void api.moveFolder(f.id, true).then(refresh); };
     const down = document.createElement('button');
-    down.textContent = '▼'; down.className = 'folder-btn'; down.title = '下移';
+    setIcon(down, 'chevron-down'); down.className = 'folder-btn'; down.title = '下移';
     down.onclick = (e) => { e.stopPropagation(); void api.moveFolder(f.id, false).then(refresh); };
     const toParent = document.createElement('button');
-    toParent.textContent = '↥'; toParent.className = 'folder-btn'; toParent.title = '移到上層';
+    setIcon(toParent, 'corner-up-left'); toParent.className = 'folder-btn'; toParent.title = '移到上層';
     toParent.onclick = (e) => {
       e.stopPropagation();
       void api.moveFolderToParent(f.id, null).then(refresh);
@@ -317,7 +321,7 @@ function renderFolders(): HTMLElement {
   }
   const add = document.createElement('div');
   add.className = 'folder-card add';
-  add.innerHTML = '<div class="folder-ic">＋</div><div class="folder-name">新增資料夾</div>';
+  add.innerHTML = `<div class="folder-ic">${icon('plus')}</div><div class="folder-name">新增資料夾</div>`;
   add.onclick = () => {
     dialog('新增資料夾', `<input id="d-name" placeholder="資料夾名稱" />`, async (root) => {
       const v = (root.querySelector('#d-name') as HTMLInputElement).value.trim();
@@ -393,7 +397,11 @@ document.querySelectorAll<HTMLElement>('.nav-item').forEach((b) => {
 
 $('search').addEventListener('input', (e) => { query = (e.target as HTMLInputElement).value; render(); });
 $('sort').addEventListener('change', (e) => { sort = (e.target as HTMLSelectElement).value as SortKey; render(); });
-$('view-btn').addEventListener('click', () => { grid = !grid; render(); });
+$('view-btn').addEventListener('click', () => {
+  grid = !grid;
+  setIcon($('view-btn'), grid ? 'grid' : 'list');
+  render();
+});
 // 舊網頁 Dock 已移除：主題／設定／AI 由原生側欄與選單負責。
 $('new-flow').addEventListener('click', () => {
   dialog('新增 Flow 文件', `<input id="d-title" placeholder="文件名稱" value="未命名" />`, async (root) => {

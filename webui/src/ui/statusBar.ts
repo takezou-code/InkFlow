@@ -1,3 +1,5 @@
+import { icon } from './icons';
+
 export type SaveState = 'saved' | 'saving';
 
 export interface StatusBar {
@@ -49,7 +51,7 @@ export function createStatusBar(parent: HTMLElement): StatusBar {
     setStats(charCount: number, mathWarnings: number) {
       stats.textContent = `${charCount} 字`;
       if (mathWarnings > 0) {
-        warn.textContent = `⚠ ${mathWarnings} 條公式無法渲染`;
+        warn.innerHTML = `${icon('warn')} ${mathWarnings} 條公式無法渲染`;
         warn.hidden = false;
       } else {
         warn.hidden = true;

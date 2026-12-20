@@ -8,6 +8,7 @@ import { SessionController } from './core/session';
 import { createEditorPane } from './ui/editorPane';
 import { createPreviewPane } from './ui/previewPane';
 import { createStatusBar } from './ui/statusBar';
+import { icon } from './ui/icons';
 import { setupSyncScroll } from './ui/syncScroll';
 import { applyForcedTheme } from './ui/themeOverride';
 import { createInkLayer } from './ink/inkLayer';
@@ -219,7 +220,7 @@ async function main() {
   const blankBtn = nativeChrome ? null : document.createElement('button');
   if (blankBtn) {
     blankBtn.className = 'download-btn';
-    blankBtn.textContent = '＋ 留白';
+    blankBtn.innerHTML = `${icon('plus')} 留白`;
     blankBtn.title = '插入 160px 手寫留白（::blank(160)）';
     blankBtn.addEventListener('click', () => editor.insertBlank(160));
     statusContainer.querySelector('.status-bar')?.appendChild(blankBtn);

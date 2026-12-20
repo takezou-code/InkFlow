@@ -3,6 +3,7 @@
  * 與手寫分開存（pdf_annotations 表），座標全部歸一化 0..1，縮放/重渲染不跑位。
  */
 import { cefCall } from './pdfRpc';
+import { icon } from './ui/icons';
 
 type Kind = 'text' | 'stamp' | 'shape' | 'highlight' | 'image' | 'bookmark' | 'lasso' | 'background';
 type Shape = 'rect' | 'ellipse' | 'line' | 'arrow';
@@ -152,13 +153,13 @@ export function createPdfAnnotations(
   pagePanel.innerHTML = `
     <div class="anno-panel-title">頁面操作</div>
     <div>目前頁：<b id="anno-current-page">1</b> / <span id="anno-total-page">?</span></div>
-    <button data-op="insert">＋ 新增空白頁（往後）</button>
+    <button data-op="insert">${icon('plus')} 新增空白頁（往後）</button>
     <select id="anno-paper"><option value="A4">A4</option><option value="A5">A5</option><option value="LETTER">Letter</option></select>
-    <button data-op="insert-sized">＋ 新增指定尺寸頁</button>
-    <button data-op="delete">✕ 刪除本頁</button>
-    <button data-op="left">↶ 左轉 90°</button>
-    <button data-op="right">↷ 右轉 90°</button>
-    <button data-op="export">⬇ 匯出本頁 PDF</button>
+    <button data-op="insert-sized">${icon('plus')} 新增指定尺寸頁</button>
+    <button data-op="delete">${icon('trash')} 刪除本頁</button>
+    <button data-op="left">${icon('rotate-left')} 左轉 90°</button>
+    <button data-op="right">${icon('rotate-right')} 右轉 90°</button>
+    <button data-op="export">${icon('download')} 匯出本頁 PDF</button>
     <select id="anno-bg"><option value="BLANK">空白</option><option value="LINED">橫線</option><option value="GRID">方格</option><option value="DOT">點格</option></select>
     <button data-op="set-bg">套用頁面底圖</button>
   `;
@@ -444,7 +445,7 @@ export function createPdfAnnotations(
     if (a.kind === 'bookmark') {
       const el = document.createElement('div');
       el.className = 'anno-item anno-bookmark';
-      el.textContent = '🔖';
+      el.innerHTML = icon('bookmark');
       el.style.left = '96%';
       el.style.top = '1%';
       layer.appendChild(el);

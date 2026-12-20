@@ -8,6 +8,7 @@ import { NativePdfInkStore } from './ink/nativePdfInkStore';
 import { cefCall } from './pdfRpc';
 import { createPdfAnnotations } from './pdfAnnotations';
 import { createPageGrid } from './pdfPageGrid';
+import { hydrateIcons } from './ui/icons';
 import './pdfStyles.css';
 
 /**
@@ -17,6 +18,9 @@ import './pdfStyles.css';
 // JCEF windowed 不會跟 prefers-color-scheme（themeOverride.ts 有註記），
 // 殼層帶 ?theme= 進來時必須強制套用，不然就是白底白字。
 applyForcedTheme();
+
+// 工具列外殼的靜態圖示（縮放）由 ui/icons 填。
+hydrateIcons();
 
 const workerUrl = URL.createObjectURL(new Blob([workerRaw], { type: 'text/javascript' }));
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;

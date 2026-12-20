@@ -2,7 +2,6 @@ package com.vic.inkflow.ui
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -60,6 +59,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
@@ -478,7 +478,12 @@ internal fun SidebarPageGrid(
                 val thumbFlow = remember(index, thumbnailVersion) {
                     pdfViewModel.getPageThumbnail(index)
                 }
-                val thumb by thumbFlow.collectAsState()
+                // collectAsState 內部 state 在 flow **實例**換新時不會重置（produceState
+                // 的 remember 沒有 key）——移頁翻正那一幀會先顯示舊 flow 的殘值
+                // （搬移前縮圖），下一輪 collector 才換新，就是「一幀舊縮圖」閃爍。
+                // key(thumbFlow) 讓 flow 換實例時 state 連帶重建，初始值直接是
+                // seeding 的正確圖；同一實例的後續更新仍走 collector。
+                val thumb = key(thumbFlow) { thumbFlow.collectAsState() }.value
                 val strokesFlow = remember(index) { repos.strokes.getStrokesForPage(documentUri, index) }
                 val strokes by strokesFlow.collectAsState(initial = emptyList())
                 val imagesFlow = remember(index) { repos.images.getForPage(documentUri, index) }
@@ -497,18 +502,10 @@ internal fun SidebarPageGrid(
                 val imagesShown = frozenImages ?: images
                 val textsShown = frozenTexts ?: texts
                 val currentListIndex = it
-                val isCurrent = !isSelectionMode && index == followPage
-                // 選中放大必須套在「整張卡」（玻璃框＋白紙）上。
-                // 舊碼只放大內層白紙 → 白紙溢出框外，看起來像破版。
-                // 彈簧參數沿用 PageThumbnail 原本那組，手感才一致。
-                val cardScale by animateFloatAsState(
-                    targetValue = if (isCurrent) 1.06f else 1f,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMedium
-                    ),
-                    label = "GridCardScale"
-                )
+                // 刻意不做「當前頁放大」：等比放大雖然不破同心，整張卡（含圓角）比別頁
+                // 大 6%，當前頁的角讀起來就是跟別頁不一樣（側欄預覽違和感的同族問題）。
+                // 當前頁一律只由珍珠選中框（PageThumbnail 的 glassSelectionFrame）標記，
+                // 整個網格每一頁的幾何完全一致。
                 // 套件 ReorderableItem 內部處理 animateItem／zIndex／位移，並回傳 isDragging。
                 // 翻正那一幀把 animateItem 關掉（見上方 pendingMoveLanding 說明）：
                 // 內容沒變、只有 key 換位，不該讓整片卡片滑回原位。
@@ -543,8 +540,8 @@ internal fun SidebarPageGrid(
                                 val delay = (currentListIndex.toFloat().coerceAtMost(cap)) / cap
                                 val t = ((staggerBudget.value - delay * 0.45f) / 0.55f).coerceIn(0f, 1f)
                                 val enter = 0.92f + 0.08f * t
-                                // 拖曳中不疊加選中放大（套件已自己放大），兩個 scale 會疊成 1.11。
-                                val s = if (isDragging) enter else enter * cardScale
+                                // 沒有選中放大（見上方說明）：所有卡同一個 enter。
+                                val s = enter
                                 alpha = t
                                 scaleX = s
                                 scaleY = s
@@ -604,10 +601,7 @@ internal fun SidebarPageGrid(
                                     // 實際頁面差異由白紙內部的 bitmap 自己留白處理。
                                     .aspectRatio(gridAspectRatio),
                                 modelWidth = modelWidth,
-                                modelHeight = modelHeight,
-                                // 放大由整張玻璃卡負責（見上方 graphicsLayer），
-                                // 這裡不能再乘一次，否則變 1.08²。
-                                applySelectionScale = false
+                                modelHeight = modelHeight
                             )
                             // 選擇態只剩頁碼徽實心化（PageThumbnail 內部）：勾選圓已刪，
                             // 整張卡點哪都一樣是 toggle，不再留第二個點位。

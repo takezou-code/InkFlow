@@ -6,6 +6,7 @@ import com.vic.inkflow.ui.theme.Motion
 import com.vic.inkflow.ui.theme.ShapeSm
 import com.vic.inkflow.ui.theme.ShapeMd
 import com.vic.inkflow.ui.theme.ShapeLg
+import com.vic.inkflow.ui.theme.ShapeLgInner
 import com.vic.inkflow.ui.theme.ShapeXl
 
 import android.content.Intent
@@ -23,7 +24,6 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -759,15 +759,7 @@ internal fun PageThumbnail(
     onBookmarkToggle: ((Boolean) -> Unit)? = null,
     boxModifier: Modifier = Modifier.width(88.dp).aspectRatio(1f / 1.414f),
     modelWidth: Float = 595f,
-    modelHeight: Float = 842f,
-    /**
-     * 是否由本元件自己做選中放大。
-     *
-     * 第 3 階網格必須傳 false：那裡的縮圖外面還有一層玻璃卡框，
-     * 放大要連卡框一起放（否則白紙會溢出框外）。
-     * 放大由呼叫端套在整張卡上，這裡就不能再乘一次，否則變成 1.08²。
-     */
-    applySelectionScale: Boolean = true
+    modelHeight: Float = 842f
 ) {
     val context = LocalContext.current
     val isDarkSurface = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -782,21 +774,25 @@ internal fun PageThumbnail(
         }
     }
 
-    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 4.dp)) {
-        val thumbScale by animateFloatAsState(
-            targetValue = if (isSelected && applySelectionScale) 1.08f else 1f,
-            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-            label = "ThumbScale"
-        )
+    // 不再加自己的 padding：玻璃卡已給統一 6dp 內襯，這裡再墊會讓上下縫（10dp）
+    // ≠ 左右縫（6dp），紙面在卡裡不對中。（這 4dp 是玻璃卡化之前清單時代的殘留。）
+    Box(contentAlignment = Alignment.Center) {
         // 選中框走共用外框（與工具列同一套珍珠色票）。縮圖本身是白紙，不能蓋實心底，
-        // 所以只用框。1.08f 放大保留當第二重訊號。
+        // 所以只用框。
+        //
+        // 刻意不做紙面層級的選中放大：紙被單獨放大後，有效圓角（18→約 19.4dp）與
+        // 其他頁不一致、紙緣還幾乎貼到玻璃內緣——「當前頁圓角跟別頁不一樣」的來源。
+        // 要強調就整卡等比放大（第 3 階網格的 1.06），幾何（同心圓角）不會破。
+        //
+        // 紙面圓角用 ShapeLgInner（18）而不是 ShapeMd（16）：呼叫端都把縮圖嵌在
+        // ShapeLg（24）玻璃卡＋6dp 內襯裡，同心要求「內半徑＝外半徑−內襯」，
+        // 16dp 會讓紙的角比外框緊、縫隙寬窄不均（側欄預覽違和感的來源）。
         Box(
             modifier = boxModifier
-                .graphicsLayer { scaleX = thumbScale; scaleY = thumbScale }
-                .clip(ShapeMd)
-                .background(paperColor, shape = ShapeMd)
+                .clip(ShapeLgInner)
+                .background(paperColor, shape = ShapeLgInner)
                 .then(
-                    if (isSelected) Modifier.glassSelectionFrame(ShapeMd) else Modifier
+                    if (isSelected) Modifier.glassSelectionFrame(ShapeLgInner) else Modifier
                 )
         ) {
             if (bitmap != null) {

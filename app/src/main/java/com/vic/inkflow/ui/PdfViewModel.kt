@@ -1588,7 +1588,15 @@ class PdfViewModel(application: Application) : AndroidViewModel(application) {
                             fromIndex > toIndex && oldIndex in toIndex until fromIndex -> oldIndex + 1
                             else -> oldIndex
                         }
-                        if (newIndex in 0 until currentCount) thumbnailCache.put(newIndex, bmp)
+                        if (newIndex !in 0 until currentCount) return@forEach
+                        thumbnailCache.put(newIndex, bmp)
+                        // flow 也要跟著搬：getPageThumbnail 的 HIT 路徑直接回傳既有
+                        // flow、不再看快取——只搬 thumbnailCache 不夠。翻正後卡片會
+                        // 拿到「搬移前」的舊圖，等重渲完成才換新，那几十至幾百毫秒
+                        // 就是放手時「一幀舊縮圖」閃爍的來源。flow.value 直接賦值：
+                        // StateFlow 對同一張圖（reference equal）不重發，未搬動的索引
+                        // 是 no-op。
+                        thumbnailFlowCache[newIndex]?.let { it.value = bmp }
                     }
                 }
                 _thumbnailVersion.value++ // ? UI ??渡?蝮桀?

@@ -117,6 +117,10 @@ body {
 
 .pdf-icon-btn:hover { border-color: var(--accent); color: var(--accent); }
 
+/* 圖示（ui/icons.ts）：跟著字級縮放、與文字基線對齊；縮放鈕置中。 */
+.ic { width: 1.1em; height: 1.1em; flex: none; vertical-align: -0.18em; }
+.pdf-icon-btn { display: inline-flex; align-items: center; justify-content: center; }
+
 #pdf-zoom-label { min-width: 44px; text-align: center; color: var(--muted); font-variant-numeric: tabular-nums; }
 
 #pdf-status { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
