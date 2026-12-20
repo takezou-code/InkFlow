@@ -71,7 +71,19 @@ const val KEY_NVIDIA_MODEL = "nvidia_model"
 const val NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
 
 /** NVIDIA 站預設模型：支援 function calling 與結構化輸出（agent 讀筆記 compose 階段需要後者）。 */
-const val DEFAULT_NVIDIA_MODEL = "meta/llama-3.3-70b-instruct"
+/**
+ * NVIDIA 站預設模型：支援 function calling 與結構化輸出（agent 讀筆記 compose 階段需要後者）。
+ *
+ * 2026-12-20：舊預設 `meta/llama-3.3-70b-instruct` 被 NVIDIA 下架（HTTP 410 Gone，
+ * 官方 EOL 2026-08-26）——真模型 E2E 首跑就抓到。換成實測可用的
+ * `qwen/qwen4-35b-a3b`（平板上 agent／聊天都在用）。
+ */
+const val DEFAULT_NVIDIA_MODEL = "qwen/qwen4-35b-a3b"
+
+/** 舊版 NVIDIA 預設模型：讀到這些值代表使用者沒有自己選過，跟著新預設升級。 */
+val LEGACY_DEFAULT_NVIDIA_MODELS: Set<String> = setOf(
+    "meta/llama-3.3-70b-instruct"
+)
 
 /** 思考強度：速度與品質的取捨（LM Studio 會轉給模型的 reasoning_effort）。 */
 val LOCAL_AI_EFFORT_OPTIONS: List<Pair<String, String>> = listOf(
@@ -338,7 +350,10 @@ data class LocalAiConfig(
  */
 fun nvidiaLocalAiConfig(prefs: SharedPreferences): LocalAiConfig = LocalAiConfig(
     baseUrl = NVIDIA_BASE_URL,
-    model = prefs.getString(KEY_NVIDIA_MODEL, DEFAULT_NVIDIA_MODEL)?.trim().orEmpty(),
+    model = prefs.getString(KEY_NVIDIA_MODEL, DEFAULT_NVIDIA_MODEL)
+        ?.takeUnless { it.trim() in LEGACY_DEFAULT_NVIDIA_MODELS }
+        ?.trim()
+        ?: DEFAULT_NVIDIA_MODEL,
     apiKey = prefs.getAiSecret(KEY_NVIDIA_API_KEY).trim(),
     reasoningEffort = ""
 )
@@ -563,7 +578,7 @@ object LocalAiClient {
                         val code = conn.responseCode
                         val text = readAll(if (code in 200..299) conn.inputStream else conn.errorStream)
                         if (code !in 200..299) {
-                            val message = "伺服器回應 HTTP $code${errorSuffix(text)}"
+                            val message = httpErrorMessage(code, errorSuffix(text))
                             if (isRetryableStatus(code) && attempt < TRANSIENT_ATTEMPTS) {
                                 lastError = IllegalStateException(message)
                                 android.util.Log.w(TAG, "listModels http $code, retry $attempt")
@@ -652,7 +667,7 @@ object LocalAiClient {
                 if (code !in 200..299) {
                     val detail = errorSuffix(readAll(conn.errorStream))
                     android.util.Log.w(TAG, "http $code$detail")
-                    val message = "伺服器回應 HTTP $code$detail"
+                    val message = httpErrorMessage(code, detail)
                     if (isRetryableStatus(code) && attempt < TRANSIENT_ATTEMPTS) {
                         lastFailure = message
                         delay(transientRetryDelayMs(attempt))
@@ -802,6 +817,18 @@ object LocalAiClient {
         }.getOrNull() ?: text.take(300)
         return "：${msg.take(300)}"
     }
+
+    /**
+     * HTTP 狀態碼給人話。410/404＝模型端點上這顆模型已下架（實測 NVIDIA 把
+     * `meta/llama-3.3-70b-instruct` 410 Gone，官方 EOL 2026-08-26）——只回狀態碼
+     * 使用者不知道要做什麼；講清楚「去設定頁換模型」。
+     */
+    internal fun httpErrorMessage(code: Int, detail: String): String =
+        if (code == 410 || code == 404) {
+            "這個模型已在伺服器端下架（HTTP $code）。請到設定頁（NVIDIA 或本地模型）的模型清單換一顆可用模型。$detail"
+        } else {
+            "伺服器回應 HTTP $code$detail"
+        }
 
     internal fun friendlyError(t: Throwable): String = when (t) {
         is java.net.UnknownHostException -> "找不到伺服器：${t.message.orEmpty()}"

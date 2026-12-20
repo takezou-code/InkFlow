@@ -186,11 +186,11 @@ class OpenAiAgentProviderTest {
     @Test
     fun `NVIDIA 設定組裝不送 reasoning_effort 並帶 Authorization 用的 key`() {
         val prefs = mockk<SharedPreferences>()
-        every { prefs.getString(KEY_NVIDIA_MODEL, any()) } returns "meta/llama-3.3-70b-instruct"
+        every { prefs.getString(KEY_NVIDIA_MODEL, any()) } returns DEFAULT_NVIDIA_MODEL
         every { prefs.getString(KEY_NVIDIA_API_KEY, any()) } returns " nvapi-test "
         val cfg = nvidiaLocalAiConfig(prefs)
         assertEquals(NVIDIA_BASE_URL, cfg.baseUrl)
-        assertEquals("meta/llama-3.3-70b-instruct", cfg.model)
+        assertEquals(DEFAULT_NVIDIA_MODEL, cfg.model)
         assertEquals("nvapi-test", cfg.apiKey)
         assertEquals("", cfg.reasoningEffort)
         assertTrue(cfg.ready)
@@ -200,7 +200,31 @@ class OpenAiAgentProviderTest {
             buildAgentRequestBody(cfg, LlmRequest(systemPrompt = "s", userPrompt = "hi"))
         ).asJsonObject
         assertFalse(body.has("reasoning_effort"))
-        assertEquals("meta/llama-3.3-70b-instruct", body.get("model").asString)
+        assertEquals(DEFAULT_NVIDIA_MODEL, body.get("model").asString)
+    }
+
+    @Test
+    fun `NVIDIA 舊預設模型（已下架）自動升級成新預設`() {
+        // meta/llama-3.3-70b-instruct 已被 NVIDIA 410 Gone（EOL 2026-08-26）。
+        // 使用者沒自己選過模型（存的是舊預設）→ 讀設定時自動升級，不再踩死模型。
+        val prefs = mockk<SharedPreferences>()
+        every { prefs.getString(KEY_NVIDIA_MODEL, any()) } returns "meta/llama-3.3-70b-instruct"
+        every { prefs.getString(KEY_NVIDIA_API_KEY, any()) } returns "nvapi-test"
+        val cfg = nvidiaLocalAiConfig(prefs)
+        assertEquals(DEFAULT_NVIDIA_MODEL, cfg.model)
+        assertFalse(cfg.model.contains("llama-3.3-70b"))
+        // 自己選過的模型（非舊預設）不能被動到：
+        val picked = mockk<SharedPreferences>()
+        every { picked.getString(KEY_NVIDIA_MODEL, any()) } returns "meta/llama-3.1-8b-instruct"
+        every { picked.getString(KEY_NVIDIA_API_KEY, any()) } returns "nvapi-test"
+        assertEquals("meta/llama-3.1-8b-instruct", nvidiaLocalAiConfig(picked).model)
+    }
+
+    @Test
+    fun `410 與 404 給人話 - 其他狀態碼維持原樣`() {
+        assertTrue(LocalAiClient.httpErrorMessage(410, "：Gone").contains("下架"))
+        assertTrue(LocalAiClient.httpErrorMessage(404, "").contains("換一顆可用模型"))
+        assertEquals("伺服器回應 HTTP 429：slow down", LocalAiClient.httpErrorMessage(429, "：slow down"))
     }
 
     @Test

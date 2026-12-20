@@ -125,7 +125,7 @@ class OpenAiAgentProvider(private val config: LocalAiConfig) : AgentProvider {
                 text = "",
                 error = LlmError(
                     if (outcome.code == 429) LlmErrorKind.RateLimited else LlmErrorKind.Unknown,
-                    "伺服器回應 HTTP ${outcome.code}$detail"
+                    LocalAiClient.httpErrorMessage(outcome.code, detail)
                 )
             )
             if (!isRetryableStatus(outcome.code) || attempt >= MAX_ATTEMPTS) {

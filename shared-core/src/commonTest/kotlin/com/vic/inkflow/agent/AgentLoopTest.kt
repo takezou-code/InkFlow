@@ -552,7 +552,7 @@ class AgentLoopTest {
     @Test
     fun `identical tool calls are executed only once`() = runTest {
         // 實測燒 token 的模式：模型每輪把同一組搜尋重跑。第二次同參數不執行，
-        // 只回一封短訊，工具本體只跑一次。
+        // 只回一封帶次數的短訊，工具本體只跑一次。
         val provider = ScriptedProvider(
             listOf(
                 nativeCall("renderPage", """{"page":1}"""),
@@ -566,11 +566,43 @@ class AgentLoopTest {
         AgentLoop(provider, listOf(tool)).run(goal())
 
         assertEquals(1, tool.calls.size)
-        // 第三次 gather 的 prompt 帶著「已執行過」的短訊，模型才知道要換法。
-        assertTrue(
-            provider.requests[2].userPrompt.contains("已執行過"),
-            provider.requests[2].userPrompt
+        // 第三次 gather 的 prompt 帶著「已執行過」的短訊（第 1 次重複），模型才知道要換法。
+        val afterRepeat = provider.requests[2].userPrompt
+        assertTrue(afterRepeat.contains("已執行過"), afterRepeat)
+        assertTrue(afterRepeat.contains("第 1 次重複"), afterRepeat)
+        // 第 1 次重複不強制停止：模型仍拿到一次改過重來的機會。
+        assertFalse(
+            provider.requests.last().systemPrompt.contains("COMPOSE") &&
+                provider.requests.size == 2,
+            "one repeat must not stop the gather phase"
         )
+    }
+
+    @Test
+    fun `a second identical repeat force-stops the gather phase`() = runTest {
+        // 真模型 E2E 實測（2026-12-20 小段編輯）：模型把同一呼叫原封重送 4 次，
+        // 每輪燒 30–50 秒。第 2 次重複＝陷在迴圈：強制停止收集、改以現有資料 compose。
+        val provider = ScriptedProvider(
+            listOf(
+                nativeCall("renderPage", """{"page":1}"""),
+                nativeCall("renderPage", """{"page":1}"""), // 第 1 次重複：只警告
+                nativeCall("renderPage", """{"page":1}"""), // 第 2 次重複：強制停止
+                noteAnswer() // 直接被當 compose（不再有 gather 輪）
+            ),
+            supportsToolCalls = true
+        )
+        val tool = RecordingTool()
+        val outcome = AgentLoop(provider, listOf(tool), maxSteps = 10, maxToolCalls = 12).run(goal())
+
+        assertEquals(1, tool.calls.size, "工具本體只執行一次")
+        assertTrue(
+            outcome.steps.filterIsInstance<AgentStep.Warning>()
+                .any { it.message.contains("反覆送出完全相同的呼叫") },
+            "應有「反覆送出」強制停止警告"
+        )
+        // 強制停止後不再有 gather 輪：請求數＝3 次 gather（執行／重複1／重複2）＋1 次 compose。
+        assertEquals(4, provider.requests.size, "force stop must not spawn more gather turns")
+        assertNull(outcome.failure, "forced stop is a recovery, not a failure")
     }
 
     @Test

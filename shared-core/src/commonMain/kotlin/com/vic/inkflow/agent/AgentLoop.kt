@@ -213,6 +213,9 @@ class AgentLoop(
         // （實測：同一 query 連續搜 5 次、77k tokens 全燒在重複上）——同參數再來就
         // 直接回一封「結果已在上方」的短訊，不執行、不重送全文（見 runToolStep）。
         val executedCalls = mutableSetOf<String>()
+        // 同一組參數被拒的次數：拒絕訊息帶次數；第 2 次被拒＝模型陷在重複迴圈，
+        // 直接強制結束收集（用現有資料 compose），不再讓它每輪燒 30–50 秒。
+        val repeatRefusals = mutableMapOf<String, Int>()
         // 被 schema 擋下的呼叫（同一組參數）：模型再送一次時，要告訴它上次錯在哪。
         val rejectedCalls = mutableMapOf<String, String>()
         var rawAnswer: String? = null
@@ -269,7 +272,14 @@ class AgentLoop(
                 }
                 for (call in response.toolCalls.take(MAX_TOOL_CALLS_PER_TURN)) {
                     val input = Json.parse(call.argumentsJson) ?: JsonValue.Null
-                    runToolStep(call.name, input, call.argumentsJson, observations, images, executedCalls, rejectedCalls) { emit(it) }
+                    val forceStop = runToolStep(
+                        call.name, input, call.argumentsJson,
+                        observations, images, executedCalls, repeatRefusals, rejectedCalls
+                    ) { emit(it) }
+                    if (forceStop) {
+                        gathered = true
+                        break
+                    }
                     if (traceToolCalls >= maxToolCalls) {
                         emit(AgentStep.Warning("已達工具額度（$maxToolCalls 次），改以目前資料整理回答"))
                         gathered = true
@@ -307,7 +317,9 @@ class AgentLoop(
 
             val toolName = json.asObject?.get("tool")?.asString.orEmpty()
             val input = json.asObject?.get("input") ?: JsonValue.Obj(emptyMap())
-            runToolStep(toolName, input, null, observations, images, executedCalls, rejectedCalls) { emit(it) }
+            if (runToolStep(toolName, input, null, observations, images, executedCalls, repeatRefusals, rejectedCalls) { emit(it) }) {
+                gathered = true
+            }
             if (traceToolCalls >= maxToolCalls) {
                 emit(AgentStep.Warning("已達工具額度（$maxToolCalls 次），改以目前資料整理回答"))
                 gathered = true
@@ -534,6 +546,10 @@ class AgentLoop(
      * @param rawArguments the model's arguments as text, when they could not be
      *   parsed; the error quotes them so the model can see what it sent.
      */
+    /**
+     * 執行一步工具呼叫。回傳 `true`＝呼叫端應強制結束收集（模型陷在重複迴圈：
+     * 同一組參數第 2 次被拒）。
+     */
     private suspend fun runToolStep(
         toolName: String,
         input: JsonValue,
@@ -541,15 +557,16 @@ class AgentLoop(
         observations: MutableList<String>,
         images: MutableList<LlmImage>,
         executedCalls: MutableSet<String>,
+        repeatRefusals: MutableMap<String, Int>,
         rejectedCalls: MutableMap<String, String>,
         emit: (AgentStep) -> Unit
-    ) {
+    ): Boolean {
         val tool = tools.firstOrNull { it.name == toolName }
         if (tool == null) {
             val message = "unknown tool \"$toolName\""
             emit(AgentStep.ToolOutcome(toolName, ok = false, summary = message))
             observations += message
-            return
+            return false
         }
 
         // 工具自己先修一次參數（模型常把 edits 包成別的形狀）；再檢查 schema。
@@ -559,7 +576,7 @@ class AgentLoop(
                 "invalid input for $toolName: arguments were not JSON (${rawArguments.take(120)})"
             emit(AgentStep.ToolOutcome(toolName, ok = false, summary = message))
             observations += message
-            return
+            return false
         }
 
         val problems = tool.inputSchema.validate(normalized)
@@ -583,20 +600,32 @@ class AgentLoop(
             rejectedCalls[signature] = problems.joinToString("; ")
             emit(AgentStep.ToolOutcome(toolName, ok = false, summary = message))
             observations += message
-            return
+            return false
         }
 
-        // 同參數重複呼叫：不執行、不重送全文，只回一封短訊。模型每輪重搜同一組
-        // query 是實測過的燒 token 模式（結果還在 observations 裡，舊的被擠掉前
-        // 先讓模型自己換法或停）；真的需要新範圍就換參數，自然會執行。
+        // 同參數重複呼叫：不執行、不重送全文，只回一封帶次數的短訊。模型每輪重搜
+        // 同一組 query 是實測過的燒 token 模式（真模型 E2E 實測：同一呼叫原封重送
+        // 4 次、每次一輪 30–50 秒）。第 1 次重複給它機會改；第 2 次＝陷在迴圈裡，
+        // 強制結束收集，改以現有資料 compose。
         val signature = "$toolName|${Json.write(normalized)}"
         if (!executedCalls.add(signature)) {
+            val repeats = (repeatRefusals[signature] ?: 0) + 1
+            repeatRefusals[signature] = repeats
             val message =
-                "（$toolName 這個呼叫本輪已執行過、結果相同，見上方輸出；" +
-                    "不要重複，改換說法搜、讀別的範圍，或直接停止）"
+                "（$toolName 這個呼叫本輪已執行過、結果相同，見上方輸出；這是第 $repeats 次重複。" +
+                    "不要再次送出完全相同的呼叫：改換說法搜、讀別的範圍，或直接停止。）"
             emit(AgentStep.ToolOutcome(toolName, ok = false, summary = message))
             observations += message
-            return
+            if (repeats >= 2) {
+                emit(
+                    AgentStep.Warning(
+                        "模型反覆送出完全相同的呼叫（$repeats 次），停止收集，改以目前資料整理回答"
+                    )
+                )
+                observations += "（收集已因重複呼叫停止；請只用現有資料完成任務。）"
+                return true
+            }
+            return false
         }
 
         emit(AgentStep.ToolCall(toolName, normalized))
@@ -614,6 +643,7 @@ class AgentLoop(
             else -> "${toolName}: ${result.summary}"
         }
         images += result.images
+        return false
     }
 
     /**
