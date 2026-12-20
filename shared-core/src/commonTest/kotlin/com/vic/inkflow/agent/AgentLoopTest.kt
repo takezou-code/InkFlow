@@ -606,6 +606,28 @@ class AgentLoopTest {
     }
 
     @Test
+    fun `model reasoning is surfaced as a thought step`() = runTest {
+        // 使用者要求看得到模型的思考過程（2026-12-20）：provider 帶回 reasoning_content，
+        // loop 丟出 Thought 步驟，逐字稿的「思考過程」卡就會顯示。
+        val provider = ScriptedProvider(
+            listOf(
+                LlmResponse(
+                    text = "",
+                    toolCalls = listOf(LlmToolCall("c1", "renderPage", """{"page":1}""")),
+                    reasoning = "先看第一頁在講什麼，再決定怎麼整理。"
+                ),
+                nativeDone(),
+                noteAnswer()
+            ),
+            supportsToolCalls = true
+        )
+        val outcome = AgentLoop(provider, listOf(RecordingTool())).run(goal())
+
+        val thoughts = outcome.steps.filterIsInstance<AgentStep.Thought>()
+        assertTrue(thoughts.any { it.text.contains("先看第一頁") }, "reasoning must surface as Thought")
+    }
+
+    @Test
     fun `a non-JSON compose answer is salvaged in answer mode`() = runTest {
         // NVIDIA 小模型沒照 schema 回 JSON、重試還回空字串：資料都讀到了，
         // 第一次的非空原文要留下來直接作答，而不是整輪失敗。

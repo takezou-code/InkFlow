@@ -11,6 +11,7 @@ import io.mockk.mockk
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -225,6 +226,27 @@ class OpenAiAgentProviderTest {
         assertTrue(LocalAiClient.httpErrorMessage(410, "：Gone").contains("下架"))
         assertTrue(LocalAiClient.httpErrorMessage(404, "").contains("換一顆可用模型"))
         assertEquals("伺服器回應 HTTP 429：slow down", LocalAiClient.httpErrorMessage(429, "：slow down"))
+    }
+
+    @Test
+    fun `parseAgentResponse 帶回 reasoning_content 供思考卡顯示`() {
+        val body = """
+            {"choices":[{"message":{
+                "role":"assistant",
+                "content":"好的",
+                "reasoning_content":"先看講義，再決定怎麼改。"
+            }}]}
+        """.trimIndent()
+        val response = parseAgentResponse(body)
+        assertEquals("先看講義，再決定怎麼改。", response.reasoning)
+        assertEquals("好的", response.text)
+    }
+
+    @Test
+    fun `parseAgentResponse 沒有思考時 reasoning 為 null`() {
+        val body = """{"choices":[{"message":{"role":"assistant","content":"ok"}}]}"""
+        val response = parseAgentResponse(body)
+        assertNull(response.reasoning)
     }
 
     @Test

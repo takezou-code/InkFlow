@@ -310,14 +310,19 @@ internal fun parseAgentResponse(text: String): LlmResponse {
         ?.let { runCatching { it.asString }.getOrNull() }
         .orEmpty()
 
+    // 思考型模型（NVIDIA qwen4 等）的 reasoning_content：原樣帶回給 loop，
+    // 讓逐字稿的「思考過程」卡顯示模型在想什麼（2026-12-20 要求）。
+    val reasoning = message.get("reasoning_content")
+        ?.takeIf { it.isJsonPrimitive }
+        ?.let { runCatching { it.asString }.getOrNull() }
+        ?.takeIf { it.isNotBlank() }
+
     // 診斷埋點：思考型模型（NVIDIA qwen4）在額度耗盡時 content 回空、思考全在
     // reasoning_content——只看 content 長度分不出「模型壞了」還是「額度不夠」。
     runCatching {
         val finishReason = root.getAsJsonArray("choices")?.firstOrNull()?.asJsonObject
             ?.get("finish_reason")?.takeIf { it.isJsonPrimitive }?.asString
-        val reasoningChars = message.get("reasoning_content")
-            ?.takeIf { it.isJsonPrimitive }
-            ?.let { runCatching { it.asString.length }.getOrNull() } ?: 0
+        val reasoningChars = reasoning?.length ?: 0
         Log.i(
             "LocalAiAgent",
             "parse finish=$finishReason reasoningChars=$reasoningChars contentChars=${content.length}"
@@ -353,7 +358,7 @@ internal fun parseAgentResponse(text: String): LlmResponse {
         }
     }.getOrNull()
 
-    return LlmResponse(text = content, usage = usage, toolCalls = toolCalls)
+    return LlmResponse(text = content, usage = usage, toolCalls = toolCalls, reasoning = reasoning)
 }
 
 private fun malformed(message: String): LlmResponse =

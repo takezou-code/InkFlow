@@ -105,7 +105,13 @@ data class LlmResponse(
     val usage: LlmUsage? = null,
     val error: LlmError? = null,
     /** Tool calls the model asked for (native tool calling). Empty otherwise. */
-    val toolCalls: List<LlmToolCall> = emptyList()
+    val toolCalls: List<LlmToolCall> = emptyList(),
+    /**
+     * The model's own thinking (`reasoning_content`, thinking models only).
+     * The loop surfaces it as a [AgentStep.Thought] so the user can watch the
+     * process; empty/null for non-thinking models and ignored everywhere else.
+     */
+    val reasoning: String? = null
 )
 
 /** Token counts, when the provider reports them. */

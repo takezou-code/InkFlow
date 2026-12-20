@@ -206,7 +206,9 @@ class RoomProjectCorpus(
  * 不再只靠頂上一行狀態小字「讀筆記中…」。AnswerProduced 回空字串（整理中不是動作）。
  */
 internal fun agentStepLabel(step: AgentStep): String = when (step) {
-    is AgentStep.Thought -> step.text.lineSequence().firstOrNull()?.take(60).orEmpty()
+    // 模型自身的思考：整段原樣進逐字稿（webui 活動卡摺疊顯示），不截斷——
+    // 使用者要看的就是思考過程；太長由卡片自己收合。
+    is AgentStep.Thought -> step.text.trim()
     is AgentStep.ToolCall -> when (step.tool) {
         "project_list" -> "▸ 查看講義清單"
         "project_search" -> {

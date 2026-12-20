@@ -252,6 +252,11 @@ class AgentLoop(
                 recordRequest(gatherRequest)
                 val response = provider.complete(gatherRequest)
                 recordUsage(response.usage)
+                // 思考型模型（NVIDIA qwen4 等）每輪的 reasoning_content：原樣丟進
+                // 逐字稿的「思考過程」卡——使用者要看得到模型在想什麼（2026-12-20 要求）。
+                response.reasoning?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                    emit(AgentStep.Thought(it))
+                }
                 if (response.error != null) {
                     emit(AgentStep.Warning(response.error.message))
                     providerFailure = response.error.message
@@ -374,7 +379,12 @@ class AgentLoop(
                 composeSchemaNode.toJsonSchemaDocument()
             )
         )
-        val answer = askStructured(composeRequest, composeSchemaNode)
+        val answer = askStructured(composeRequest, composeSchemaNode) { response ->
+            // compose 階段的思考也浮出來（通常是寫答案前最長的一段）。
+            response.reasoning?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                emit(AgentStep.Thought(it))
+            }
+        }
         if (answer.raw != null) rawAnswer = answer.raw
         if (answer.error != null) {
             // 回答模式的補救：資料都讀到了，只因模型沒照 JSON 格式回就整輪丟掉是最壞的結果
@@ -456,7 +466,9 @@ class AgentLoop(
      */
     private suspend fun askStructured(
         request: LlmRequest,
-        schema: SchemaNode
+        schema: SchemaNode,
+        /** 每次拿到回應都回呼（含失敗前）；compose 的思考也在這裡浮出來。 */
+        onResponse: (LlmResponse) -> Unit = {}
     ): StructuredAnswer {
         var attempt = 0
         var current = request
@@ -469,6 +481,7 @@ class AgentLoop(
             recordRequest(current)
             val response = provider.complete(current)
             recordUsage(response.usage)
+            onResponse(response)
             val error = response.error
             if (error != null) {
                 return StructuredAnswer(value = null, error = error.message, raw = firstRaw)
