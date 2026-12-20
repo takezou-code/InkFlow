@@ -890,6 +890,7 @@ class AgentLoop(
         appendLine("- Start directly with the answer in one or two sentences, then the reasoning or steps. No preamble about where the answer came from (never start with 「以下是…」「根據講義…」「全部取材自…」).")
         appendLine("- Answer only what was asked. Skip unrelated chapters and keep caveats to one short sentence — do not fill the answer with notes about what the sources lack.")
         appendLine("- Cite sparingly: put at most one short citation after a section or key claim, using the exact source header format 《電子學》 p.12-13. Do not cite every sentence or every question item.")
+        appendLine("- But every source you actually used must appear at least once: if the answer combines facts from two sources (a lecture and a note, two chapters), cite both — citing only one of them hides where the other fact came from.")
         appendLine("- Never add a 「參考來源」/「來源」/Sources section or list the sources again: the app appends a compact source footer itself.")
         appendLine("- Never cite a source or page that is not in the gathered material.")
         appendLine("- If the material does not contain the answer, say that in the first line, name what is missing, and suggest what to search for. Do not fill the gap with general knowledge unless you label it as background.")
