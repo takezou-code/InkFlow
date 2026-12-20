@@ -164,6 +164,227 @@ class AiE2eSuite {
 
     // ── 執行器：與 runProjectAgent 同一條接線 ────────────────────────────
 
+    // ── 真實規模的檢索 corpus：14 份講義／文件＋3 份筆記，含干擾項與深層章節 ──
+
+    /** 一份講義／文件：多個 chunk（對應 RoomProjectCorpus 的一頁一塊切法）。 */
+    private data class DocSpec(
+        val id: Long,
+        val title: String,
+        val kind: String,
+        val chunks: List<String>
+    )
+
+    /**
+     * 15 份文件的真實書包。設計原則：
+     * - 目標事實（1.7 kHz）只在 ch2 一個地方；
+     * - **干擾項**數字相近（0.17 V／β=170／1,700 Hz／17 V），考「找對」而不是「找到像的」；
+     * - 有 6 份純雜訊（其他科目），事實埋在 6 份文件的第 5 塊（深層章節要搜到再續讀）。
+     */
+    private val realisticDocs: List<DocSpec> = listOf(
+        DocSpec(1, "電子學講義_ch1_電容", "pdf", listOf(
+            "第一章　電容。電容以電場形式儲存能量，充電時電流先大後小。",
+            "平板電容的電容量 C = εA/d；時間常數 τ = RC，充放電曲線由此決定。",
+            "電容在濾波上的應用：把脈動直流變平滑。"
+        )),
+        DocSpec(2, "電子學講義_ch2_電感與RLC", "pdf", listOf(
+            "第二章　電感。電感以磁場形式儲存能量，感抗 XL = 2πfL。",
+            "RLC 並聯電路的共振頻率是 1.7 kHz（Q 值 12），共振時阻抗最大。",
+            "串聯共振時阻抗最小；並聯與串聯的共振頻率公式相同。"
+        )),
+        DocSpec(3, "電子學講義_ch3_濾波", "pdf", listOf(
+            "第三章　濾波器。低通濾波器讓低頻通過，截止頻率 fc = 1/(2πRC)。",
+            "高通與帶通濾波的組合方式。"
+        )),
+        DocSpec(4, "電子學講義_ch4_二極體", "pdf", listOf(
+            "第四章　二極體。蕭特基二極體的順向壓降約 0.17 V，比矽二極體低。",
+            "整流電路：半波與全波。"
+        )),
+        DocSpec(5, "電子學講義_ch5_電晶體", "pdf", listOf(
+            "第五章　電晶體。雙極性電晶體的 β 值典型 170，用於放大與開關。",
+            "飽合區與截止區的操作點。"
+        )),
+        DocSpec(6, "物理筆記_波動", "md", listOf(
+            "波動複習：波速 = 波長 × 頻率。",
+            "駐波：兩端固定的弦，基頻 f1 = v/2L。",
+            "共鳴管：開管與閉管的諧音序列。",
+            "聲波在空氣中約 340 m/s；1,700 Hz 屬於高頻聲。",
+            "拍頻：兩個接近頻率疊加會產生拍。",
+            "都卜勒效應：靠近時頻率升高，公式 f' = f (v + vo) / (v - vo)；遠離則反之。"
+        )),
+        DocSpec(7, "化學講義_原子結構", "pdf", listOf(
+            "原子由質子、中子、電子組成；電子組態決定化學性質。",
+            "週期表與價電子。"
+        )),
+        DocSpec(8, "歷史講義_工業革命", "pdf", listOf(
+            "工業革命始於十八世紀的英國，蒸汽機改變了生產方式。",
+            "都市化與勞工階級的形成。"
+        )),
+        DocSpec(9, "國文摘抄", "md", listOf(
+            "「路遙知馬力，日久見人心。」——俗諺。",
+            "修辭：譬喻、轉化、對偶。"
+        )),
+        DocSpec(10, "英文單字表", "md", listOf(
+            "capacitor 電容；inductor 電感；impedance 阻抗。",
+            "resonance 共振；damping 阻尼。"
+        )),
+        DocSpec(11, "數學筆記_微積分", "md", listOf(
+            "微分：d/dx x^n = n x^(n-1)。",
+            "積分的應用：面積與位移。"
+        )),
+        DocSpec(12, "地理筆記_氣候", "md", listOf(
+            "海洋性氣候與大陸性氣候的差異。",
+            "季風的成因。"
+        )),
+        DocSpec(13, "生物筆記_神經元", "md", listOf(
+            "神經元以動作電位傳訊，突觸釋放神經傳導物質。",
+            "髓鞘加快傳導速度。"
+        )),
+        DocSpec(14, "實驗安全須知", "pdf", listOf(
+            "訊號產生器輸出電壓勿超過 17 V，避免損壞示波器輸入端。",
+            "離開實驗室前關閉電源。"
+        ))
+    )
+
+    /** Flow 筆記（另一種 corpus）：目標筆記＋兩份雜訊筆記。 */
+    private val realisticNoteDocs: List<Pair<String, List<String>>> = listOf(
+        "共振實驗筆記" to listOf(
+            "共振實驗步驟：先接好 RLC 並聯電路，訊號產生器從 100 Hz 掃到 5 kHz，" +
+                "示波器觀察電壓峰值。實測共振頻率 1.71 kHz，與理論 1.7 kHz 相符。"
+        ),
+        "課堂碎記" to listOf(
+            "老師說下次帶麵包板；助教 office hour 改到週四。"
+        ),
+        "待辦清單" to listOf(
+            "買 1/4W 電阻一包；借三用電表。"
+        )
+    )
+
+    /** 通用 contains 評分檢索（E2E 用；正式的評分在 RoomProjectCorpus／ProjectSearch）。 */
+    private class MatchProjectCorpus(private val specs: List<DocSpec>) : ProjectCorpus {
+        private val all = specs.flatMap { spec ->
+            spec.chunks.mapIndexed { idx, text -> Triple(spec, idx, text) }
+        }
+
+        override suspend fun sources(): List<ProjectSourceInfo> = specs.map {
+            ProjectSourceInfo(it.id, it.title, it.kind, it.chunks.size * 4, it.chunks.sumOf { c -> c.length })
+        }
+
+        override suspend fun search(query: String, limit: Int): List<ProjectPassage> {
+            val terms = query.split(' ', '　', '，', '、', '？').filter { it.length >= 2 }
+            return all.mapNotNull { (spec, idx, text) ->
+                val score = terms.count { it in text || it in spec.title }.toDouble()
+                if (score <= 0) null else Triple(spec, idx, score to text)
+            }.sortedByDescending { it.third.first }.take(limit).map { (spec, idx, pair) ->
+                ProjectPassage(
+                    sourceId = spec.id,
+                    title = spec.title,
+                    chunkIndex = idx,
+                    pageStart = idx * 4 + 1,
+                    pageEnd = idx * 4 + 4,
+                    heading = null,
+                    text = pair.second,
+                    score = pair.first
+                )
+            }
+        }
+
+        override suspend fun read(sourceId: Long, fromChunk: Int, count: Int): List<ProjectPassage> {
+            val spec = specs.firstOrNull { it.id == sourceId } ?: return emptyList()
+            return spec.chunks.drop(fromChunk).take(count).mapIndexed { i, text ->
+                ProjectPassage(
+                    sourceId = spec.id,
+                    title = spec.title,
+                    chunkIndex = fromChunk + i,
+                    pageStart = (fromChunk + i) * 4 + 1,
+                    pageEnd = (fromChunk + i) * 4 + 4,
+                    heading = null,
+                    text = text
+                )
+            }
+        }
+    }
+
+    private class MatchFlowCorpus(noteSpecs: List<Pair<String, List<String>>>) : FlowDocCorpus {
+        private data class Note(val id: String, val title: String, val chunks: List<String>)
+        private val notes = noteSpecs.mapIndexed { i, (title, chunks) -> Note("note-$i", title, chunks) }
+        private val all: List<Triple<Note, Int, String>> =
+            notes.flatMap { n -> n.chunks.mapIndexed { idx, text -> Triple(n, idx, text) } }
+
+        override suspend fun docs(): List<FlowDocInfo> = notes.map {
+            FlowDocInfo(it.id, it.title, it.chunks.sumOf { c -> c.length }, updatedAt = 1L)
+        }
+
+        override suspend fun search(query: String, limit: Int): List<FlowDocPassage> {
+            val terms = query.split(' ', '　', '，', '、', '？').filter { it.length >= 2 }
+            return all.mapNotNull { (note, idx, text) ->
+                val score = terms.count { it in text || it in note.title }.toDouble()
+                if (score <= 0) null else Triple(note, idx, score to text)
+            }.sortedByDescending { it.third.first }.take(limit).map { (note, idx, pair) ->
+                FlowDocPassage(note.id, note.title, idx, text = pair.second, score = pair.first)
+            }
+        }
+
+        override suspend fun read(docId: String, fromChunk: Int, count: Int): List<FlowDocPassage> {
+            val note = notes.firstOrNull { it.id == docId } ?: return emptyList()
+            return note.chunks.drop(fromChunk).take(count).mapIndexed { i, text ->
+                FlowDocPassage(note.id, note.title, fromChunk + i, text = text)
+            }
+        }
+    }
+
+    /** 與 [runAgent] 同接線，但換成真實規模的 corpus。 */
+    private suspend fun runAgentOnRealisticCorpus(
+        cfg: LocalAiConfig,
+        instruction: String,
+        document: String,
+        documentAttached: Boolean = true
+    ): RunReport {
+        val started = System.currentTimeMillis()
+        var proposed = ProposedEditsState()
+        var newDoc: NewFlowDoc? = null
+        var refusedRepeats = 0
+        val openDoc = OpenDocument("電子學筆記", document.length) { offset, length ->
+            if (offset >= document.length) "" else document.substring(offset, (offset + length).coerceAtMost(document.length))
+        }
+        val writeTools = if (documentAttached) {
+            projectWriteTools(
+                editSink = { edits ->
+                    val merged = mergeProposedEdits(document, proposed, edits)
+                    proposed = merged.state
+                    merged.error
+                },
+                docSink = { draft ->
+                    newDoc = draft
+                    null
+                },
+                openDocument = openDoc
+            )
+        } else {
+            emptyList()
+        }
+        val outcome = AgentLoop(
+            provider = OpenAiAgentProvider(cfg),
+            tools = projectReadTools(MatchProjectCorpus(realisticDocs)) +
+                flowDocReadTools(MatchFlowCorpus(realisticNoteDocs)) +
+                writeTools,
+            maxSteps = 10,
+            maxToolCalls = 12,
+            answerMode = true
+        ).run(
+            AgentGoal(
+                instruction = instruction,
+                documentName = "電子學筆記",
+                documentText = if (documentAttached) document.take(1_600) else "",
+                documentAttached = documentAttached
+            )
+        ) { step ->
+            if (step is AgentStep.ToolOutcome && !step.ok && step.summary.contains("已執行過")) {
+                refusedRepeats++
+            }
+        }
+        return RunReport(outcome, proposed, newDoc, refusedRepeats, System.currentTimeMillis() - started)
+    }
+
     private data class RunReport(
         val outcome: AgentOutcome,
         val state: ProposedEditsState,
@@ -350,5 +571,96 @@ class AiE2eSuite {
             draft.markdown.length > 80
         )
         assertEfficient("新文件提案", report)
+    }
+
+    // ── 真實規模檢索：15 份文件、干擾項、深層章節 ─────────────────────────
+
+    @Test
+    fun `E2E 檢索15份文件 - 干擾項中找對共振頻率與實測值`() = runBlocking {
+        // 干擾項：0.17 V／β=170／1,700 Hz／17 V 都在 corpus 裡；
+        // 目標只有 ch2 的 1.7 kHz（理論）與《共振實驗筆記》的 1.71 kHz（實測）。
+        val cfg = requireConfig()
+        val report = runAgentOnRealisticCorpus(
+            cfg,
+            "專案裡的講義說 RLC 並聯電路的共振頻率是多少？筆記《共振實驗筆記》裡的實測值又是多少？" +
+                "請分別引用來源（講義與筆記）回答。",
+            document = "# 電子學筆記\n\n（問題與目前文件內容無關。）",
+            documentAttached = true
+        )
+        requireNoFailure("檢索干擾項", report)
+        val answer = report.outcome.answer
+        assertNotNull("檢索干擾項：answer 模式應有回答", answer)
+        assertTrue(
+            "檢索干擾項：回答應含理論值 1.7 kHz：${answer!!.markdown.take(200)}",
+            answer.markdown.contains("1.7") && answer.markdown.contains("kHz")
+        )
+        assertTrue(
+            "檢索干擾項：回答應含筆記實測值 1.71：${answer.markdown.take(300)}",
+            answer.markdown.contains("1.71")
+        )
+        assertTrue(
+            "檢索干擾項：引用應含講義（RLC/ch2）：${answer.citations}",
+            answer.citations.any { it.contains("RLC") || it.contains("電子學講義") }
+        )
+        assertTrue(
+            "檢索干擾項：引用應含《共振實驗筆記》：${answer.citations}",
+            answer.citations.any { it.contains("共振實驗筆記") }
+        )
+        assertEfficient("檢索干擾項", report)
+    }
+
+    @Test
+    fun `E2E 檢索深層章節 - 搜到之後續讀到第6塊`() = runBlocking {
+        // 都卜勒公式埋在《物理筆記_波動》第 6 塊（0 起算第 5）——搜尋命中後要續讀才看得到全文。
+        val cfg = requireConfig()
+        val report = runAgentOnRealisticCorpus(
+            cfg,
+            "物理筆記裡的都卜勒效應公式是怎麼寫的？請引用來源回答。",
+            document = "# 電子學筆記\n\n（問題與目前文件內容無關。）",
+            documentAttached = true
+        )
+        requireNoFailure("深層章節", report)
+        val answer = report.outcome.answer
+        assertNotNull("深層章節：answer 模式應有回答", answer)
+        assertTrue(
+            "深層章節：回答應提到都卜勒：${answer!!.markdown.take(160)}",
+            answer.markdown.contains("都卜勒")
+        )
+        assertTrue(
+            "深層章節：回答應含公式（v + v…，模型可能把 vo 寫成 v₀）：${answer.markdown.take(300)}",
+            answer.markdown.contains("v + v")
+        )
+        assertTrue(
+            "深層章節：引用應含物理筆記：${answer.citations}",
+            answer.citations.any { it.contains("物理筆記") }
+        )
+        assertEfficient("深層章節", report)
+    }
+
+    @Test
+    fun `E2E 檢索後編輯 - 從講義取材提案且通過驗證`() = runBlocking {
+        // 完整真實流程：先在 15 份文件裡檢索，再對「目前文件」提出編輯。
+        val doc = "# 電子學筆記\n\n共振實驗前先檢查接線。\n"
+        val cfg = requireConfig()
+        val report = runAgentOnRealisticCorpus(
+            cfg,
+            "從講義裡找出 RLC 並聯共振的說法，把重點（共振頻率與 Q 值）加進目前文件" +
+                "「共振實驗前先檢查接線。」那一段後面，用 propose_edit 提出（SEARCH 逐字複製原文）。",
+            document = doc
+        )
+        requireNoFailure("檢索後編輯", report)
+        assertTrue("檢索後編輯：應有編輯提案（edits=${report.state.edits.size}）", report.state.edits.isNotEmpty())
+        assertEquals(
+            "檢索後編輯：提案必須通過正式驗證：" +
+                "${validateSuggestedEdits(doc, report.state.edits)}",
+            null,
+            validateSuggestedEdits(doc, report.state.edits)
+        )
+        assertTrue(
+            "檢索後編輯：REPLACE 應含講義檢索到的 1.7 kHz／Q 值：" +
+                "${report.state.edits.firstOrNull()?.replace?.take(120)}",
+            report.state.edits.any { it.replace.contains("1.7") && it.replace.contains("Q") }
+        )
+        assertEfficient("檢索後編輯", report)
     }
 }
