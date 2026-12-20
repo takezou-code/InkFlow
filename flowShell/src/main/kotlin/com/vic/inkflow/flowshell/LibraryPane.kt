@@ -40,11 +40,8 @@ fun LibraryPane(
     val clientHolder = remember { arrayOfNulls<org.cef.CefClient>(1) }
     val routerHolder = remember { arrayOfNulls<CefMessageRouter>(1) }
 
-    val bundleFile = {
-        val cacheDir = File(FlowDb.inkflowDir, "webcache")
-        WebBundle.extract(cacheDir)
-        File(cacheDir, "library.html")
-    }.invoke()
+    // bundle 由 ShellApp 在背景解好（WebBundle.extract），這裡只讀。
+    val bundleFile = File(File(FlowDb.inkflowDir, "webcache"), "library.html")
     val isDark = isDarkTheme
     val navParam = System.getenv("INKFLOW_TEST_NAV")?.let { "&nav=$it" } ?: ""
     val url = "file:///${bundleFile.absolutePath.replace('\\', '/')}?theme=${if (isDark) "dark" else "light"}" +

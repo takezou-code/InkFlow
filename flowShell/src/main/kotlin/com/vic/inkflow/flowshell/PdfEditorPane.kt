@@ -56,11 +56,8 @@ fun PdfEditorPane(
     val routerHolder = remember { arrayOfNulls<CefMessageRouter>(1) }
     val jpxWarnCount = remember { intArrayOf(0) }
 
-    val bundleFile = remember {
-        val cacheDir = File(FlowDb.inkflowDir, "webcache")
-        WebBundle.extract(cacheDir) // cmaps／standard_fonts 必須一起解，CJK 文字層才不亂碼
-        File(cacheDir, "pdf.html")
-    }
+    // bundle 由 ShellApp 在背景解好（WebBundle.extract），這裡只讀。
+    val bundleFile = remember { File(File(FlowDb.inkflowDir, "webcache"), "pdf.html") }
     val url = remember(docUri, isDarkTheme, settings) {
         val base = "file:///" + bundleFile.absolutePath.replace('\\', '/')
         "$base?docUri=${java.net.URLEncoder.encode(docUri, Charsets.UTF_8)}&theme=${if (isDarkTheme) "dark" else "light"}&penWidth=${settings.penWidth}&fastEraser=${settings.fastEraser}&autoSwitchBack=${settings.autoSwitchBack}&pressureTaper=${settings.pressureTaper}&fingerOffsetX=${settings.fingerOffsetX}&fingerOffsetY=${settings.fingerOffsetY}&hlColor=${java.net.URLEncoder.encode(settings.highlighterColor, Charsets.UTF_8)}&hlWidth=${settings.highlighterWidth}&accent=${java.net.URLEncoder.encode(settings.accentColor, Charsets.UTF_8)}&palette=${java.net.URLEncoder.encode(settings.paletteCsv, Charsets.UTF_8)}&velocityWidth=${settings.velocityWidth}&$tokens"
@@ -82,7 +79,7 @@ fun PdfEditorPane(
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
-            modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp),
+            modifier = Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             // 不再放返回鍵：分頁列就是導航（關分頁＝返回）。
@@ -95,11 +92,14 @@ fun PdfEditorPane(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            OutlinedButton(onClick = { browserHolder[0]?.executeJavaScript("window.sendPageToAi&&window.sendPageToAi()", url, 0) }) { Text("送 AI") }
+            InkButton(
+                onClick = { browserHolder[0]?.executeJavaScript("window.sendPageToAi&&window.sendPageToAi()", url, 0) },
+                kind = InkButtonKind.Ghost
+            ) { Text("送 AI") }
             Spacer(Modifier.width(6.dp))
-            OutlinedButton(onClick = onOpenCalc) { Text("計算機") }
+            InkButton(onClick = onOpenCalc, kind = InkButtonKind.Ghost) { Text("計算機") }
             Spacer(Modifier.width(6.dp))
-            OutlinedButton(onClick = { browserHolder[0]?.print() }) {
+            InkButton(onClick = { browserHolder[0]?.print() }, kind = InkButtonKind.Ghost) {
                 Icon(Icons.Filled.Print, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("列印")

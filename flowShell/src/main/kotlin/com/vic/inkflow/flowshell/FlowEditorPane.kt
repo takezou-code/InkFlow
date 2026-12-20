@@ -73,11 +73,8 @@ fun FlowEditorPane(
         title = withContext(Dispatchers.IO) { db.io { repository.getById(docId)?.title } } ?: "Flow 文件"
     }
 
-    val bundleFile = remember {
-        val cacheDir = File(FlowDb.inkflowDir, "webcache")
-        WebBundle.extract(cacheDir) // 連 cmaps／standard_fonts 一起解（PDF.js 用相對路徑抓）
-        File(cacheDir, "index.html")
-    }
+    // bundle 由 ShellApp 在背景解好（WebBundle.extract），這裡只讀。
+    val bundleFile = remember { File(File(FlowDb.inkflowDir, "webcache"), "index.html") }
     val url = remember(docId, isDarkTheme, settings) {
         val base = "file:///" + bundleFile.absolutePath.replace('\\', '/')
         "$base?docId=${java.net.URLEncoder.encode(docId, Charsets.UTF_8)}&theme=${if (isDarkTheme) "dark" else "light"}&mode=write&penWidth=${settings.penWidth}&fastEraser=${settings.fastEraser}&autoSwitchBack=${settings.autoSwitchBack}&pressureTaper=${settings.pressureTaper}&fingerOffsetX=${settings.fingerOffsetX}&fingerOffsetY=${settings.fingerOffsetY}&hlColor=${java.net.URLEncoder.encode(settings.highlighterColor, Charsets.UTF_8)}&hlWidth=${settings.highlighterWidth}&accent=${java.net.URLEncoder.encode(settings.accentColor, Charsets.UTF_8)}&palette=${java.net.URLEncoder.encode(settings.paletteCsv, Charsets.UTF_8)}&velocityWidth=${settings.velocityWidth}&$tokens"
@@ -105,7 +102,7 @@ fun FlowEditorPane(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp)
+                .height(40.dp)
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -120,8 +117,9 @@ fun FlowEditorPane(
                 modifier = Modifier.weight(1f)
             )
             // JCEF 聚焦時 Compose 收不到鍵盤事件 → 列印這種動作要用殼層按鈕觸發
-            OutlinedButton(
-                onClick = { browserHolder[0]?.print() }
+            InkButton(
+                onClick = { browserHolder[0]?.print() },
+                kind = InkButtonKind.Ghost
             ) {
                 Icon(Icons.Filled.Print, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))

@@ -286,6 +286,20 @@ private fun FrameWindowScope.ShellApp(
     LaunchedEffect(Unit) {
         DebugLog.w("Perf", "window composed (since process start ${System.currentTimeMillis() - processStart}ms)")
     }
+
+    // webui bundle 只解一次，而且在背景：以前每個分頁建立時都在 UI 執行緒重解整個 jar，
+    // 就是「點一下畫面白掉、卡住」的來源。
+    var bundleReady by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        val started = System.currentTimeMillis()
+        bundleReady = withContext(Dispatchers.IO) {
+            runCatching { WebBundle.extract(File(FlowDb.inkflowDir, "webcache")) }.isSuccess
+        }
+        DebugLog.w(
+            "Perf",
+            "web bundle ready=$bundleReady in ${System.currentTimeMillis() - started}ms"
+        )
+    }
     // 關閉未存檔分頁前的確認（原生對話框，不用 web 的 beforeunload）。
     var pendingClose by remember { mutableStateOf<String?>(null) }
     // 原生側欄 → 書庫網頁內頁（home／folders／favorites／trash）。
@@ -781,6 +795,7 @@ private fun FrameWindowScope.ShellApp(
                             settingsStore = settingsStore,
                             tokens = tokens,
                             cefReady = cefReady,
+                            bundleReady = bundleReady,
                             cefError = cefError,
                             onRetryCef = { cefAttempt++ },
                             secondaryId = workspace.secondaryTabId,
@@ -987,6 +1002,7 @@ private fun TabHost(
     settingsStore: SettingsStore,
     tokens: String,
     cefReady: Boolean,
+    bundleReady: Boolean,
     cefError: String?,
     onRetryCef: () -> Unit,
     onOpenDoc: (String, String) -> Unit,
@@ -1006,7 +1022,7 @@ private fun TabHost(
 ) {
     val paneArgs = PaneArgs(
         visited, rpc, repository, pdfRepository, serialDb, isDarkTheme, settings,
-        settingsStore, tokens, cefReady, cefError, onRetryCef, onOpenDoc, onOpenSettings,
+        settingsStore, tokens, cefReady, bundleReady, cefError, onRetryCef, onOpenDoc, onOpenSettings,
         onToggleTheme, onOpenCalc, onCloseTab, libraryNav, onLibraryNavConsumed,
         aiPrompt, aiReply, onSettingsChanged, onRestore, pdfStrokes, pdfAnnotations, onToast
     )
@@ -1094,6 +1110,7 @@ private class PaneArgs(
     val settingsStore: SettingsStore,
     val tokens: String,
     val cefReady: Boolean,
+    val bundleReady: Boolean,
     val cefError: String?,
     val onRetryCef: () -> Unit,
     val onOpenDoc: (String, String) -> Unit,
@@ -1121,7 +1138,7 @@ private fun TabPane(tab: WorkspaceTab, visible: Boolean, args: PaneArgs) {
                 TabKind.LIBRARY, TabKind.FLOW, TabKind.PDF, TabKind.AI -> true
                 else -> false
             }
-            if (needsCef && !args.cefReady) {
+            if (needsCef && (!args.cefReady || !args.bundleReady)) {
                 WebLoading(args.cefError, args.onRetryCef)
             } else when (tab.kind) {
                 // 整個面板留給 AI 網頁：沒有原生按鈕、沒有提示詞注入。
