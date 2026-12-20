@@ -620,20 +620,30 @@ internal fun FlowDocGridCard(
 @Composable
 private fun rememberFlowPreview(flowId: String, markdown: String, updatedAt: Long): Bitmap? {
     val preview by produceState<Bitmap?>(initialValue = null, flowId, updatedAt, markdown) {
-        value = withContext(Dispatchers.Default) { renderFlowPreviewBitmap(markdown) }
+        // 縮圖只是裝飾：任何解析/繪圖失敗都回 null 顯示文件圖示，絕不能讓主畫面崩潰。
+        value = withContext(Dispatchers.Default) {
+            runCatching { renderFlowPreviewBitmap(markdown) }.getOrNull()
+        }
     }
     return preview
 }
 
+private val flowCodeFenceRegex = Regex("```[\\s\\S]*?```")
+private val flowImageRegex = Regex("!\\[[^\\]]*\\]\\([^)]*\\)")
+private val flowLinkRegex = Regex("\\[([^\\]]*)\\]\\([^)]*\\)")
+private val flowHeadingRegex = Regex("(?m)^#{1,6}\\s*")
+private val flowMarkupCharsRegex = Regex("[*_~>#-]")
+private val flowSpacesRegex = Regex("\\s+")
+
 private fun renderFlowPreviewBitmap(markdown: String): Bitmap? {
     val text = markdown
-        .replace(Regex("`[\\s\\S]*?`"), " ")
-        .replace(Regex("([^]*)"), "")
-        .replace(Regex("!\\[[^\\]]*\\]\\([^)]*\\)"), " ")
-        .replace(Regex("\\[([^\\]]*)\\]\\([^)]*\\)"), "")
-        .replace(Regex("(?m)^#{1,6}\\s*"), "")
-        .replace(Regex("[*_~>#-]"), " ")
-        .replace(Regex("\\s+"), " ")
+        .replace(flowCodeFenceRegex, " ")
+        .replace("`", "")
+        .replace(flowImageRegex, " ")
+        .replace(flowLinkRegex) { it.groupValues[1] }
+        .replace(flowHeadingRegex, "")
+        .replace(flowMarkupCharsRegex, " ")
+        .replace(flowSpacesRegex, " ")
         .trim()
         .take(220)
     if (text.isBlank()) return null
