@@ -26,7 +26,7 @@ class AgentLoopTest {
         fun enqueue(response: LlmResponse) {
             answers += response
         }
-        override suspend fun complete(request: LlmRequest): LlmResponse {
+        override suspend fun complete(request: LlmRequest, onReasoningDelta: (String) -> Unit): LlmResponse {
             requests += request
             return answers.getOrElse(requests.size - 1) { LlmResponse(text = "") }
         }

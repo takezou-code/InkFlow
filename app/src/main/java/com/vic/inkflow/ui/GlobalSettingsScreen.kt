@@ -215,6 +215,8 @@ fun GlobalSettingsScreen(
     var nvidiaKeyInput by remember {
         mutableStateOf(prefs.getAiSecret(KEY_NVIDIA_API_KEY))
     }
+    // 思考強度：預設不送（相容性最穩）；qwen4 這類思考模型可設 low/medium 明顯加快。
+    var nvidiaEffort by remember { mutableStateOf(readNvidiaReasoningEffort(prefs)) }
     // NVIDIA 模型清單：連上 endpoint 後自動判斷有哪些模型可選（進頁面時 key 已存就拉一次；
     // 打字填 key 時不逐字拉——會撞 40 RPM 上限，改由按鈕手動拉）。
     var nvidiaModels by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -874,6 +876,24 @@ fun GlobalSettingsScreen(
                                 }
                             }
                         }
+                    }
+                    Text(
+                        text = "思考強度（越低越快；不送＝交給模型預設，qwen4 常會想很久）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp)
+                    )
+                    Box(modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp)) {
+                        GlassSegmentedBar(
+                            options = NVIDIA_REASONING_EFFORT_OPTIONS.map { it.second },
+                            selectedIndex = NVIDIA_REASONING_EFFORT_OPTIONS
+                                .indexOfFirst { it.first == nvidiaEffort }.coerceAtLeast(0),
+                            onSelect = { idx ->
+                                nvidiaEffort = NVIDIA_REASONING_EFFORT_OPTIONS[idx].first
+                                prefs.edit().putString(KEY_NVIDIA_EFFORT, nvidiaEffort).apply()
+                            },
+                            isDark = isDarkSettings
+                        )
                     }
                     // 講義概覽快篩站台：整批分類/摘要（逐份摘要＋概覽合成）走哪一站。
                     Row(

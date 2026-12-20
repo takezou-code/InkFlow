@@ -209,6 +209,8 @@ internal fun agentStepLabel(step: AgentStep): String = when (step) {
     // 模型自身的思考：整段原樣進逐字稿（webui 活動卡摺疊顯示），不截斷——
     // 使用者要看的就是思考過程；太長由卡片自己收合。
     is AgentStep.Thought -> step.text.trim()
+    // 串流中的思考片段：由面板直接接去 append（不是一步動作），不進步驟列。
+    is AgentStep.ThoughtDelta -> ""
     is AgentStep.ToolCall -> when (step.tool) {
         "project_list" -> "▸ 查看講義清單"
         "project_search" -> {

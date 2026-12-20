@@ -161,7 +161,8 @@ internal fun LocalAiPanel(
         /** true＝目前文件有帶入（可能是空的），agent 才可以對它提案修改。 */
         documentAttached: Boolean,
         history: String,
-        onProgress: (String) -> Unit
+        onProgress: (String) -> Unit,
+        onReasoningDelta: (String) -> Unit
     ) -> ProjectAgentResult)? = null,
     /** M5b-2：建立 agent 草擬的新文件（回傳錯誤訊息；null＝成功）。 */
     onCreateDoc: (suspend (title: String, markdown: String) -> String?)? = null,
@@ -414,13 +415,19 @@ internal fun LocalAiPanel(
                         config,
                         docForAgent,
                         docAttached,
-                        historyForAgent
-                    ) { label ->
-                        // 進度不再寫狀態小字：每一步直接進逐字稿的步驟列，使用者看得到真實動作。
-                        reasoning.appendLine(label)
-                        push(force = true)
-                        AiRunService.update(context, runTitle, aiPhaseText(label))
-                    }
+                        historyForAgent,
+                        { label ->
+                            // 進度不再寫狀態小字：每一步直接進逐字稿的步驟列，使用者看得到真實動作。
+                            reasoning.appendLine(label)
+                            push(force = true)
+                            AiRunService.update(context, runTitle, aiPhaseText(label))
+                        },
+                        { delta ->
+                            // 思考串流：邊到邊接，不加換行（模型自己會送分段）。
+                            reasoning.append(delta)
+                            push()
+                        }
+                    )
                     val doneIndex = placeholderIndex()
                     val hasProposals = result.edits.isNotEmpty() || result.newDoc != null
                     // 提案成功但回答 compose 失敗時，runProjectAgent 會回中性 markdown＋failure；

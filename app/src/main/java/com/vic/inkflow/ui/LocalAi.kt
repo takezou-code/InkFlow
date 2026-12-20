@@ -68,6 +68,7 @@ val LEGACY_DEFAULT_LOCAL_AI_MODELS: Set<String> = setOf(
 /** NVIDIA NIM 雲端端點（OpenAI 相容、Bearer `nvapi-` key）：與本地 Basalt 走同一條客戶端，設定存自己一格。 */
 const val KEY_NVIDIA_API_KEY = "nvidia_api_key"
 const val KEY_NVIDIA_MODEL = "nvidia_model"
+const val KEY_NVIDIA_EFFORT = "nvidia_reasoning_effort"
 const val NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
 
 /** NVIDIA 站預設模型：支援 function calling 與結構化輸出（agent 讀筆記 compose 階段需要後者）。 */
@@ -342,11 +343,22 @@ data class LocalAiConfig(
     }
 }
 
+/** NVIDIA 站可選的思考強度；預設不送（相容性最穩，沿用舊行為）。 */
+val NVIDIA_REASONING_EFFORT_OPTIONS: List<Pair<String, String>> = listOf(
+    "" to "不送（預設）",
+    "low" to "low",
+    "medium" to "medium",
+    "high" to "high"
+)
+
+fun readNvidiaReasoningEffort(prefs: SharedPreferences): String =
+    prefs.getString(KEY_NVIDIA_EFFORT, "")?.takeIf { v -> NVIDIA_REASONING_EFFORT_OPTIONS.any { it.first == v } } ?: ""
+
 /**
- * NVIDIA 站的設定：endpoint 固定、思考強度永遠空白（不送）。
+ * NVIDIA 站的設定：endpoint 固定。
  *
- * `reasoning_effort` 不送是刻意的：Basalt 會忽略它，但 NVIDIA 的後端（vLLM）對不認得的
- * 參數可能直接 400，送了沒有好處。要思考就選支援思考的模型，在面板的模型選單裡切。
+ * `reasoning_effort` 預設不送（空白）以維持相容性：部分後端對不認得的參數會 400。
+ * 使用者在設定頁選了才送（見 [KEY_NVIDIA_EFFORT]）。
  */
 fun nvidiaLocalAiConfig(prefs: SharedPreferences): LocalAiConfig = LocalAiConfig(
     baseUrl = NVIDIA_BASE_URL,
@@ -355,7 +367,7 @@ fun nvidiaLocalAiConfig(prefs: SharedPreferences): LocalAiConfig = LocalAiConfig
         ?.trim()
         ?: DEFAULT_NVIDIA_MODEL,
     apiKey = prefs.getAiSecret(KEY_NVIDIA_API_KEY).trim(),
-    reasoningEffort = ""
+    reasoningEffort = readNvidiaReasoningEffort(prefs)
 )
 
 /** 抽屜循環裡 NVIDIA 這一站存不存在：以 key 為準（模型有預設值，填了 key 就有這一站）。 */

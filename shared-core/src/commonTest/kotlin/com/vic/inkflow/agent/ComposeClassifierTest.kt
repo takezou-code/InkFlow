@@ -8,7 +8,7 @@ class ComposeClassifierTest {
 
     private class ScriptedProvider(private val answer: LlmResponse) : AgentProvider {
         val requests = mutableListOf<LlmRequest>()
-        override suspend fun complete(request: LlmRequest): LlmResponse {
+        override suspend fun complete(request: LlmRequest, onReasoningDelta: (String) -> Unit): LlmResponse {
             requests += request
             return answer
         }

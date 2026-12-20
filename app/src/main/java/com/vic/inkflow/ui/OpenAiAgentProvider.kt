@@ -38,7 +38,7 @@ class OpenAiAgentProvider(private val config: LocalAiConfig) : AgentProvider {
     // Basalt 已驗證；指向不支援的端點時 gather 第一輪就會以 LlmError 回來，迴圈會停下並回報。
     override val supportsToolCalls: Boolean = true
 
-    override suspend fun complete(request: LlmRequest): LlmResponse = withContext(Dispatchers.IO) {
+    override suspend fun complete(request: LlmRequest, onReasoningDelta: (String) -> Unit): LlmResponse = withContext(Dispatchers.IO) {
         if (!config.ready) {
             return@withContext LlmResponse(
                 text = "",
@@ -68,14 +68,16 @@ class OpenAiAgentProvider(private val config: LocalAiConfig) : AgentProvider {
         // 8192；真的還被截斷就在同一個 HTTP 成功路徑把額度加倍重送（上限 16384），
         // 不消耗 HTTP 失敗重試次數。
         var budget = request.maxTokens ?: defaultAgentMaxTokens(request)
-        var body = buildAgentRequestBody(config, request.copy(maxTokens = budget))
         var budgetRetries = 0
         var attempt = 0
         var lastFailure: LlmResponse? = null
+        // 先試串流（思考邊到邊顯示）；端點不認 stream 就自動退回整包，不讓相容性變差。
+        var useStream = true
         while (attempt < MAX_ATTEMPTS) {
             attempt++
+            val body = buildAgentRequestBody(config, request.copy(maxTokens = budget), stream = useStream)
             val outcome = try {
-                postOnce(body)
+                postOnce(body, onReasoningDelta, useStream)
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -98,16 +100,16 @@ class OpenAiAgentProvider(private val config: LocalAiConfig) : AgentProvider {
             }
 
             if (outcome.code in 200..299) {
-                val response = parseAgentResponse(outcome.body)
-                val finish = finishReasonOf(outcome.body)
-                if (finish == "length" && response.error == null &&
+                val response = outcome.streamedResponse ?: parseAgentResponse(outcome.body)
+                val finish = outcome.finishReason ?: finishReasonOf(outcome.body)
+                val effectiveFinish = finish
+                if (effectiveFinish == "length" && response.error == null &&
                     budget < AGENT_OUTPUT_MAX_TOKENS && budgetRetries < MAX_BUDGET_RETRIES
                 ) {
                     val next = (budget * 2).coerceAtMost(AGENT_OUTPUT_MAX_TOKENS)
                     Log.w(TAG, "agent reply truncated at max_tokens=$budget, retry with $next")
                     budget = next
                     budgetRetries++
-                    body = buildAgentRequestBody(config, request.copy(maxTokens = budget))
                     // 不是 HTTP 失敗，不消耗重試次數。
                     attempt--
                     continue
@@ -118,6 +120,14 @@ class OpenAiAgentProvider(private val config: LocalAiConfig) : AgentProvider {
                         "error=${response.error?.kind} attempt=$attempt maxTokens=$budget"
                 )
                 return@withContext response
+            }
+
+            // 串流被端點拒絕（有些後端不支援 stream＋tools）：改整包再送一次，不算失敗。
+            if (useStream && (outcome.code == 400 || outcome.code == 422)) {
+                Log.w(TAG, "agent stream rejected (${outcome.code}), retry non-streaming")
+                useStream = false
+                attempt--
+                continue
             }
 
             val detail = LocalAiClient.errorSuffix(outcome.body)
@@ -144,7 +154,11 @@ class OpenAiAgentProvider(private val config: LocalAiConfig) : AgentProvider {
     }
 
     /** One HTTP round trip, with the cancellation hook that unblocks a stuck read. */
-    private suspend fun postOnce(body: String): HttpOutcome {
+    private suspend fun postOnce(
+        body: String,
+        onReasoningDelta: (String) -> Unit,
+        stream: Boolean
+    ): HttpOutcome {
         var opened: HttpURLConnection? = null
         try {
             val conn = LocalAiClient.open(config, "/chat/completions", "POST")
@@ -156,16 +170,141 @@ class OpenAiAgentProvider(private val config: LocalAiConfig) : AgentProvider {
             conn.outputStream.use { it.write(body.toByteArray(StandardCharsets.UTF_8)) }
 
             val code = conn.responseCode
-            val text = LocalAiClient.readAll(
-                if (code in 200..299) conn.inputStream else conn.errorStream
-            )
             val retryAfter = conn.getHeaderField("Retry-After")
                 ?.trim()
                 ?.toIntOrNull()
-            return HttpOutcome(code, text, retryAfter)
+            if (code !in 200..299) {
+                val text = LocalAiClient.readAll(conn.errorStream)
+                return HttpOutcome(code, text, retryAfter)
+            }
+            if (!stream) {
+                return HttpOutcome(code, LocalAiClient.readAll(conn.inputStream), retryAfter)
+            }
+            return readStreamingBody(code, conn, retryAfter, onReasoningDelta)
         } finally {
             runCatching { opened?.disconnect() }
         }
+    }
+
+    /**
+     * 讀 SSE 串流：思考（reasoning_content）邊到邊回呼，正文/tool_calls 累積成
+     * 一般 [LlmResponse]，讓上層迴圈完全不用改。
+     *
+     * 有些端點不認 stream、直接回一整包 JSON：第一個非空行不是 `data:` 時整包
+     * 交回去當普通回應解析（見 [HttpOutcome.body]），相容性不受影響。
+     */
+    private fun readStreamingBody(
+        code: Int,
+        conn: HttpURLConnection,
+        retryAfter: Int?,
+        onReasoningDelta: (String) -> Unit
+    ): HttpOutcome {
+        val content = StringBuilder()
+        val reasoning = StringBuilder()
+        val calls = LinkedHashMap<Int, ToolCallBuilder>()
+        var finishReason: String? = null
+        var usage: LlmUsage? = null
+        var sawSse = false
+        val raw = StringBuilder()
+
+        conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { reader ->
+            while (true) {
+                val line = reader.readLine() ?: break
+                if (!sawSse) {
+                    if (line.isBlank()) continue
+                    if (!line.startsWith("data:")) {
+                        // 不是 SSE：把目前讀到的（含這行）整包交回去。
+                        raw.append(line).append('\n')
+                        raw.append(reader.readText())
+                        return HttpOutcome(code, raw.toString(), retryAfter)
+                    }
+                    sawSse = true
+                }
+                if (!line.startsWith("data:")) continue
+                val payload = line.substring(5).trim()
+                if (payload.isEmpty() || payload == "[DONE]") continue
+                val chunk = runCatching { JsonParser.parseString(payload).asJsonObject }.getOrNull()
+                    ?: continue
+                runCatching {
+                    chunk.getAsJsonObject("usage")?.let { u ->
+                        usage = LlmUsage(
+                            promptTokens = u.get("prompt_tokens")?.takeIf { it.isJsonPrimitive }?.asInt,
+                            completionTokens = u.get("completion_tokens")?.takeIf { it.isJsonPrimitive }?.asInt
+                        )
+                    }
+                }
+                val choice = runCatching {
+                    chunk.getAsJsonArray("choices")?.firstOrNull()?.asJsonObject
+                }.getOrNull() ?: continue
+                choice.get("finish_reason")?.takeIf { it.isJsonPrimitive }?.asString
+                    ?.let { finishReason = it }
+                val delta = runCatching {
+                    choice.getAsJsonObject("delta") ?: choice.getAsJsonObject("message")
+                }.getOrNull() ?: continue
+
+                val think = delta.get("reasoning_content")
+                    ?.takeIf { it.isJsonPrimitive }
+                    ?.let { runCatching { it.asString }.getOrNull() }
+                    .orEmpty()
+                if (think.isNotEmpty()) {
+                    reasoning.append(think)
+                    onReasoningDelta(think)
+                }
+                delta.get("content")?.takeIf { it.isJsonPrimitive }?.let {
+                    content.append(runCatching { it.asString }.getOrNull().orEmpty())
+                }
+                delta.getAsJsonArray("tool_calls")?.forEach { element ->
+                    val call = runCatching { element.asJsonObject }.getOrNull() ?: return@forEach
+                    val index = call.get("index")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
+                    val builder = calls.getOrPut(index) { ToolCallBuilder() }
+                    call.get("id")?.takeIf { it.isJsonPrimitive }?.asString
+                        ?.takeIf { it.isNotBlank() }?.let { builder.id = it }
+                    call.getAsJsonObject("function")?.let { fn ->
+                        fn.get("name")?.takeIf { it.isJsonPrimitive }?.asString
+                            ?.takeIf { it.isNotBlank() }?.let { builder.name = it }
+                        fn.get("arguments")?.let { args ->
+                            when {
+                                args.isJsonNull -> Unit
+                                args.isJsonPrimitive -> builder.arguments.append(args.asString)
+                                else -> builder.arguments.append(args.toString())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!sawSse) {
+            // 空回應（沒有 data: 也沒有內容）：交給上層當一般（壞）回應處理。
+            return HttpOutcome(code, raw.toString(), retryAfter)
+        }
+
+        val toolCalls = calls.toSortedMap().values.mapNotNull { builder ->
+            val name = builder.name.trim()
+            if (name.isBlank()) null else LlmToolCall(
+                id = builder.id,
+                name = name,
+                argumentsJson = builder.arguments.toString().ifBlank { "{}" }
+            )
+        }
+        val response = LlmResponse(
+            text = content.toString(),
+            usage = usage,
+            toolCalls = toolCalls,
+            reasoning = reasoning.toString().takeIf { it.isNotBlank() }
+        )
+        Log.i(
+            TAG,
+            "parse finish=$finishReason reasoningChars=${reasoning.length} " +
+                "contentChars=${content.length} streamed=true"
+        )
+        return HttpOutcome(code, "", retryAfter, response, finishReason)
+    }
+
+    private class ToolCallBuilder {
+        var id: String = ""
+        var name: String = ""
+        val arguments = StringBuilder()
     }
 
     private fun isRetryableStatus(code: Int): Boolean = code == 429 || code in 500..599
@@ -195,7 +334,10 @@ class OpenAiAgentProvider(private val config: LocalAiConfig) : AgentProvider {
     private data class HttpOutcome(
         val code: Int,
         val body: String,
-        val retryAfterSeconds: Int?
+        val retryAfterSeconds: Int?,
+        /** 串流已解析好的回應；非串流或非 SSE 回應為 null，改由 [body] 解析。 */
+        val streamedResponse: LlmResponse? = null,
+        val finishReason: String? = null
     )
 
     private companion object {
@@ -244,10 +386,14 @@ internal fun retryDelayMs(attempt: Int, retryAfterSeconds: Int?): Long {
  *   schema 文件本身就是迴圈給的 JSON Schema，解析不進去就送空物件，靠提示詞與驗證兜底。
  * - `parameters` 同理：解析 `parametersJson`，失敗送空物件（工具那側會以 schema 不符回報）。
  */
-internal fun buildAgentRequestBody(config: LocalAiConfig, request: LlmRequest): String {
+internal fun buildAgentRequestBody(
+    config: LocalAiConfig,
+    request: LlmRequest,
+    stream: Boolean = true
+): String {
     val root = JsonObject()
     root.addProperty("model", config.model)
-    root.addProperty("stream", false)
+    root.addProperty("stream", stream)
     root.addProperty("temperature", request.temperature ?: 0.2)
     root.addProperty("max_tokens", request.maxTokens ?: defaultAgentMaxTokens(request))
     if (config.reasoningEffort.isNotBlank()) {

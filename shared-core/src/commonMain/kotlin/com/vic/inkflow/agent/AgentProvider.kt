@@ -34,8 +34,12 @@ interface AgentProvider {
      * not running, the model refused the schema): those are reported as
      * [LlmResponse.error] so the loop can decide what to do. Throwing is
      * reserved for programming errors.
+     *
+     * @param onReasoningDelta optional live reasoning chunks (thinking models).
+     *   Providers that support streaming may call it as chunks arrive; the loop
+     *   uses it to surface "thinking" before the full response is ready.
      */
-    suspend fun complete(request: LlmRequest): LlmResponse
+    suspend fun complete(request: LlmRequest, onReasoningDelta: (String) -> Unit = {}): LlmResponse
 }
 
 /**

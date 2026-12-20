@@ -70,6 +70,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.navigation.NavController
 import com.vic.inkflow.agent.AgentGoal
+import com.vic.inkflow.agent.AgentStep
 import com.vic.inkflow.agent.AgentLoop
 import com.vic.inkflow.agent.LlmRequest
 import com.vic.inkflow.agent.NewFlowDoc
@@ -346,7 +347,8 @@ fun FlowEditorScreen(
         document: String,
         documentAttached: Boolean,
         history: String,
-        onProgress: (String) -> Unit
+        onProgress: (String) -> Unit,
+        onReasoningDelta: (String) -> Unit
     ): ProjectAgentResult {
         val fid = projectFolderId
             ?: resolveProjectRootFolderId(repos, docFolderId ?: repos.flowDocuments.getById(docId)?.folderId)
@@ -409,7 +411,10 @@ fun FlowEditorScreen(
                 history = history
             )
         ) { step ->
-            agentStepLabel(step).takeIf { it.isNotBlank() }?.let(onProgress)
+            when (step) {
+                is AgentStep.ThoughtDelta -> onReasoningDelta(step.text)
+                else -> agentStepLabel(step).takeIf { it.isNotBlank() }?.let(onProgress)
+            }
         }
         // 每次 run 一行 trace：改提示詞或工具後，用 logcat 就能比較步數／token／耗時。
         outcome.trace?.let { t ->
@@ -1623,8 +1628,11 @@ fun FlowEditorScreen(
                 projectFolderId = projectFolderId,
                 projectFolderName = projectFolderName,
                 readProjectBlock = { q -> buildProjectBlock(q) },
-                runProjectAgent = { instruction, config, document, documentAttached, history, onProgress ->
-                    runProjectAgent(instruction, config, document, documentAttached, history, onProgress)
+                runProjectAgent = { instruction, config, document, documentAttached, history, onProgress, onReasoningDelta ->
+                    runProjectAgent(
+                        instruction, config, document, documentAttached, history,
+                        onProgress, onReasoningDelta
+                    )
                 },
                 onCreateDoc = { title, markdown ->
                     // 使用者按「建立」才走到這裡；存檔結果直接回報（成功＝null）。

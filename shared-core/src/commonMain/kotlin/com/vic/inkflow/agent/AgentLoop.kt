@@ -10,6 +10,9 @@ import com.vic.inkflow.schema.SchemaNode
 import com.vic.inkflow.schema.SchemaProp
 import com.vic.inkflow.schema.toJsonSchemaDocument
 import com.vic.inkflow.schema.validate
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlin.time.TimeSource
 
 /** What the user asked the agent to do. */
@@ -221,7 +224,8 @@ class AgentLoop(
         var rawAnswer: String? = null
 
         fun emit(step: AgentStep) {
-            steps += step
+            // 串流思考片段只即時送 UI，不進 steps（避免幾百個 delta 佔住結果）。
+            if (step !is AgentStep.ThoughtDelta) steps += step
             onStep(step)
         }
 
@@ -250,12 +254,17 @@ class AgentLoop(
                     tools = toolSpecs
                 )
                 recordRequest(gatherRequest)
-                val response = provider.complete(gatherRequest)
+                var streamedReasoning = false
+                val response = withReasoningStream(
+                    call = { onDelta -> provider.complete(gatherRequest, onDelta) },
+                    emitStep = { emit(it) },
+                    onStreamed = { streamedReasoning = true }
+                )
                 recordUsage(response.usage)
-                // 思考型模型（NVIDIA qwen4 等）每輪的 reasoning_content：原樣丟進
-                // 逐字稿的「思考過程」卡——使用者要看得到模型在想什麼（2026-12-20 要求）。
-                response.reasoning?.trim()?.takeIf { it.isNotEmpty() }?.let {
-                    emit(AgentStep.Thought(it))
+                // 串流時已即時送出；非串流 provider 才在這裡一次補上完整 reasoning。
+                val finalReasoning = response.reasoning?.trim().orEmpty()
+                if (!streamedReasoning && finalReasoning.isNotEmpty()) {
+                    emit(AgentStep.Thought(finalReasoning))
                 }
                 if (response.error != null) {
                     emit(AgentStep.Warning(response.error.message))
@@ -300,7 +309,7 @@ class AgentLoop(
                 images = images.toList(),
                 responseSchema = LlmSchema("agent_step", stepSchema.toJsonSchemaDocument())
             )
-            val answer = askStructured(request, stepSchema)
+            val answer = askStructured(request, stepSchema) { emit(it) }
             if (answer.raw != null) rawAnswer = answer.raw
             if (answer.error != null) {
                 emit(AgentStep.Warning(answer.error))
@@ -379,12 +388,7 @@ class AgentLoop(
                 composeSchemaNode.toJsonSchemaDocument()
             )
         )
-        val answer = askStructured(composeRequest, composeSchemaNode) { response ->
-            // compose 階段的思考也浮出來（通常是寫答案前最長的一段）。
-            response.reasoning?.trim()?.takeIf { it.isNotEmpty() }?.let {
-                emit(AgentStep.Thought(it))
-            }
-        }
+        val answer = askStructured(composeRequest, composeSchemaNode) { emit(it) }
         if (answer.raw != null) rawAnswer = answer.raw
         if (answer.error != null) {
             // 回答模式的補救：資料都讀到了，只因模型沒照 JSON 格式回就整輪丟掉是最壞的結果
@@ -461,14 +465,39 @@ class AgentLoop(
     }
 
     /**
+     * 串流思考的橋：provider 在 IO 執行緒呼叫 delta，這裡排進 Channel，由迴圈自己的
+     * dispatcher（UI Main）依序 emit——UI 狀態才不會被背景執行緒改到。
+     */
+    private suspend fun <T> withReasoningStream(
+        call: suspend ((String) -> Unit) -> T,
+        emitStep: (AgentStep) -> Unit,
+        onStreamed: () -> Unit
+    ): T = coroutineScope {
+        val deltas = Channel<String>(Channel.UNLIMITED)
+        val drain = launch {
+            for (delta in deltas) {
+                if (delta.isNotEmpty()) {
+                    onStreamed()
+                    emitStep(AgentStep.ThoughtDelta(delta))
+                }
+            }
+        }
+        try {
+            call { deltas.trySend(it) }
+        } finally {
+            deltas.close()
+            drain.join()
+        }
+    }
+
+    /**
      * Asks the model for an answer that fits [schema], retrying once with the
      * reason attached when it does not.
      */
     private suspend fun askStructured(
         request: LlmRequest,
         schema: SchemaNode,
-        /** 每次拿到回應都回呼（含失敗前）；compose 的思考也在這裡浮出來。 */
-        onResponse: (LlmResponse) -> Unit = {}
+        emitStep: (AgentStep) -> Unit
     ): StructuredAnswer {
         var attempt = 0
         var current = request
@@ -479,9 +508,19 @@ class AgentLoop(
 
         while (true) {
             recordRequest(current)
-            val response = provider.complete(current)
+            var streamedReasoning = false
+            val response = withReasoningStream(
+                call = { onDelta -> provider.complete(current, onDelta) },
+                emitStep = emitStep,
+                onStreamed = { streamedReasoning = true }
+            )
             recordUsage(response.usage)
-            onResponse(response)
+            // 串流已即時送出；非串流 provider 才整段補上（compose 常是最長的一段思考）。
+            if (!streamedReasoning) {
+                response.reasoning?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                    emitStep(AgentStep.Thought(it))
+                }
+            }
             val error = response.error
             if (error != null) {
                 return StructuredAnswer(value = null, error = error.message, raw = firstRaw)

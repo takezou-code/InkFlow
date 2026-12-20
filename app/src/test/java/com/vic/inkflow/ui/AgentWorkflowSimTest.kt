@@ -39,7 +39,7 @@ class AgentWorkflowSimTest {
         val requests = mutableListOf<LlmRequest>()
         private var gatherCount = 0
 
-        override suspend fun complete(request: LlmRequest): LlmResponse {
+        override suspend fun complete(request: LlmRequest, onReasoningDelta: (String) -> Unit): LlmResponse {
             requests += request
             if (request.responseSchema?.name == "agent_answer") {
                 return LlmResponse(text = answerJson)

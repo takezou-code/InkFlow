@@ -16,6 +16,9 @@ sealed interface AgentStep {
     /** The model's stated reason for the next action. */
     data class Thought(val text: String) : AgentStep
 
+    /** A live chunk of the model's reasoning (streaming providers only). */
+    data class ThoughtDelta(val text: String) : AgentStep
+
     /** The model asked for a tool to be run. */
     data class ToolCall(val tool: String, val input: JsonValue) : AgentStep
 
