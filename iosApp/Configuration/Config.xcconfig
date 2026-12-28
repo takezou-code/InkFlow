@@ -1,0 +1,4 @@
+// Fill these in before building for a device.
+// Simulator builds don't need TEAM_ID (leave empty).
+BUNDLE_ID = com.vic.inkflow
+TEAM_ID =
