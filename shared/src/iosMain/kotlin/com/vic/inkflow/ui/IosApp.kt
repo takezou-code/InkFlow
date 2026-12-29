@@ -64,6 +64,7 @@ fun InkFlowIosApp(source: DocumentSource = IosDocumentSource()) {
 
         var openDoc by remember { mutableStateOf<DocumentRef?>(null) }
         var showSync by remember { mutableStateOf(false) }
+        var showAi by remember { mutableStateOf(false) }
         val picker = remember(scope) {
             com.vic.inkflow.ios.IosImportPicker { url ->
                 val name = url.lastPathComponent ?: "imported"
@@ -76,6 +77,8 @@ fun InkFlowIosApp(source: DocumentSource = IosDocumentSource()) {
             val doc = openDoc
             if (showSync) {
                 IosSyncScreen(isDark = isDark, onBack = { showSync = false })
+            } else if (showAi) {
+                IosAiScreen(isDark = isDark, onBack = { showAi = false })
             } else if (doc == null) {
                 IosLibraryScreen(
                     isDark = isDark,
@@ -84,6 +87,7 @@ fun InkFlowIosApp(source: DocumentSource = IosDocumentSource()) {
                     onNew = { library.newDocument() },
                     onImport = { picker.present() },
                     onSync = { showSync = true },
+                    onAi = { showAi = true },
                     onRefresh = { library.refresh() },
                     onOpen = { openDoc = it }
                 )
@@ -111,6 +115,7 @@ private fun IosLibraryScreen(
     onNew: () -> Unit,
     onImport: () -> Unit,
     onSync: () -> Unit,
+    onAi: () -> Unit,
     onRefresh: () -> Unit,
     onOpen: (DocumentRef) -> Unit
 ) {
@@ -145,7 +150,8 @@ private fun IosLibraryScreen(
             LibraryPill("New note", isDark, contentColor, Modifier.weight(1f), onNew)
             LibraryPill("Import", isDark, contentColor, Modifier.weight(1f), onImport)
             LibraryPill("Sync", isDark, contentColor, Modifier.weight(1f), onSync)
-            LibraryPill("Refresh", isDark, contentColor, Modifier.weight(1f), onRefresh)
+            LibraryPill("AI", isDark, contentColor, Modifier.weight(1f), onAi)
+            LibraryPill("↻", isDark, contentColor, Modifier.weight(0.6f), onRefresh)
         }
 
         if (error != null) {

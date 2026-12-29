@@ -1,0 +1,154 @@
+package com.vic.inkflow.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.vic.inkflow.ios.IosAiClient
+import com.vic.inkflow.ui.theme.DefaultAccentColor
+import kotlinx.coroutines.launch
+
+/**
+ * AI ask screen (M4): paste an API key + endpoint and ask a question. The
+ * request goes out through [IosAiClient] (NSURLSession, OpenAI-compatible);
+ * the reply text is shown raw.
+ */
+@Composable
+fun IosAiScreen(isDark: Boolean, onBack: () -> Unit) {
+    val contentColor = glassContentColor(isDark)
+    val scope = rememberCoroutineScope()
+
+    var endpoint by remember { mutableStateOf("https://api.openai.com/v1/chat/completions") }
+    var apiKey by remember { mutableStateOf("") }
+    var model by remember { mutableStateOf("gpt-4o-mini") }
+    var question by remember { mutableStateOf("") }
+    var answer by remember { mutableStateOf<String?>(null) }
+    var status by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(22.dp))
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "‹ Library",
+                color = DefaultAccentColor,
+                fontSize = 15.sp,
+                modifier = Modifier.glassClickable(onClick = onBack, shape = RoundedCornerShape(12.dp))
+            )
+            Text(
+                text = "AI",
+                color = contentColor,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(start = 16.dp)
+            )
+        }
+
+        AiField("Endpoint", endpoint, isDark, contentColor) { endpoint = it }
+        AiField("API key", apiKey, isDark, contentColor) { apiKey = it }
+        AiField("Model", model, isDark, contentColor) { model = it }
+        AiField("Question", question, isDark, contentColor) { question = it }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(16.dp))
+                .glassClickable(
+                    onClick = {
+                        if (busy) return@glassClickable
+                        if (apiKey.isBlank() || question.isBlank()) {
+                            status = "Need API key and question"
+                            return@glassClickable
+                        }
+                        busy = true
+                        status = "Asking…"
+                        answer = null
+                        scope.launch {
+                            val reply = IosAiClient(
+                                endpoint = endpoint.trim(),
+                                apiKey = apiKey.trim(),
+                                model = model.trim()
+                            ).ask(question.trim())
+                            answer = reply
+                            status = if (reply != null) "Done" else "Request failed"
+                            busy = false
+                        }
+                    },
+                    shape = RoundedCornerShape(16.dp)
+                )
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(if (busy) "Working…" else "Ask", color = contentColor, fontSize = 14.sp)
+        }
+
+        Text(status, color = contentColor.copy(alpha = 0.7f), fontSize = 12.sp)
+
+        answer?.let { text ->
+            Text(
+                text = text.take(8000),
+                color = contentColor,
+                fontSize = 13.sp,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+            )
+        }
+    }
+}
+
+@Composable
+private fun AiField(
+    label: String,
+    value: String,
+    isDark: Boolean,
+    contentColor: Color,
+    onChange: (String) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(16.dp))
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+    ) {
+        Text(label, color = contentColor.copy(alpha = 0.55f), fontSize = 11.sp)
+        BasicTextField(
+            value = value,
+            onValueChange = onChange,
+            singleLine = true,
+            textStyle = TextStyle(color = contentColor, fontSize = 15.sp),
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
