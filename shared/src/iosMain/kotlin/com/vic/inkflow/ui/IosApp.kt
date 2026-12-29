@@ -58,6 +58,7 @@ fun InkFlowIosApp(source: DocumentSource = IosDocumentSource()) {
     val isDark = isSystemInDarkTheme()
     MaterialTheme(colorScheme = if (isDark) InkDarkScheme else InkLightScheme) {
         val scope = rememberCoroutineScope()
+    var exportedName by remember { mutableStateOf<String?>(null) }
         val library = remember(source) { IosLibraryState(source, scope) }
         LaunchedEffect(source) { library.refresh() }
 
@@ -235,6 +236,7 @@ private fun IosEditorScreen(
         loaded = true
     }
     val scope = rememberCoroutineScope()
+    var exportedName by remember { mutableStateOf<String?>(null) }
     val isPdf = doc.uri.endsWith(".pdf", ignoreCase = true)
     val pdfEngine = remember { com.vic.inkflow.render.IosPdfEngine() }
     var pageBitmap by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
@@ -284,6 +286,26 @@ private fun IosEditorScreen(
                 )
             }
             Text(
+                text = "Export",
+                color = com.vic.inkflow.ui.theme.DefaultAccentColor,
+                fontSize = 14.sp,
+                modifier = Modifier
+                    .padding(end = 10.dp)
+                    .glassClickable(
+                        onClick = {
+                            scope.launch {
+                                val bytes = com.vic.inkflow.export.IosPdfExport.export(
+                                    strokes.map { Triple(it.colorArgb, it.width, it.points) }
+                                )
+                                val name = doc.displayName.substringBeforeLast('.') + ".pdf"
+                                source.write("file://${com.vic.inkflow.data.store.IosDocumentSource.defaultDir()}/$name", bytes)
+                                exportedName = name
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp)
+                    )
+            )
+            Text(
                 text = "Undo",
                 color = contentColor.copy(alpha = 0.7f),
                 fontSize = 14.sp,
@@ -297,6 +319,14 @@ private fun IosEditorScreen(
             )
         }
 
+        if (exportedName != null) {
+            Text(
+                text = "Exported: ${exportedName}",
+                color = contentColor.copy(alpha = 0.75f),
+                fontSize = 12.sp,
+                modifier = Modifier.padding(horizontal = 18.dp)
+            )
+        }
         Box(
             modifier = Modifier
                 .weight(1f)
