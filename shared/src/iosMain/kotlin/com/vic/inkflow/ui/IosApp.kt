@@ -62,6 +62,13 @@ fun InkFlowIosApp(source: DocumentSource = IosDocumentSource()) {
         LaunchedEffect(source) { library.refresh() }
 
         var openDoc by remember { mutableStateOf<DocumentRef?>(null) }
+        val picker = remember(scope) {
+            com.vic.inkflow.ios.IosImportPicker { url ->
+                val name = url.lastPathComponent ?: "imported"
+                val path = url.path ?: ""
+                if (path.isNotEmpty()) library.importFrom(path, name)
+            }
+        }
         Box(Modifier.fillMaxSize()) {
             AuroraBackground(isDarkTheme = isDark, modifier = Modifier.fillMaxSize())
             val doc = openDoc
@@ -71,6 +78,7 @@ fun InkFlowIosApp(source: DocumentSource = IosDocumentSource()) {
                     docs = library.docs,
                     error = library.error,
                     onNew = { library.newDocument() },
+                    onImport = { picker.present() },
                     onRefresh = { library.refresh() },
                     onOpen = { openDoc = it }
                 )
@@ -96,6 +104,7 @@ private fun IosLibraryScreen(
     docs: List<DocumentRef>,
     error: String?,
     onNew: () -> Unit,
+    onImport: () -> Unit,
     onRefresh: () -> Unit,
     onOpen: (DocumentRef) -> Unit
 ) {
@@ -128,6 +137,7 @@ private fun IosLibraryScreen(
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             LibraryPill("New note", isDark, contentColor, Modifier.weight(1f), onNew)
+            LibraryPill("Import", isDark, contentColor, Modifier.weight(1f), onImport)
             LibraryPill("Refresh", isDark, contentColor, Modifier.weight(1f), onRefresh)
         }
 
