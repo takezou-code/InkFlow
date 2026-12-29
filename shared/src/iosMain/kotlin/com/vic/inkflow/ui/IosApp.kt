@@ -44,6 +44,7 @@ import com.vic.inkflow.data.store.DocumentSource
 import com.vic.inkflow.data.store.IosDocumentSource
 import com.vic.inkflow.ui.theme.InkDarkScheme
 import com.vic.inkflow.ui.theme.InkLightScheme
+import kotlinx.coroutines.launch
 
 /**
  * InkFlow iOS — Milestone 1.
@@ -77,6 +78,7 @@ fun InkFlowIosApp(source: DocumentSource = IosDocumentSource()) {
                 IosEditorScreen(
                     isDark = isDark,
                     doc = doc,
+                    source = source,
                     onBack = { openDoc = null }
                 )
             }
@@ -204,11 +206,25 @@ private val Palette = listOf(
 )
 
 @Composable
-private fun IosEditorScreen(isDark: Boolean, doc: DocumentRef, onBack: () -> Unit) {
+private fun IosEditorScreen(
+    isDark: Boolean,
+    doc: DocumentRef,
+    source: DocumentSource,
+    onBack: () -> Unit
+) {
     val contentColor = glassContentColor(isDark)
     var color by remember { mutableStateOf(Palette[0]) }
     var strokeWidth by remember { mutableStateOf(4f) }
-    val strokes = remember { mutableStateListOf<Pair<List<Offset>, Color>>() }
+    val editorState = remember(doc.uri) { IosEditorState(source) }
+    val strokes = remember { mutableStateListOf<IosStroke>() }
+    var loaded by remember { mutableStateOf(false) }
+    LaunchedEffect(doc.uri) {
+        val loadedStrokes = editorState.load(doc.uri)
+        strokes.clear()
+        strokes.addAll(loadedStrokes)
+        loaded = true
+    }
+    val scope = rememberCoroutineScope()
     val isPdf = doc.uri.endsWith(".pdf", ignoreCase = true)
     val pdfEngine = remember { com.vic.inkflow.render.IosPdfEngine() }
     var pageBitmap by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
@@ -262,7 +278,10 @@ private fun IosEditorScreen(isDark: Boolean, doc: DocumentRef, onBack: () -> Uni
                 color = contentColor.copy(alpha = 0.7f),
                 fontSize = 14.sp,
                 modifier = Modifier.glassClickable(
-                    onClick = { strokes.removeLastOrNull() },
+                    onClick = {
+                        strokes.removeLastOrNull()
+                        scope.launch { editorState.save(doc.uri, strokes.toList()) }
+                    },
                     shape = RoundedCornerShape(12.dp)
                 )
             )
@@ -275,22 +294,28 @@ private fun IosEditorScreen(isDark: Boolean, doc: DocumentRef, onBack: () -> Uni
                 .padding(horizontal = 14.dp)
                 .background(if (isDark) Color(0xFF1E293B) else Color.White, RoundedCornerShape(18.dp))
                 .border(0.75.dp, contentColor.copy(alpha = 0.15f), RoundedCornerShape(18.dp))
-                .pointerInput(Unit) {
+                .pointerInput(color, strokeWidth, loaded) {
                     awaitPointerEventScope {
                         while (true) {
                             val down = awaitPointerEvent()
                             val pressed = down.changes.firstOrNull { it.pressed } ?: continue
-                            val current = mutableListOf<Offset>()
-                            current.add(pressed.position)
+                            val current = mutableListOf<Pair<Float, Float>>()
+                            val w = size.width.toFloat().coerceAtLeast(1f)
+                            val h = size.height.toFloat().coerceAtLeast(1f)
+                            current.add(pressed.position.x / w to pressed.position.y / h)
                             val pointerId = pressed.id
                             while (true) {
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-                                current.add(change.position)
+                                current.add(change.position.x / w to change.position.y / h)
                                 change.consume()
                                 if (!change.pressed) break
                             }
-                            if (current.size > 1) strokes.add(current.toList() to color)
+                            if (current.size > 1) {
+                                val stroke = IosStroke(color.value.toLong().toInt(), strokeWidth, current.toList())
+                                strokes.add(stroke)
+                                scope.launch { editorState.save(doc.uri, strokes.toList()) }
+                            }
                         }
                     }
                 }
@@ -303,14 +328,17 @@ private fun IosEditorScreen(isDark: Boolean, doc: DocumentRef, onBack: () -> Uni
                         dstSize = androidx.compose.ui.unit.IntSize(size.width.toInt(), (bmp.height * scale).toInt())
                     )
                 }
-                for ((points, c) in strokes) {
-                    if (points.size < 2) continue
-                    for (i in 1 until points.size) {
+                for (st in strokes) {
+                    if (st.points.size < 2) continue
+                    val c = Color(st.colorArgb)
+                    for (i in 1 until st.points.size) {
+                        val (x0, y0) = st.points[i - 1]
+                        val (x1, y1) = st.points[i]
                         drawLine(
                             color = c,
-                            start = points[i - 1],
-                            end = points[i],
-                            strokeWidth = strokeWidth * density,
+                            start = Offset(x0 * size.width, y0 * size.height),
+                            end = Offset(x1 * size.width, y1 * size.height),
+                            strokeWidth = st.width * density,
                             cap = StrokeCap.Round
                         )
                     }
