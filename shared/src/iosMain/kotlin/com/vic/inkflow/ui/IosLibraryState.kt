@@ -16,7 +16,7 @@ import kotlinx.coroutines.withContext
  *
  * The store is the shared [DocumentSource] contract; this class is the one
  * place that turns it into Compose state. Everything else in the iOS UI is
- * pure rendering, so M1 does not force a ViewModel architecture yet.
+ * pure rendering.
  */
 class IosLibraryState(
     private val source: DocumentSource = IosDocumentSource(),
@@ -56,18 +56,6 @@ class IosLibraryState(
                 refresh()
             } catch (e: Exception) {
                 error = e.message ?: "could not import $fileName"
-            }
-        }
-    }
-
-    fun delete(uri: String) {
-        scope.launch {
-            try {
-                // No delete() on DocumentSource yet (shared contract is read/create/import);
-                // M1 keeps it read-only from the list and removes via the file system later.
-                refresh()
-            } catch (e: Exception) {
-                error = e.message
             }
         }
     }
