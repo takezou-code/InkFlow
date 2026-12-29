@@ -2,6 +2,7 @@ package com.vic.inkflow.sync
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import platform.Foundation.NSUUID
 
 /**
  * A one-shot sync client for iOS (M2).
@@ -19,6 +20,10 @@ class IosSyncClient(
     private var sock: IosSockets? = null
     private var authenticated = false
 
+    /** Server instance id from the handshake ack (for proposal baseInstanceId). */
+    var instanceId: String? = null
+        private set
+
     suspend fun connect(): Boolean = withContext(Dispatchers.Default) {
         val s = IosSockets(host, port.toLong())
         if (!s.connect()) return@withContext false
@@ -28,6 +33,7 @@ class IosSyncClient(
             )
         ) readFrame()?.decodeToString() else null
         authenticated = reply?.contains("\"ok\":true") == true
+        instanceId = extractJsonString(reply, "instanceId")
         authenticated
     }
 
@@ -81,11 +87,33 @@ class IosSyncClient(
         }
     }
 
-    /** Pushes a local document change as a hand-built proposal (M2 last leg). */
-    suspend fun submitProposal(documentUri: String, baseDocVersion: String, opsJson: String): String? =
-        request(
-            """{"type":"proposal_submit","deviceId":${q(deviceId)},"documentUri":${q(documentUri)},"proposal":{"baseDocVersion":${q(baseDocVersion)},"ops":$opsJson}}"""
+    /**
+     * Pushes a local document change as a proposal (M2 last leg).
+     *
+     * Shape matches `ProposalSubmitPayload`: proposalId (idempotency key),
+     * documentUri, baseDocVersion, actorDeviceId, ops (JSON list of ProposalOp).
+     * [instanceId] is the server instance id from the handshake, if the caller
+     * kept it.
+     */
+    suspend fun submitProposal(
+        documentUri: String,
+        baseDocVersion: String,
+        opsJson: String,
+        instanceId: String? = null
+    ): String? {
+        val proposalId = NSUUID().UUIDString
+        val instance = if (instanceId != null) q(instanceId) else "null"
+        return request(
+            """{"type":"proposal_submit","deviceId":${q(deviceId)},"documentUri":${q(documentUri)},"proposal":{"proposalId":${q(proposalId)},"documentUri":${q(documentUri)},"baseDocVersion":${q(baseDocVersion)},"baseInstanceId":$instance,"actorDeviceId":${q(deviceId)},"ops":$opsJson}}"""
         )
+    }
+
+    /** Builds one `ProposalOp` JSON object for [submitProposal]. */
+    fun upsertStrokeOp(strokeJson: String, baseVersion: Int = 0, baseNonce: Int = 0): String =
+        """{"op":"upsert_stroke","stroke":$strokeJson,"baseVersion":$baseVersion,"baseNonce":$baseNonce}"""
+
+    fun deleteStrokeOp(id: String, baseVersion: Int = 0, baseNonce: Int = 0): String =
+        """{"op":"delete_stroke","id":${q(id)},"baseVersion":$baseVersion,"baseNonce":$baseNonce}"""
 
     fun close() {
         sock?.close()
@@ -118,4 +146,16 @@ class IosSyncClient(
 
     private fun q(value: String): String =
         "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+    /** Pulls a simple string field out of a flat JSON reply (handshake ack). */
+    private fun extractJsonString(json: String?, key: String): String? {
+        if (json == null) return null
+        val marker = "\"$key\":\""
+        val start = json.indexOf(marker)
+        if (start < 0) return null
+        val from = start + marker.length
+        val end = json.indexOf('"', from)
+        if (end < 0) return null
+        return json.substring(from, end)
+    }
 }
