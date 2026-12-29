@@ -9,10 +9,6 @@ import kotlinx.coroutines.withContext
  * Protocol shape is the tablet's (see `SYNC_PROTOCOL.md` / `TabletSyncServer`):
  *   `[4-byte BE length][UTF-8 JSON]` frames. The first frame is a `handshake`
  *   carrying the pairing code; after that the request types below are available.
- *
- * JSON is built as plain strings because every key is a fixed ASCII identifier
- * and every value (deviceId/psk/documentUri) is quoted; the responses stay raw
- * JSON text for now — the UI only needs the manifest count and file bytes.
  */
 class IosSyncClient(
     private val host: String,
@@ -63,6 +59,33 @@ class IosSyncClient(
             if (!writeFrame(json)) return@withContext null
             readFrame()
         }
+
+    /**
+     * Pulls a whole file by looping [fileData] in [chunkSize] slices and
+     * writing them to [sink] (an offset writer owned by the caller). Returns
+     * the number of bytes written, or null on error.
+     */
+    suspend fun pullFile(
+        documentUri: String,
+        chunkSize: Int = 256 * 1024,
+        sink: (offset: Long, bytes: ByteArray) -> Unit
+    ): Long? {
+        val meta = fileMeta(documentUri) ?: return null
+        if (!meta.contains("\"exists\":true")) return 0L
+        var offset = 0L
+        while (true) {
+            val chunk = fileData(documentUri, offset, chunkSize) ?: return null
+            if (chunk.isEmpty()) return offset
+            sink(offset, chunk)
+            offset += chunk.size
+        }
+    }
+
+    /** Pushes a local document change as a hand-built proposal (M2 last leg). */
+    suspend fun submitProposal(documentUri: String, baseDocVersion: String, opsJson: String): String? =
+        request(
+            """{"type":"proposal_submit","deviceId":${q(deviceId)},"documentUri":${q(documentUri)},"proposal":{"baseDocVersion":${q(baseDocVersion)},"ops":$opsJson}}"""
+        )
 
     fun close() {
         sock?.close()
