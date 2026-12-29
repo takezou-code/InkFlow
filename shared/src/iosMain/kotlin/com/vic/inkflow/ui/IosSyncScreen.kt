@@ -65,7 +65,7 @@ fun IosSyncScreen(
                 status = "Handshake failed (wrong code or unreachable)"
                 return
             }
-            status = "Connected; fetching manifest…"
+            status = "Connected (instance ${client.instanceId?.take(8)}); fetching manifest…"
             manifest = client.docManifest()
             status = if (manifest != null) "Manifest received" else "Manifest request failed"
         } finally {
