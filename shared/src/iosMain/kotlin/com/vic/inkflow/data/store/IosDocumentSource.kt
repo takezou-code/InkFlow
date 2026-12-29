@@ -10,7 +10,12 @@ import kotlinx.coroutines.withContext
 import platform.Foundation.NSData
 import platform.Foundation.NSDate
 import platform.Foundation.NSDocumentDirectory
+import platform.Foundation.NSFileHandle
+import platform.Foundation.fileHandleForReadingAtPath
 import platform.Foundation.NSFileManager
+import platform.Foundation.readDataOfLength
+import platform.Foundation.seekToFileOffset
+import platform.Foundation.closeFile
 import platform.Foundation.NSFileModificationDate
 import platform.Foundation.NSFileSize
 import platform.Foundation.NSNumber
@@ -79,12 +84,17 @@ class IosDocumentSource(private val baseDir: String = defaultDir()) : DocumentSo
         withContext(Dispatchers.Default) {
             val path = pathOf(uri)
             if (!fm.fileExistsAtPath(path)) return@withContext null
-            val data = NSData.dataWithContentsOfFile(path) ?: return@withContext null
-            val total = data.length.toLong()
-            if (offset < 0 || offset >= total || length <= 0) return@withContext ByteArray(0)
-            val count = minOf(length.toLong(), total - offset).toInt()
-            val all = data.toByteArray()
-            all.copyOfRange(offset.toInt(), offset.toInt() + count)
+            if (offset < 0 || length <= 0) return@withContext ByteArray(0)
+            val handle = NSFileHandle.fileHandleForReadingAtPath(path) ?: return@withContext null
+            try {
+                val size = attrs(path)?.get(NSFileSize)?.let { (it as? NSNumber)?.longLongValue } ?: return@withContext null
+                if (offset >= size) return@withContext ByteArray(0)
+                val count = minOf(length.toLong(), size - offset).toInt()
+                handle.seekToFileOffset(offset.toULong())
+                handle.readDataOfLength(count.toULong()).toByteArray()
+            } finally {
+                handle.closeFile()
+            }
         }
 
     override suspend fun write(uri: String, bytes: ByteArray) = withContext(Dispatchers.Default) {

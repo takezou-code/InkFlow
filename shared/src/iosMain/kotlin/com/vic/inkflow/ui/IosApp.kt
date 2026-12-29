@@ -63,6 +63,7 @@ fun InkFlowIosApp(source: DocumentSource = IosDocumentSource()) {
         LaunchedEffect(source) { library.refresh() }
 
         var openDoc by remember { mutableStateOf<DocumentRef?>(null) }
+        var showSync by remember { mutableStateOf(false) }
         val picker = remember(scope) {
             com.vic.inkflow.ios.IosImportPicker { url ->
                 val name = url.lastPathComponent ?: "imported"
@@ -73,13 +74,16 @@ fun InkFlowIosApp(source: DocumentSource = IosDocumentSource()) {
         Box(Modifier.fillMaxSize()) {
             AuroraBackground(isDarkTheme = isDark, modifier = Modifier.fillMaxSize())
             val doc = openDoc
-            if (doc == null) {
+            if (showSync) {
+                IosSyncScreen(isDark = isDark, onBack = { showSync = false })
+            } else if (doc == null) {
                 IosLibraryScreen(
                     isDark = isDark,
                     docs = library.docs,
                     error = library.error,
                     onNew = { library.newDocument() },
                     onImport = { picker.present() },
+                    onSync = { showSync = true },
                     onRefresh = { library.refresh() },
                     onOpen = { openDoc = it }
                 )
@@ -106,6 +110,7 @@ private fun IosLibraryScreen(
     error: String?,
     onNew: () -> Unit,
     onImport: () -> Unit,
+    onSync: () -> Unit,
     onRefresh: () -> Unit,
     onOpen: (DocumentRef) -> Unit
 ) {
@@ -139,6 +144,7 @@ private fun IosLibraryScreen(
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             LibraryPill("New note", isDark, contentColor, Modifier.weight(1f), onNew)
             LibraryPill("Import", isDark, contentColor, Modifier.weight(1f), onImport)
+            LibraryPill("Sync", isDark, contentColor, Modifier.weight(1f), onSync)
             LibraryPill("Refresh", isDark, contentColor, Modifier.weight(1f), onRefresh)
         }
 
