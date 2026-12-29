@@ -22,57 +22,62 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.vic.inkflow.data.store.DocumentRef
+import com.vic.inkflow.data.store.DocumentSource
+import com.vic.inkflow.data.store.IosDocumentSource
 import com.vic.inkflow.ui.theme.InkDarkScheme
 import com.vic.inkflow.ui.theme.InkLightScheme
-import com.vic.inkflow.ui.theme.PaperInkColor
 
 /**
- * InkFlow iOS — Milestone 0.
+ * InkFlow iOS — Milestone 1.
  *
- * The iOS entry point lives in `iosMain` rather than in a separate Xcode Kotlin
- * project: the shared UI (AuroraBackground, fauxGlassPanel, StrokePaint, the
- * envelope geometry) is already multiplatform, so a separate module would only
- * duplicate the theme wiring.
- *
- * What M0 deliberately does NOT have: persistence, PDF rendering, sync. Those
- * arrive in M1/M2 (see `docs/specs/ios.md`); this screen exists to prove the
- * Compose-in-UIKit path works on a device before anything depends on it.
+ * The library is real: it lists the sandboxed [DocumentSource], creates new
+ * notes, and opens any document (PDF or note) into the editor. PDF rendering
+ * goes through [com.vic.inkflow.render.IosPdfEngine] (PDFKit).
  */
 @Composable
-fun InkFlowIosApp() {
+fun InkFlowIosApp(source: DocumentSource = IosDocumentSource()) {
     val isDark = isSystemInDarkTheme()
-    // Primary comes from the shared scheme — the one accent variable rule.
-    // iOS M0 has no user accent picker yet, so the scheme is taken as-is.
-    MaterialTheme(
-        colorScheme = if (isDark) InkDarkScheme else InkLightScheme
-    ) {
-        var openDocId by remember { mutableStateOf<String?>(null) }
+    MaterialTheme(colorScheme = if (isDark) InkDarkScheme else InkLightScheme) {
+        val scope = rememberCoroutineScope()
+        val library = remember(source) { IosLibraryState(source, scope) }
+        LaunchedEffect(source) { library.refresh() }
+
+        var openDoc by remember { mutableStateOf<DocumentRef?>(null) }
         Box(Modifier.fillMaxSize()) {
             AuroraBackground(isDarkTheme = isDark, modifier = Modifier.fillMaxSize())
-            if (openDocId == null) {
-                IosLibraryScreen(isDark = isDark, onOpen = { openDocId = it })
+            val doc = openDoc
+            if (doc == null) {
+                IosLibraryScreen(
+                    isDark = isDark,
+                    docs = library.docs,
+                    error = library.error,
+                    onNew = { library.newDocument() },
+                    onRefresh = { library.refresh() },
+                    onOpen = { openDoc = it }
+                )
             } else {
                 IosEditorScreen(
                     isDark = isDark,
-                    docId = openDocId!!,
-                    onBack = { openDocId = null }
+                    doc = doc,
+                    onBack = { openDoc = null }
                 )
             }
         }
@@ -83,16 +88,15 @@ fun InkFlowIosApp() {
 // Library
 // ---------------------------------------------------------------------------
 
-private data class SampleDoc(val id: String, val title: String, val subtitle: String)
-
-private val SampleDocs = listOf(
-    SampleDoc("sample-notes", "Handwritten notes", "Start drawing"),
-    SampleDoc("sample-pdf", "PDF import", "Arrives in M1"),
-    SampleDoc("sample-sync", "Tablet sync", "Arrives in M2")
-)
-
 @Composable
-private fun IosLibraryScreen(isDark: Boolean, onOpen: (String) -> Unit) {
+private fun IosLibraryScreen(
+    isDark: Boolean,
+    docs: List<DocumentRef>,
+    error: String?,
+    onNew: () -> Unit,
+    onRefresh: () -> Unit,
+    onOpen: (DocumentRef) -> Unit
+) {
     val contentColor = glassContentColor(isDark)
     Column(
         modifier = Modifier
@@ -114,29 +118,51 @@ private fun IosLibraryScreen(isDark: Boolean, onOpen: (String) -> Unit) {
                 fontWeight = FontWeight.SemiBold
             )
             Text(
-                text = "iOS · Milestone 0",
+                text = "iOS · Milestone 1 · Documents",
                 color = contentColor.copy(alpha = 0.6f),
                 fontSize = 13.sp
             )
         }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            LibraryPill("New note", isDark, contentColor, Modifier.weight(1f), onNew)
+            LibraryPill("Refresh", isDark, contentColor, Modifier.weight(1f), onRefresh)
+        }
+
+        if (error != null) {
+            Text(error, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            SampleDocs.forEach { doc ->
+            if (docs.isEmpty()) {
+                Text(
+                    text = "No documents yet. Tap “New note” to create one.",
+                    color = contentColor.copy(alpha = 0.6f),
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(8.dp)
+                )
+            }
+            docs.forEach { doc ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(22.dp))
-                        .glassClickable(onClick = { onOpen(doc.id) }, shape = RoundedCornerShape(22.dp))
+                        .glassClickable(onClick = { onOpen(doc) }, shape = RoundedCornerShape(22.dp))
                         .padding(horizontal = 18.dp, vertical = 16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text(doc.title, color = contentColor, fontSize = 17.sp, fontWeight = FontWeight.Medium)
-                        Text(doc.subtitle, color = contentColor.copy(alpha = 0.55f), fontSize = 12.sp)
+                        Text(doc.displayName, color = contentColor, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            text = if (doc.uri.endsWith(".pdf", ignoreCase = true)) "PDF" else "Note",
+                            color = contentColor.copy(alpha = 0.55f),
+                            fontSize = 12.sp
+                        )
                     }
                     Text("›", color = contentColor.copy(alpha = 0.5f), fontSize = 22.sp)
                 }
@@ -146,27 +172,54 @@ private fun IosLibraryScreen(isDark: Boolean, onOpen: (String) -> Unit) {
     }
 }
 
+@Composable
+private fun LibraryPill(
+    label: String,
+    isDark: Boolean,
+    contentColor: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(16.dp))
+            .glassClickable(onClick = onClick, shape = RoundedCornerShape(16.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, color = contentColor, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
 // ---------------------------------------------------------------------------
-// Editor (M0): a paper page you can draw on with a finger, one stroke at a time
+// Editor (M1): note canvas + PDF page render (PDFKit)
 // ---------------------------------------------------------------------------
 
 private val Palette = listOf(
-    Color(0xFF1E293B), // ink
-    Color(0xFF6366F1), // primary (the product's single accent)
+    Color(0xFF1E293B),
+    Color(0xFF6366F1),
     Color(0xFFEF4444),
     Color(0xFF10B981),
     Color(0xFFF59E0B)
 )
 
 @Composable
-private fun IosEditorScreen(isDark: Boolean, docId: String, onBack: () -> Unit) {
+private fun IosEditorScreen(isDark: Boolean, doc: DocumentRef, onBack: () -> Unit) {
     val contentColor = glassContentColor(isDark)
     var color by remember { mutableStateOf(Palette[0]) }
     var strokeWidth by remember { mutableStateOf(4f) }
-    // Points per committed stroke. The in-progress stroke is a plain list that is
-    // snapshotted into `strokes` on pointer-up — same shape as the shared
-    // `Stroke` model, just without the envelope pass for M0.
     val strokes = remember { mutableStateListOf<Pair<List<Offset>, Color>>() }
+    val isPdf = doc.uri.endsWith(".pdf", ignoreCase = true)
+    val pdfEngine = remember { com.vic.inkflow.render.IosPdfEngine() }
+    var pageBitmap by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    var pageCount by remember { mutableStateOf(0) }
+
+    LaunchedEffect(doc.uri) {
+        if (isPdf) {
+            pageCount = pdfEngine.pageCount(doc.uri)
+            pageBitmap = pdfEngine.renderPage(doc.uri, 0, 1400)
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -174,7 +227,6 @@ private fun IosEditorScreen(isDark: Boolean, docId: String, onBack: () -> Unit) 
             .safeDrawingPadding(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Top bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -191,12 +243,20 @@ private fun IosEditorScreen(isDark: Boolean, docId: String, onBack: () -> Unit) 
             )
             Spacer(Modifier.width(14.dp))
             Text(
-                text = SampleDocs.firstOrNull { it.id == docId }?.title ?: docId,
+                text = doc.displayName,
                 color = contentColor,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier.weight(1f)
             )
+            if (isPdf) {
+                Text(
+                    text = if (pageCount > 0) "PDF · $pageCount page(s)" else "PDF",
+                    color = contentColor.copy(alpha = 0.6f),
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(end = 10.dp)
+                )
+            }
             Text(
                 text = "Undo",
                 color = contentColor.copy(alpha = 0.7f),
@@ -208,7 +268,6 @@ private fun IosEditorScreen(isDark: Boolean, docId: String, onBack: () -> Unit) 
             )
         }
 
-        // Paper
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -237,6 +296,13 @@ private fun IosEditorScreen(isDark: Boolean, docId: String, onBack: () -> Unit) 
                 }
         ) {
             Canvas(Modifier.fillMaxSize()) {
+                pageBitmap?.let { bmp ->
+                    val scale = size.width / bmp.width
+                    drawImage(
+                        image = bmp,
+                        dstSize = androidx.compose.ui.unit.IntSize(size.width.toInt(), (bmp.height * scale).toInt())
+                    )
+                }
                 for ((points, c) in strokes) {
                     if (points.size < 2) continue
                     for (i in 1 until points.size) {
@@ -245,14 +311,13 @@ private fun IosEditorScreen(isDark: Boolean, docId: String, onBack: () -> Unit) 
                             start = points[i - 1],
                             end = points[i],
                             strokeWidth = strokeWidth * density,
-                            cap = androidx.compose.ui.graphics.StrokeCap.Round
+                            cap = StrokeCap.Round
                         )
                     }
                 }
             }
         }
 
-        // Palette row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
