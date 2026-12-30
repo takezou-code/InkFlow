@@ -53,7 +53,8 @@ object IosPdfExport {
                 val r = ((stroke.colorArgb ushr 16) and 0xFF) / 255.0
                 val g = ((stroke.colorArgb ushr 8) and 0xFF) / 255.0
                 val b = (stroke.colorArgb and 0xFF) / 255.0
-                CGContextSetRGBStrokeColor(ctx, r, g, b, 1.0)
+                val alpha = if (stroke.isHighlighter) com.vic.inkflow.ui.HIGHLIGHTER_ALPHA.toDouble() else 1.0
+                CGContextSetRGBStrokeColor(ctx, r, g, b, alpha)
                 CGContextSetLineCap(ctx, CGLineCap.kCGLineCapRound)
                 for (i in 1 until points.size) {
                     val a = points[i - 1]

@@ -30,7 +30,8 @@ object IosInkController {
         widthPx: Float,
         heightPx: Float,
         dtMs: List<Long>? = null,
-        pressures: List<Float?>? = null
+        pressures: List<Float?>? = null,
+        isHighlighter: Boolean = false
     ): IosStroke {
         val out = ArrayList<IosSample>(points.size)
         var previous: IosSample? = null
@@ -46,14 +47,14 @@ object IosInkController {
                         previousWidth = baseWidth,
                         baseWidth = baseWidth,
                         pressure = pressure,
-                        isHighlighter = false
+                        isHighlighter = isHighlighter
                     )
                 } else baseWidth
                 pressure != null -> com.vic.inkflow.util.InkWidthModel.widthForPressure(
                     previousWidth = prev.w,
                     baseWidth = baseWidth,
                     pressure = pressure,
-                    isHighlighter = false
+                    isHighlighter = isHighlighter
                 )
                 else -> {
                     val distPx = hypot(xPx - prev.x * widthPx, yPx - prev.y * heightPx)
@@ -63,7 +64,7 @@ object IosInkController {
                         dtMs = dt,
                         previousWidth = prev.w,
                         baseWidth = baseWidth,
-                        isHighlighter = false
+                        isHighlighter = isHighlighter
                     )
                 }
             }
@@ -71,7 +72,7 @@ object IosInkController {
             out.add(sample)
             previous = sample
         }
-        return IosStroke(colorArgb, baseWidth, out)
+        return IosStroke(colorArgb, baseWidth, out, isHighlighter)
     }
 
     /** Draws one stroke's variable-width envelope via [drawSegment]. */

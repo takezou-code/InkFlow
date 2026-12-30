@@ -255,6 +255,7 @@ private fun IosEditorScreen(
     val contentColor = glassContentColor(isDark)
     var color by remember { mutableStateOf(Palette[0]) }
     var strokeWidth by remember { mutableStateOf(4f) }
+    var highlighter by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val editorState = remember(doc.uri) { IosEditorState(source) }
     val strokes = remember { mutableStateListOf<IosStroke>() }
@@ -417,7 +418,7 @@ private fun IosEditorScreen(
                 .padding(horizontal = 14.dp)
                 .background(if (isDark) Color(0xFF1E293B) else Color.White, RoundedCornerShape(18.dp))
                 .border(0.75.dp, contentColor.copy(alpha = 0.15f), RoundedCornerShape(18.dp))
-                .pointerInput(color, strokeWidth, loaded) {
+                .pointerInput(color, strokeWidth, highlighter, loaded) {
                     awaitPointerEventScope {
                         val w = size.width.toFloat().coerceAtLeast(1f)
                         val h = size.height.toFloat().coerceAtLeast(1f)
@@ -459,7 +460,8 @@ private fun IosEditorScreen(
                                     widthPx = w,
                                     heightPx = h,
                                     dtMs = dts,
-                                    pressures = pressures
+                                    pressures = pressures,
+                                    isHighlighter = highlighter
                                 )
                                 strokes.add(stroke)
                                 commitCurrentPage()
@@ -477,14 +479,16 @@ private fun IosEditorScreen(
                     )
                 }
                 for (st in strokes) {
-                    val c = Color(st.colorArgb)
+                    val c = strokeColor(Color(st.colorArgb), st.isHighlighter)
+                    val blend = strokeBlendMode(st.isHighlighter)
                     IosInkController.render(st) { x0, y0, x1, y1, width ->
                         drawLine(
                             color = c,
                             start = Offset(x0 * size.width, y0 * size.height),
                             end = Offset(x1 * size.width, y1 * size.height),
                             strokeWidth = width * density,
-                            cap = StrokeCap.Round
+                            cap = StrokeCap.Round,
+                            blendMode = blend
                         )
                     }
                 }
@@ -498,6 +502,16 @@ private fun IosEditorScreen(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            Text(
+                text = if (highlighter) "Highlight" else "Pen",
+                color = if (highlighter) DefaultAccentColor else contentColor,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(12.dp))
+                    .glassClickable(onClick = { highlighter = !highlighter }, shape = RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            )
             Palette.forEach { c ->
                 Box(
                     modifier = Modifier

@@ -13,7 +13,8 @@ data class IosSample(val x: Float, val y: Float, val w: Float)
 data class IosStroke(
     val colorArgb: Int,
     val width: Float,
-    val points: List<IosSample>
+    val points: List<IosSample>,
+    val isHighlighter: Boolean = false
 )
 
 /**
@@ -35,6 +36,7 @@ class IosEditorState(private val source: DocumentSource) {
             val obj = item as? JsonValue.Obj ?: return@mapNotNull null
             val color = (obj.fields["color"] as? JsonValue.Num)?.value?.toInt() ?: 0
             val width = (obj.fields["width"] as? JsonValue.Num)?.value?.toFloat() ?: 4f
+            val highlighter = (obj.fields["highlighter"] as? JsonValue.Bool)?.value ?: false
             val pts = (obj.fields["points"] as? JsonValue.Arr)?.items.orEmpty()
             val points = pts.mapNotNull { p ->
                 val arr = p as? JsonValue.Arr ?: return@mapNotNull null
@@ -43,7 +45,7 @@ class IosEditorState(private val source: DocumentSource) {
                 val w = (arr.items.getOrNull(2) as? JsonValue.Num)?.value?.toFloat() ?: width
                 IosSample(x, y, w)
             }
-            if (points.size < 2) null else IosStroke(color, width, points)
+            if (points.size < 2) null else IosStroke(color, width, points, highlighter)
         }
     }
 
@@ -84,6 +86,7 @@ class IosEditorState(private val source: DocumentSource) {
             val obj = item as? JsonValue.Obj ?: return@mapNotNull null
             val color = (obj.fields["color"] as? JsonValue.Num)?.value?.toInt() ?: 0
             val width = (obj.fields["width"] as? JsonValue.Num)?.value?.toFloat() ?: 4f
+            val highlighter = (obj.fields["highlighter"] as? JsonValue.Bool)?.value ?: false
             val pts = (obj.fields["points"] as? JsonValue.Arr)?.items.orEmpty()
             val points = pts.mapNotNull { p ->
                 val arr = p as? JsonValue.Arr ?: return@mapNotNull null
@@ -92,7 +95,7 @@ class IosEditorState(private val source: DocumentSource) {
                 val w = (arr.items.getOrNull(2) as? JsonValue.Num)?.value?.toFloat() ?: width
                 IosSample(x, y, w)
             }
-            if (points.size < 2) null else IosStroke(color, width, points)
+            if (points.size < 2) null else IosStroke(color, width, points, highlighter)
         }
     }
 
@@ -121,6 +124,7 @@ class IosEditorState(private val source: DocumentSource) {
                     "id" to JsonValue.Str(strokeId(index)),
                     "color" to JsonValue.Num(s.colorArgb.toDouble()),
                     "width" to JsonValue.Num(s.width.toDouble()),
+                    "highlighter" to JsonValue.Bool(s.isHighlighter),
                     "points" to JsonValue.Arr(
                         s.points.map { p ->
                             JsonValue.Arr(
@@ -151,7 +155,8 @@ class IosEditorState(private val source: DocumentSource) {
             """{"x":${p.x},"y":${p.y},"w":${p.w}}"""
         }
         val id = strokeId(index)
-        return """{"id":${q(id)},"documentUri":${q(documentUri)},"pageIndex":$pageIndex,"color":${stroke.colorArgb},"strokeWidth":${stroke.width},"boundsLeft":${xs.minOrNull() ?: 0f},"boundsTop":${ys.minOrNull() ?: 0f},"boundsRight":${xs.maxOrNull() ?: 0f},"boundsBottom":${ys.maxOrNull() ?: 0f},"isHighlighter":false,"toolKind":"PEN","samples":[$samples]}"""
+        val tool = if (stroke.isHighlighter) "HIGHLIGHTER" else "PEN"
+        return """{"id":${q(id)},"documentUri":${q(documentUri)},"pageIndex":$pageIndex,"color":${stroke.colorArgb},"strokeWidth":${stroke.width},"boundsLeft":${xs.minOrNull() ?: 0f},"boundsTop":${ys.minOrNull() ?: 0f},"boundsRight":${xs.maxOrNull() ?: 0f},"boundsBottom":${ys.maxOrNull() ?: 0f},"isHighlighter":${stroke.isHighlighter},"toolKind":${q(tool)},"samples":[$samples]}"""
     }
 
     private fun strokeId(index: Int): String = "ios-note-$index"
