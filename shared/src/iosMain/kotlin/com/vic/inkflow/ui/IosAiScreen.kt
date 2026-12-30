@@ -131,7 +131,10 @@ fun IosAiScreen(
                                         .values.flatten()
                                     "Note has ${strokes.size} stroke(s); " +
                                         strokes.take(20).joinToString(" ") { st ->
-                                            "stroke(${st.points.size} pts, w=${st.width})"
+                                            val xs = st.points.map { it.x }
+                                            val ys = st.points.map { it.y }
+                                            "stroke(${st.points.size} pts, w=${st.width}, " +
+                                                "bbox=(${xs.minOrNull() ?: 0f},${ys.minOrNull() ?: 0f})-(${xs.maxOrNull() ?: 0f},${ys.maxOrNull() ?: 0f}))"
                                         }
                                 } else ""
                                 com.vic.inkflow.ai.IosAiHost(provider).run(question.trim(), documentText = noteText)
