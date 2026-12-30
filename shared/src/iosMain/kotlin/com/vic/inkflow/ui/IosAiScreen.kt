@@ -46,6 +46,7 @@ fun IosAiScreen(isDark: Boolean, onBack: () -> Unit) {
     var answer by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var useAgentLoop by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -83,6 +84,20 @@ fun IosAiScreen(isDark: Boolean, onBack: () -> Unit) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(14.dp))
+                .glassClickable(onClick = { useAgentLoop = !useAgentLoop }, shape = RoundedCornerShape(14.dp))
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            Text(
+                text = if (useAgentLoop) "✓ Use shared AgentLoop" else "Use shared AgentLoop",
+                color = if (useAgentLoop) DefaultAccentColor else contentColor.copy(alpha = 0.75f),
+                fontSize = 13.sp
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
                 .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(16.dp))
                 .glassClickable(
                     onClick = {
@@ -95,11 +110,21 @@ fun IosAiScreen(isDark: Boolean, onBack: () -> Unit) {
                         status = "Asking…"
                         answer = null
                         scope.launch {
-                            val reply = IosAiClient(
+                            val client = IosAiClient(
                                 endpoint = endpoint.trim(),
                                 apiKey = apiKey.trim(),
                                 model = model.trim()
-                            ).ask(question.trim())
+                            )
+                            val reply = if (useAgentLoop) {
+                                val provider = com.vic.inkflow.ai.IosHttpAgentProvider(
+                                    endpoint = endpoint.trim(),
+                                    apiKey = apiKey.trim(),
+                                    model = model.trim()
+                                ) { body -> client.postRaw(body) }
+                                com.vic.inkflow.ai.IosAiHost(provider).run(question.trim())
+                            } else {
+                                client.ask(question.trim())
+                            }
                             answer = reply
                             status = if (reply != null) "Done" else "Request failed"
                             busy = false

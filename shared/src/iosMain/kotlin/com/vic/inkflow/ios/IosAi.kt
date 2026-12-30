@@ -52,6 +52,23 @@ class IosAiClient(
         }
     }
 
+    /** Posts an arbitrary OpenAI-compatible chat body (used by the AgentLoop provider). */
+    suspend fun postRaw(bodyJson: String): String? = withContext(Dispatchers.Default) {
+        val url = NSURL.URLWithString(endpoint) ?: return@withContext null
+        val request = NSMutableURLRequest(uRL = url)
+        request.setHTTPMethod("POST")
+        request.setValue("application/json", forHTTPHeaderField = "Content-Type")
+        request.setValue("Bearer $apiKey", forHTTPHeaderField = "Authorization")
+        request.setHTTPBody(bodyJson.encodeToByteArray().toNSData())
+        suspendCancellableCoroutine { cont ->
+            NSURLSession.sharedSession.dataTaskWithRequest(request) { data, response, _ ->
+                val code = (response as? NSHTTPURLResponse)?.statusCode() ?: 0L
+                if (code in 200L..299L && data != null) cont.resume(data.toByteArray().decodeToString())
+                else cont.resume(null)
+            }.resume()
+        }
+    }
+
     private fun bodyJson(prompt: String): String {
         val msgs =
             """[{"role":"system","content":"You are InkFlow's assistant. Answer concisely in the user's language."},{"role":"user","content":${q(prompt)}}]"""
