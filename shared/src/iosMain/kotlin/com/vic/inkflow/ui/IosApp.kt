@@ -76,7 +76,19 @@ fun InkFlowIosApp(source: DocumentSource = IosDocumentSource()) {
             AuroraBackground(isDarkTheme = isDark, modifier = Modifier.fillMaxSize())
             val doc = openDoc
             if (showSync) {
-                IosSyncScreen(isDark = isDark, onBack = { showSync = false })
+                IosSyncScreen(
+                    isDark = isDark,
+                    onBack = { showSync = false },
+                    onPushNote = { h, p, k ->
+                        val uri = library.docs.firstOrNull()?.uri
+                        if (uri != null) {
+                            scope.launch {
+                                val r = pushNoteToServer(source, h, p, k, uri)
+                                library.setImportStatus(r)
+                            }
+                        }
+                    }
+                )
             } else if (showAi) {
                 IosAiScreen(isDark = isDark, onBack = { showAi = false })
             } else if (doc == null) {
@@ -84,6 +96,7 @@ fun InkFlowIosApp(source: DocumentSource = IosDocumentSource()) {
                     isDark = isDark,
                     docs = library.docs,
                     error = library.error,
+                    status = library.status,
                     onNew = { library.newDocument() },
                     onImport = { picker.present() },
                     onSync = { showSync = true },
@@ -112,6 +125,7 @@ private fun IosLibraryScreen(
     isDark: Boolean,
     docs: List<DocumentRef>,
     error: String?,
+    status: String?,
     onNew: () -> Unit,
     onImport: () -> Unit,
     onSync: () -> Unit,
@@ -156,6 +170,9 @@ private fun IosLibraryScreen(
 
         if (error != null) {
             Text(error, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+        }
+        if (status != null) {
+            Text(status, color = contentColor.copy(alpha = 0.75f), fontSize = 12.sp)
         }
 
         Column(
@@ -459,5 +476,38 @@ private fun IosEditorScreen(
                 )
             )
         }
+    }
+}
+
+
+/**
+ * Push a note's strokes to the sync server as `upsert_stroke` proposal ops (M2).
+ * Kept outside the composable so the UI only passes host/port/psk/uri.
+ */
+suspend fun pushNoteToServer(
+    source: DocumentSource,
+    host: String,
+    port: Int,
+    psk: String,
+    noteUri: String
+): String {
+    val editor = IosEditorState(source)
+    val strokes = editor.load(noteUri)
+    if (strokes.isEmpty()) return "nothing to push"
+    val client = com.vic.inkflow.sync.IosSyncClient(
+        host = host,
+        port = port,
+        deviceId = "ios-${com.vic.inkflow.util.iosNowMillis()}",
+        psk = psk
+    )
+    return try {
+        if (!client.connect()) return "handshake failed"
+        val ops = strokes.mapIndexed { i, st ->
+            client.upsertStrokeOp(editor.strokeJson(noteUri, 0, st, i))
+        }.joinToString(",")
+        val reply = client.submitProposal(noteUri, baseDocVersion = "", opsJson = "[$ops]", instanceId = client.instanceId)
+        if (reply != null && reply.contains("\"ok\":true")) "pushed ${strokes.size} stroke(s)" else "push failed: ${reply?.take(120)}"
+    } finally {
+        client.close()
     }
 }

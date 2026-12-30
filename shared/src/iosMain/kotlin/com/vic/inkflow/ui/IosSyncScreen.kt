@@ -39,7 +39,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun IosSyncScreen(
     isDark: Boolean,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onPushNote: (host: String, port: Int, psk: String) -> Unit = { _, _, _ -> }
 ) {
     val contentColor = glassContentColor(isDark)
     val scope = rememberCoroutineScope()
@@ -49,6 +50,7 @@ fun IosSyncScreen(
     var status by remember { mutableStateOf("Not connected") }
     var manifest by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var docUri by remember { mutableStateOf("") }
 
     suspend fun run() {
         busy = true
@@ -106,6 +108,8 @@ fun IosSyncScreen(
         SyncField("Port", port, isDark, contentColor) { port = it }
         SyncField("Pairing code", psk, isDark, contentColor) { psk = it }
 
+        SyncField("Note URI to push", docUri, isDark, contentColor) { docUri = it }
+
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(
                 modifier = Modifier
@@ -119,6 +123,27 @@ fun IosSyncScreen(
                 contentAlignment = Alignment.Center
             ) {
                 Text(if (busy) "Working…" else "Connect & list", color = contentColor, fontSize = 14.sp)
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(16.dp))
+                    .glassClickable(
+                        onClick = {
+                            if (!busy && docUri.isNotBlank()) {
+                                onPushNote(
+                                    host.trim(),
+                                    port.trim().toIntOrNull() ?: 53531,
+                                    psk.trim()
+                                )
+                            }
+                        },
+                        shape = RoundedCornerShape(16.dp)
+                    )
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("Push note", color = DefaultAccentColor, fontSize = 14.sp)
             }
         }
 

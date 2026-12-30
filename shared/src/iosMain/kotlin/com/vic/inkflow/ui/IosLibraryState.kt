@@ -26,6 +26,12 @@ class IosLibraryState(
         private set
     var error by mutableStateOf<String?>(null)
         private set
+    var status by mutableStateOf<String?>(null)
+        private set
+
+    fun setImportStatus(message: String) {
+        status = message
+    }
 
     fun refresh() {
         scope.launch {
