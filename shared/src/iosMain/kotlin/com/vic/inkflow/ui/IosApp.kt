@@ -353,8 +353,11 @@ private fun IosEditorScreen(
                             val pressed = down.changes.firstOrNull { it.pressed } ?: continue
                             val current = mutableListOf<Pair<Float, Float>>()
                             val dts = mutableListOf<Long>()
+                            val pressures = mutableListOf<Float?>()
+                            val stylus = pressed.type == androidx.compose.ui.input.pointer.PointerType.Stylus
                             current.add(pressed.position.x / w to pressed.position.y / h)
                             dts.add(0L)
+                            pressures.add(if (stylus) pressed.pressure else null)
                             var lastTime = pressed.uptimeMillis
                             val pointerId = pressed.id
                             while (true) {
@@ -362,6 +365,7 @@ private fun IosEditorScreen(
                                 val change = event.changes.firstOrNull { it.id == pointerId } ?: break
                                 current.add(change.position.x / w to change.position.y / h)
                                 dts.add((change.uptimeMillis - lastTime).coerceAtLeast(1L))
+                                pressures.add(if (stylus) change.pressure else null)
                                 lastTime = change.uptimeMillis
                                 change.consume()
                                 if (!change.pressed) break
@@ -373,7 +377,8 @@ private fun IosEditorScreen(
                                     points = current,
                                     widthPx = w,
                                     heightPx = h,
-                                    dtMs = dts
+                                    dtMs = dts,
+                                    pressures = pressures
                                 )
                                 strokes.add(stroke)
                                 scope.launch { editorState.save(doc.uri, strokes.toList()) }

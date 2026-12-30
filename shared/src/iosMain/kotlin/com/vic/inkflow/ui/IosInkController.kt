@@ -5,17 +5,23 @@ import kotlin.math.hypot
 /**
  * Variable-width ink for the iOS canvas (M3).
  *
- * Every sample gets a drawn width from the shared [com.vic.inkflow.util.InkWidthModel]
- * (velocity path; [IosSample.w]); the canvas renders the envelope the same way
- * Android does — a polyline of round-capped segments whose radius follows the
- * sample width. Keeping this here (not in the Composable) means the width rule
- * is testable and the UI stays a pure projection of [IosStroke].
+ * Every sample gets a drawn width from the shared [com.vic.inkflow.util.InkWidthModel]:
+ *  - pressure path when a stylus reports pressure (Apple Pencil → 0..1),
+ *  - velocity path otherwise (finger / pressureless stylus), the same curve the
+ *    tablet's fallback uses.
+ *
+ * The canvas renders the envelope the same way Android does — a polyline of
+ * round-capped segments whose width follows the sample width.
  */
 object IosInkController {
 
     /**
      * Builds a stroke from raw pointer samples (page fractions), applying the
-     * velocity width model sample by sample.
+     * width model sample by sample.
+     *
+     * @param pressures normalised 0..1 pressure per sample (same length as
+     *   [points]); null entries mean "no pressure" and fall back to velocity.
+     * @param dtMs time deltas per sample (same length as [points]).
      */
     fun buildStroke(
         colorArgb: Int,
@@ -23,7 +29,8 @@ object IosInkController {
         points: List<Pair<Float, Float>>,
         widthPx: Float,
         heightPx: Float,
-        dtMs: List<Long>? = null
+        dtMs: List<Long>? = null,
+        pressures: List<Float?>? = null
     ): IosStroke {
         val out = ArrayList<IosSample>(points.size)
         var previous: IosSample? = null
@@ -32,18 +39,33 @@ object IosInkController {
             val xPx = fx * widthPx
             val yPx = fy * heightPx
             val prev = previous
-            val w = if (prev == null) {
-                baseWidth
-            } else {
-                val distPx = hypot(xPx - prev.x * widthPx, yPx - prev.y * heightPx)
-                val dt = dtMs?.getOrNull(i) ?: 16L
-                com.vic.inkflow.util.InkWidthModel.widthFor(
-                    distPx = distPx,
-                    dtMs = dt,
+            val pressure = pressures?.getOrNull(i)
+            val w = when {
+                prev == null -> if (pressure != null) {
+                    com.vic.inkflow.util.InkWidthModel.widthForPressure(
+                        previousWidth = baseWidth,
+                        baseWidth = baseWidth,
+                        pressure = pressure,
+                        isHighlighter = false
+                    )
+                } else baseWidth
+                pressure != null -> com.vic.inkflow.util.InkWidthModel.widthForPressure(
                     previousWidth = prev.w,
                     baseWidth = baseWidth,
+                    pressure = pressure,
                     isHighlighter = false
                 )
+                else -> {
+                    val distPx = hypot(xPx - prev.x * widthPx, yPx - prev.y * heightPx)
+                    val dt = dtMs?.getOrNull(i) ?: 16L
+                    com.vic.inkflow.util.InkWidthModel.widthFor(
+                        distPx = distPx,
+                        dtMs = dt,
+                        previousWidth = prev.w,
+                        baseWidth = baseWidth,
+                        isHighlighter = false
+                    )
+                }
             }
             val sample = IosSample(fx, fy, w)
             out.add(sample)
@@ -59,7 +81,7 @@ object IosInkController {
         for (i in 1 until pts.size) {
             val a = pts[i - 1]
             val b = pts[i]
-            // width is in page-fraction-relative points: keep the wider end.
+            // width is in the same unit as the stroke's base width: keep the wider end.
             drawSegment(a.x, a.y, b.x, b.y, maxOf(a.w, b.w))
         }
     }
