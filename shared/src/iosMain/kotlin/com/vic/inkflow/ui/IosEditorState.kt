@@ -6,11 +6,14 @@ import com.vic.inkflow.data.store.DocumentSource
 import com.vic.inkflow.json.Json
 import com.vic.inkflow.json.JsonValue
 
+/** One sample: page fraction (0..1) plus its drawn width in points. */
+data class IosSample(val x: Float, val y: Float, val w: Float)
+
 /** One freehand stroke in editor-local coordinates (points are page fractions 0..1). */
 data class IosStroke(
     val colorArgb: Int,
     val width: Float,
-    val points: List<Pair<Float, Float>>
+    val points: List<IosSample>
 )
 
 /**
@@ -18,7 +21,7 @@ data class IosStroke(
  * client needs (M2 proposal_submit).
  *
  * The file format is a small JSON document using the shared [Json] reader and
- * writer. `handle` is what the tablet/desktop can parse as a stroke.
+ * writer: `{version, strokes:[{id,color,width,points:[[x,y,w],…]}]}`.
  */
 class IosEditorState(private val source: DocumentSource) {
 
@@ -32,13 +35,13 @@ class IosEditorState(private val source: DocumentSource) {
             val obj = item as? JsonValue.Obj ?: return@mapNotNull null
             val color = (obj.fields["color"] as? JsonValue.Num)?.value?.toInt() ?: 0
             val width = (obj.fields["width"] as? JsonValue.Num)?.value?.toFloat() ?: 4f
-            val id = (obj.fields["id"] as? JsonValue.Str)?.value
             val pts = (obj.fields["points"] as? JsonValue.Arr)?.items.orEmpty()
             val points = pts.mapNotNull { p ->
                 val arr = p as? JsonValue.Arr ?: return@mapNotNull null
                 val x = (arr.items.getOrNull(0) as? JsonValue.Num)?.value?.toFloat() ?: return@mapNotNull null
                 val y = (arr.items.getOrNull(1) as? JsonValue.Num)?.value?.toFloat() ?: return@mapNotNull null
-                Pair(x, y)
+                val w = (arr.items.getOrNull(2) as? JsonValue.Num)?.value?.toFloat() ?: width
+                IosSample(x, y, w)
             }
             if (points.size < 2) null else IosStroke(color, width, points)
         }
@@ -52,7 +55,15 @@ class IosEditorState(private val source: DocumentSource) {
                     "color" to JsonValue.Num(s.colorArgb.toDouble()),
                     "width" to JsonValue.Num(s.width.toDouble()),
                     "points" to JsonValue.Arr(
-                        s.points.map { (x, y) -> JsonValue.Arr(listOf(JsonValue.Num(x.toDouble()), JsonValue.Num(y.toDouble()))) }
+                        s.points.map { p ->
+                            JsonValue.Arr(
+                                listOf(
+                                    JsonValue.Num(p.x.toDouble()),
+                                    JsonValue.Num(p.y.toDouble()),
+                                    JsonValue.Num(p.w.toDouble())
+                                )
+                            )
+                        }
                     )
                 )
             )
@@ -63,14 +74,14 @@ class IosEditorState(private val source: DocumentSource) {
 
     /**
      * Builds the `StrokeWithSamples`-shaped JSON the tablet's `upsert_stroke`
-     * proposal op expects: raster points plus bounding box, color, width.
-     * [documentUri] and [pageIndex] scope the stroke the same way `Stroke` does.
+     * proposal op expects: samples (with per-sample width), bounding box,
+     * color, base width.
      */
     fun strokeJson(documentUri: String, pageIndex: Int, stroke: IosStroke, index: Int = 0): String {
-        val xs = stroke.points.map { it.first }
-        val ys = stroke.points.map { it.second }
-        val samples = stroke.points.joinToString(",") { (x, y) ->
-            """{"x":${x},"y":${y},"w":${stroke.width / 100.0}}"""
+        val xs = stroke.points.map { it.x }
+        val ys = stroke.points.map { it.y }
+        val samples = stroke.points.joinToString(",") { p ->
+            """{"x":${p.x},"y":${p.y},"w":${p.w}}"""
         }
         val id = strokeId(index)
         return """{"id":${q(id)},"documentUri":${q(documentUri)},"pageIndex":$pageIndex,"color":${stroke.colorArgb},"strokeWidth":${stroke.width},"boundsLeft":${xs.minOrNull() ?: 0f},"boundsTop":${ys.minOrNull() ?: 0f},"boundsRight":${xs.maxOrNull() ?: 0f},"boundsBottom":${ys.maxOrNull() ?: 0f},"isHighlighter":false,"toolKind":"PEN","samples":[$samples]}"""

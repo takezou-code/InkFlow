@@ -306,9 +306,7 @@ private fun IosEditorScreen(
                     .glassClickable(
                         onClick = {
                             scope.launch {
-                                val bytes = com.vic.inkflow.export.IosPdfExport.export(
-                                    strokes.map { Triple(it.colorArgb, it.width, it.points) }
-                                )
+                                val bytes = com.vic.inkflow.export.IosPdfExport.export(strokes.toList())
                                 val name = doc.displayName.substringBeforeLast('.') + ".pdf"
                                 source.write("file://${com.vic.inkflow.data.store.IosDocumentSource.defaultDir()}/$name", bytes)
                                 exportedName = name
@@ -348,23 +346,35 @@ private fun IosEditorScreen(
                 .border(0.75.dp, contentColor.copy(alpha = 0.15f), RoundedCornerShape(18.dp))
                 .pointerInput(color, strokeWidth, loaded) {
                     awaitPointerEventScope {
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        val h = size.height.toFloat().coerceAtLeast(1f)
                         while (true) {
                             val down = awaitPointerEvent()
                             val pressed = down.changes.firstOrNull { it.pressed } ?: continue
                             val current = mutableListOf<Pair<Float, Float>>()
-                            val w = size.width.toFloat().coerceAtLeast(1f)
-                            val h = size.height.toFloat().coerceAtLeast(1f)
+                            val dts = mutableListOf<Long>()
                             current.add(pressed.position.x / w to pressed.position.y / h)
+                            dts.add(0L)
+                            var lastTime = pressed.uptimeMillis
                             val pointerId = pressed.id
                             while (true) {
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull { it.id == pointerId } ?: break
                                 current.add(change.position.x / w to change.position.y / h)
+                                dts.add((change.uptimeMillis - lastTime).coerceAtLeast(1L))
+                                lastTime = change.uptimeMillis
                                 change.consume()
                                 if (!change.pressed) break
                             }
                             if (current.size > 1) {
-                                val stroke = IosStroke(color.value.toLong().toInt(), strokeWidth, current.toList())
+                                val stroke = IosInkController.buildStroke(
+                                    colorArgb = color.value.toLong().toInt(),
+                                    baseWidth = strokeWidth,
+                                    points = current,
+                                    widthPx = w,
+                                    heightPx = h,
+                                    dtMs = dts
+                                )
                                 strokes.add(stroke)
                                 scope.launch { editorState.save(doc.uri, strokes.toList()) }
                             }
@@ -381,16 +391,13 @@ private fun IosEditorScreen(
                     )
                 }
                 for (st in strokes) {
-                    if (st.points.size < 2) continue
                     val c = Color(st.colorArgb)
-                    for (i in 1 until st.points.size) {
-                        val (x0, y0) = st.points[i - 1]
-                        val (x1, y1) = st.points[i]
+                    IosInkController.render(st) { x0, y0, x1, y1, width ->
                         drawLine(
                             color = c,
                             start = Offset(x0 * size.width, y0 * size.height),
                             end = Offset(x1 * size.width, y1 * size.height),
-                            strokeWidth = st.width * density,
+                            strokeWidth = width * density,
                             cap = StrokeCap.Round
                         )
                     }

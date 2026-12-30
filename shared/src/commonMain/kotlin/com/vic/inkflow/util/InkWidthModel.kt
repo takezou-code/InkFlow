@@ -108,6 +108,28 @@ object InkWidthModel {
         return smoothWidth(previousWidth, velocityTarget, responsiveness)
     }
 
+    /**
+     * Pressure-aware width for a stylus (M3, iOS Apple Pencil): thickness comes
+     * from [pressure] (0..1) instead of speed, then eases through the same
+     * [smoothWidth] the velocity path uses so the pressure path and the
+     * velocity path produce the same smoothness.
+     *
+     * Apple Pencil reports force mostly in range 0..~4.17; callers pass a
+     * normalised pressure (UITouch.force / maximumPossibleForce).
+     */
+    fun widthForPressure(
+        previousWidth: Float,
+        baseWidth: Float,
+        pressure: Float,
+        isHighlighter: Boolean,
+        responsiveness: Float = DEFAULT_RESPONSIVENESS
+    ): Float {
+        if (isHighlighter) return baseWidth
+        val p = pressure.coerceIn(0f, 1f)
+        val target = baseWidth * (MIN_MULT + (MAX_MULT - MIN_MULT) * p)
+        return smoothWidth(previousWidth, target, responsiveness)
+    }
+
     /** Convenience overload taking the previous sample's position directly. */
     fun widthFor(
         previous: StrokePoint,
