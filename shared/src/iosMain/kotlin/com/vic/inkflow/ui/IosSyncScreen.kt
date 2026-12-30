@@ -41,7 +41,8 @@ fun IosSyncScreen(
     isDark: Boolean,
     onBack: () -> Unit,
     initialNoteUri: String = "",
-    onPushNote: (host: String, port: Int, psk: String, noteUri: String) -> Unit = { _, _, _, _ -> }
+    onPushNote: (host: String, port: Int, psk: String, noteUri: String) -> Unit = { _, _, _, _ -> },
+    onPullDoc: (host: String, port: Int, psk: String, remoteUri: String) -> Unit = { _, _, _, _ -> }
 ) {
     val contentColor = glassContentColor(isDark)
     val scope = rememberCoroutineScope()
@@ -146,6 +147,28 @@ fun IosSyncScreen(
                 contentAlignment = Alignment.Center
             ) {
                 Text("Push note", color = DefaultAccentColor, fontSize = 14.sp)
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(16.dp))
+                    .glassClickable(
+                        onClick = {
+                            if (!busy && docUri.isNotBlank()) {
+                                onPullDoc(
+                                    host.trim(),
+                                    port.trim().toIntOrNull() ?: 53531,
+                                    psk.trim(),
+                                    docUri.trim()
+                                )
+                            }
+                        },
+                        shape = RoundedCornerShape(16.dp)
+                    )
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("Pull", color = DefaultAccentColor, fontSize = 14.sp)
             }
         }
 

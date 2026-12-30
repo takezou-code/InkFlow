@@ -87,6 +87,31 @@ fun InkFlowIosApp(source: DocumentSource = IosDocumentSource()) {
                             val r = pushNoteToServer(source, h, p, k, uri)
                             library.setImportStatus(r)
                         }
+                    },
+                    onPullDoc = { h, p, k, remoteUri ->
+                        scope.launch {
+                            val client = com.vic.inkflow.sync.IosSyncClient(
+                                host = h, port = p,
+                                deviceId = "ios-${com.vic.inkflow.util.iosNowMillis()}",
+                                psk = k
+                            )
+                            try {
+                                if (!client.connect()) {
+                                    library.setImportStatus("pull: handshake failed")
+                                } else {
+                                    val name = remoteUri.substringAfterLast('/').ifBlank { "pulled.pdf" }
+                                    val local = com.vic.inkflow.sync.IosPull(client).pullDocument(remoteUri, source, name)
+                                    library.setImportStatus(
+                                        if (local != null) {
+                                            library.refresh()
+                                            "pulled $name"
+                                        } else "pull failed"
+                                    )
+                                }
+                            } finally {
+                                client.close()
+                            }
+                        }
                     }
                 )
             } else if (showAi) {
