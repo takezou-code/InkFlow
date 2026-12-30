@@ -360,8 +360,15 @@ private fun IosEditorScreen(
                             pressures.add(if (stylus) pressed.pressure else null)
                             var lastTime = pressed.uptimeMillis
                             val pointerId = pressed.id
+                            var suppressed = false
                             while (true) {
                                 val event = awaitPointerEvent()
+                                // Palm rejection: a second finger/stylus-down while drawing cancels this stroke.
+                                val otherDown = event.changes.any { it.id != pointerId && it.pressed && it.previousPressed == false }
+                                if (otherDown) {
+                                    suppressed = true
+                                    break
+                                }
                                 val change = event.changes.firstOrNull { it.id == pointerId } ?: break
                                 current.add(change.position.x / w to change.position.y / h)
                                 dts.add((change.uptimeMillis - lastTime).coerceAtLeast(1L))
@@ -370,6 +377,7 @@ private fun IosEditorScreen(
                                 change.consume()
                                 if (!change.pressed) break
                             }
+                            if (suppressed) continue
                             if (current.size > 1) {
                                 val stroke = IosInkController.buildStroke(
                                     colorArgb = color.value.toLong().toInt(),
