@@ -80,14 +80,12 @@ fun InkFlowIosApp(source: DocumentSource = IosDocumentSource()) {
             if (showSync) {
                 IosSyncScreen(
                     isDark = isDark,
+                    initialNoteUri = library.docs.firstOrNull()?.uri ?: "",
                     onBack = { showSync = false },
-                    onPushNote = { h, p, k ->
-                        val uri = library.docs.firstOrNull()?.uri
-                        if (uri != null) {
-                            scope.launch {
-                                val r = pushNoteToServer(source, h, p, k, uri)
-                                library.setImportStatus(r)
-                            }
+                    onPushNote = { h, p, k, uri ->
+                        scope.launch {
+                            val r = pushNoteToServer(source, h, p, k, uri)
+                            library.setImportStatus(r)
                         }
                     }
                 )

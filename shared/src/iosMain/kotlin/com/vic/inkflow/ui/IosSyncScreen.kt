@@ -40,7 +40,8 @@ import kotlinx.coroutines.launch
 fun IosSyncScreen(
     isDark: Boolean,
     onBack: () -> Unit,
-    onPushNote: (host: String, port: Int, psk: String) -> Unit = { _, _, _ -> }
+    initialNoteUri: String = "",
+    onPushNote: (host: String, port: Int, psk: String, noteUri: String) -> Unit = { _, _, _, _ -> }
 ) {
     val contentColor = glassContentColor(isDark)
     val scope = rememberCoroutineScope()
@@ -50,7 +51,7 @@ fun IosSyncScreen(
     var status by remember { mutableStateOf("Not connected") }
     var manifest by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    var docUri by remember { mutableStateOf("") }
+    var docUri by remember { mutableStateOf(initialNoteUri) }
 
     suspend fun run() {
         busy = true
@@ -134,7 +135,8 @@ fun IosSyncScreen(
                                 onPushNote(
                                     host.trim(),
                                     port.trim().toIntOrNull() ?: 53531,
-                                    psk.trim()
+                                    psk.trim(),
+                                    docUri.trim()
                                 )
                             }
                         },
