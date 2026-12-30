@@ -35,7 +35,12 @@ import kotlinx.coroutines.launch
  * the reply text is shown raw.
  */
 @Composable
-fun IosAiScreen(isDark: Boolean, onBack: () -> Unit) {
+fun IosAiScreen(
+    isDark: Boolean,
+    onBack: () -> Unit,
+    noteUri: String? = null,
+    source: com.vic.inkflow.data.store.DocumentSource? = null
+) {
     val contentColor = glassContentColor(isDark)
     val scope = rememberCoroutineScope()
 
@@ -121,7 +126,15 @@ fun IosAiScreen(isDark: Boolean, onBack: () -> Unit) {
                                     apiKey = apiKey.trim(),
                                     model = model.trim()
                                 ) { body -> client.postRaw(body) }
-                                com.vic.inkflow.ai.IosAiHost(provider).run(question.trim())
+                                val noteText = if (source != null && !noteUri.isNullOrBlank()) {
+                                    val strokes = com.vic.inkflow.ui.IosEditorState(source).loadAllPages(noteUri)
+                                        .values.flatten()
+                                    "Note has ${strokes.size} stroke(s); " +
+                                        strokes.take(20).joinToString(" ") { st ->
+                                            "stroke(${st.points.size} pts, w=${st.width})"
+                                        }
+                                } else ""
+                                com.vic.inkflow.ai.IosAiHost(provider).run(question.trim(), documentText = noteText)
                             } else {
                                 client.ask(question.trim())
                             }

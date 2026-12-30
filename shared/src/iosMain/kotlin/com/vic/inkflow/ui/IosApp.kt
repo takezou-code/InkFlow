@@ -115,7 +115,12 @@ fun InkFlowIosApp(source: DocumentSource = IosDocumentSource()) {
                     }
                 )
             } else if (showAi) {
-                IosAiScreen(isDark = isDark, onBack = { showAi = false })
+                IosAiScreen(
+                    isDark = isDark,
+                    onBack = { showAi = false },
+                    noteUri = library.docs.firstOrNull()?.uri,
+                    source = source
+                )
             } else if (doc == null) {
                 IosLibraryScreen(
                     isDark = isDark,
