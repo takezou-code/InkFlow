@@ -550,8 +550,9 @@ suspend fun pushNoteToServer(
     noteUri: String
 ): String {
     val editor = IosEditorState(source)
-    val strokes = editor.load(noteUri)
-    if (strokes.isEmpty()) return "nothing to push"
+    val pages = editor.loadAllPages(noteUri)
+    val total = pages.values.sumOf { it.size }
+    if (total == 0) return "nothing to push"
     val client = com.vic.inkflow.sync.IosSyncClient(
         host = host,
         port = port,
@@ -560,11 +561,13 @@ suspend fun pushNoteToServer(
     )
     return try {
         if (!client.connect()) return "handshake failed"
-        val ops = strokes.mapIndexed { i, st ->
-            client.upsertStrokeOp(editor.strokeJson(noteUri, 0, st, i))
+        val ops = pages.entries.sortedBy { it.key }.flatMap { (page, strokes) ->
+            strokes.mapIndexed { i, st ->
+                client.upsertStrokeOp(editor.strokeJson(noteUri, page, st, i))
+            }
         }.joinToString(",")
         val reply = client.submitProposal(noteUri, baseDocVersion = "", opsJson = "[$ops]", instanceId = client.instanceId)
-        if (reply != null && reply.contains("\"ok\":true")) "pushed ${strokes.size} stroke(s)" else "push failed: ${reply?.take(120)}"
+        if (reply != null && reply.contains("\"ok\":true")) "pushed $total stroke(s)" else "push failed: ${reply?.take(120)}"
     } finally {
         client.close()
     }
