@@ -256,6 +256,7 @@ private fun IosEditorScreen(
     var color by remember { mutableStateOf(Palette[0]) }
     var strokeWidth by remember { mutableStateOf(4f) }
     var highlighter by remember { mutableStateOf(false) }
+    var eraser by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val editorState = remember(doc.uri) { IosEditorState(source) }
     val strokes = remember { mutableStateListOf<IosStroke>() }
@@ -418,13 +419,33 @@ private fun IosEditorScreen(
                 .padding(horizontal = 14.dp)
                 .background(if (isDark) Color(0xFF1E293B) else Color.White, RoundedCornerShape(18.dp))
                 .border(0.75.dp, contentColor.copy(alpha = 0.15f), RoundedCornerShape(18.dp))
-                .pointerInput(color, strokeWidth, highlighter, loaded) {
+                .pointerInput(color, strokeWidth, highlighter, eraser, loaded) {
                     awaitPointerEventScope {
                         val w = size.width.toFloat().coerceAtLeast(1f)
                         val h = size.height.toFloat().coerceAtLeast(1f)
                         while (true) {
                             val down = awaitPointerEvent()
                             val pressed = down.changes.firstOrNull { it.pressed } ?: continue
+                            if (eraser) {
+                                // Eraser: remove the stroke closest to the tap (within ~36 px).
+                                val px = pressed.position.x
+                                val py = pressed.position.y
+                                var best = -1
+                                var bestDist = 36f
+                                strokes.forEachIndexed { idx, st ->
+                                    st.points.forEach { pt ->
+                                        val dx = pt.x * w - px
+                                        val dy = pt.y * h - py
+                                        val d = kotlin.math.hypot(dx, dy)
+                                        if (d < bestDist) { bestDist = d; best = idx }
+                                    }
+                                }
+                                if (best >= 0) {
+                                    strokes.removeAt(best)
+                                    commitCurrentPage()
+                                }
+                                continue
+                            }
                             val current = mutableListOf<Pair<Float, Float>>()
                             val dts = mutableListOf<Long>()
                             val pressures = mutableListOf<Float?>()
@@ -504,12 +525,22 @@ private fun IosEditorScreen(
         ) {
             Text(
                 text = if (highlighter) "Highlight" else "Pen",
-                color = if (highlighter) DefaultAccentColor else contentColor,
+                color = if (highlighter && !eraser) DefaultAccentColor else contentColor,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier
                     .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(12.dp))
-                    .glassClickable(onClick = { highlighter = !highlighter }, shape = RoundedCornerShape(12.dp))
+                    .glassClickable(onClick = { highlighter = !highlighter; eraser = false }, shape = RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            )
+            Text(
+                text = "Eraser",
+                color = if (eraser) DefaultAccentColor else contentColor,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(12.dp))
+                    .glassClickable(onClick = { eraser = !eraser }, shape = RoundedCornerShape(12.dp))
                     .padding(horizontal = 10.dp, vertical = 6.dp)
             )
             Palette.forEach { c ->
