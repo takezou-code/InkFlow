@@ -382,7 +382,7 @@ private fun IosEditorScreen(
                         onClick = {
                             scope.launch {
                                 val bytes = com.vic.inkflow.export.IosPdfExport.export(strokes.toList())
-                                val name = doc.displayName.substringBeforeLast('.') + ".pdf"
+                                val name = doc.displayName.substringBeforeLast('.') + (if (pageIndex > 0) "-p${pageIndex + 1}" else "") + ".pdf"
                                 source.write("file://${com.vic.inkflow.data.store.IosDocumentSource.defaultDir()}/$name", bytes)
                                 exportedName = name
                             }
