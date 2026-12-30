@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -42,6 +43,7 @@ import androidx.compose.ui.unit.sp
 import com.vic.inkflow.data.store.DocumentRef
 import com.vic.inkflow.data.store.DocumentSource
 import com.vic.inkflow.data.store.IosDocumentSource
+import com.vic.inkflow.ui.theme.DefaultAccentColor
 import com.vic.inkflow.ui.theme.InkDarkScheme
 import com.vic.inkflow.ui.theme.InkLightScheme
 import kotlinx.coroutines.launch
@@ -57,8 +59,8 @@ import kotlinx.coroutines.launch
 fun InkFlowIosApp(source: DocumentSource = IosDocumentSource()) {
     val isDark = isSystemInDarkTheme()
     MaterialTheme(colorScheme = if (isDark) InkDarkScheme else InkLightScheme) {
+        var exportedName by remember { mutableStateOf<String?>(null) }
         val scope = rememberCoroutineScope()
-    var exportedName by remember { mutableStateOf<String?>(null) }
         val library = remember(source) { IosLibraryState(source, scope) }
         LaunchedEffect(source) { library.refresh() }
 
@@ -255,16 +257,31 @@ private fun IosEditorScreen(
     val contentColor = glassContentColor(isDark)
     var color by remember { mutableStateOf(Palette[0]) }
     var strokeWidth by remember { mutableStateOf(4f) }
+    val scope = rememberCoroutineScope()
     val editorState = remember(doc.uri) { IosEditorState(source) }
     val strokes = remember { mutableStateListOf<IosStroke>() }
+    val pages = remember { mutableStateMapOf<Int, List<IosStroke>>() }
+    var pageIndex by remember { mutableStateOf(0) }
     var loaded by remember { mutableStateOf(false) }
     LaunchedEffect(doc.uri) {
-        val loadedStrokes = editorState.load(doc.uri)
+        val all = editorState.loadAllPages(doc.uri)
+        pages.clear()
+        pages.putAll(all)
+        if (pages.isEmpty()) pages[0] = emptyList()
         strokes.clear()
-        strokes.addAll(loadedStrokes)
+        strokes.addAll(pages[pageIndex] ?: emptyList())
         loaded = true
     }
-    val scope = rememberCoroutineScope()
+    fun commitCurrentPage() {
+        pages[pageIndex] = strokes.toList()
+        scope.launch { editorState.saveAllPages(doc.uri, pages.toMap()) }
+    }
+    fun switchPage(newIndex: Int) {
+        pages[pageIndex] = strokes.toList()
+        pageIndex = newIndex
+        strokes.clear()
+        strokes.addAll(pages[newIndex] ?: emptyList())
+    }
     var exportedName by remember { mutableStateOf<String?>(null) }
     val isPdf = doc.uri.endsWith(".pdf", ignoreCase = true)
     val pdfEngine = remember { com.vic.inkflow.render.IosPdfEngine() }
@@ -315,6 +332,47 @@ private fun IosEditorScreen(
                 )
             }
             Text(
+                text = "‹",
+                color = if (pageIndex > 0) contentColor else contentColor.copy(alpha = 0.25f),
+                fontSize = 18.sp,
+                modifier = Modifier.glassClickable(
+                    onClick = { if (pageIndex > 0) switchPage(pageIndex - 1) },
+                    shape = RoundedCornerShape(10.dp)
+                )
+            )
+            Text(
+                text = "${pageIndex + 1}/${pages.size.coerceAtLeast(1)}",
+                color = contentColor.copy(alpha = 0.7f),
+                fontSize = 12.sp,
+                modifier = Modifier.padding(horizontal = 6.dp)
+            )
+            Text(
+                text = "›",
+                color = if (pageIndex + 1 < pages.size) contentColor else contentColor.copy(alpha = 0.25f),
+                fontSize = 18.sp,
+                modifier = Modifier.glassClickable(
+                    onClick = { if (pageIndex + 1 < pages.size) switchPage(pageIndex + 1) },
+                    shape = RoundedCornerShape(10.dp)
+                )
+            )
+            Text(
+                text = "＋",
+                color = DefaultAccentColor,
+                fontSize = 15.sp,
+                modifier = Modifier
+                    .padding(horizontal = 8.dp)
+                    .glassClickable(
+                        onClick = {
+                            pages[pageIndex] = strokes.toList()
+                            val next = pages.keys.maxOrNull()?.plus(1) ?: 0
+                            pages[next] = emptyList()
+                            switchPage(next)
+                            scope.launch { editorState.saveAllPages(doc.uri, pages.toMap()) }
+                        },
+                        shape = RoundedCornerShape(10.dp)
+                    )
+            )
+            Text(
                 text = "Export",
                 color = com.vic.inkflow.ui.theme.DefaultAccentColor,
                 fontSize = 14.sp,
@@ -339,7 +397,7 @@ private fun IosEditorScreen(
                 modifier = Modifier.glassClickable(
                     onClick = {
                         strokes.removeLastOrNull()
-                        scope.launch { editorState.save(doc.uri, strokes.toList()) }
+                        commitCurrentPage()
                     },
                     shape = RoundedCornerShape(12.dp)
                 )
@@ -406,7 +464,7 @@ private fun IosEditorScreen(
                                     pressures = pressures
                                 )
                                 strokes.add(stroke)
-                                scope.launch { editorState.save(doc.uri, strokes.toList()) }
+                                commitCurrentPage()
                             }
                         }
                     }
