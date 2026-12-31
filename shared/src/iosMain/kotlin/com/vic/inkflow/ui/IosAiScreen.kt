@@ -34,6 +34,14 @@ import kotlinx.coroutines.launch
  * request goes out through [IosAiClient] (NSURLSession, OpenAI-compatible);
  * the reply text is shown raw.
  */
+
+/** Process-wide AI settings so the screen keeps values across navigation (Keychain later). */
+object IosAiSettings {
+    var endpoint: String = "https://api.openai.com/v1/chat/completions"
+    var apiKey: String = ""
+    var model: String = "gpt-4o-mini"
+}
+
 @Composable
 fun IosAiScreen(
     isDark: Boolean,
@@ -44,9 +52,9 @@ fun IosAiScreen(
     val contentColor = glassContentColor(isDark)
     val scope = rememberCoroutineScope()
 
-    var endpoint by remember { mutableStateOf("https://api.openai.com/v1/chat/completions") }
-    var apiKey by remember { mutableStateOf("") }
-    var model by remember { mutableStateOf("gpt-4o-mini") }
+    var endpoint by remember { mutableStateOf(IosAiSettings.endpoint) }
+    var apiKey by remember { mutableStateOf(IosAiSettings.apiKey) }
+    var model by remember { mutableStateOf(IosAiSettings.model) }
     var question by remember { mutableStateOf("") }
     var answer by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf("") }
@@ -81,9 +89,9 @@ fun IosAiScreen(
             )
         }
 
-        AiField("Endpoint", endpoint, isDark, contentColor) { endpoint = it }
-        AiField("API key", apiKey, isDark, contentColor) { apiKey = it }
-        AiField("Model", model, isDark, contentColor) { model = it }
+        AiField("Endpoint", endpoint, isDark, contentColor) { endpoint = it; IosAiSettings.endpoint = it }
+        AiField("API key", apiKey, isDark, contentColor) { apiKey = it; IosAiSettings.apiKey = it }
+        AiField("Model", model, isDark, contentColor) { model = it; IosAiSettings.model = it }
         AiField("Question", question, isDark, contentColor) { question = it }
 
         Box(
