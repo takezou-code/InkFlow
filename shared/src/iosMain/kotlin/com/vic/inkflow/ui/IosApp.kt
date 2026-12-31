@@ -36,6 +36,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -313,6 +316,9 @@ private fun IosEditorScreen(
     var strokeWidth by remember { mutableStateOf(4f) }
     var highlighter by remember { mutableStateOf(false) }
     var eraser by remember { mutableStateOf(false) }
+    var zoom by remember { mutableStateOf(1f) }
+    var panX by remember { mutableStateOf(0f) }
+    var panY by remember { mutableStateOf(0f) }
     val scope = rememberCoroutineScope()
     val editorState = remember(doc.uri) { IosEditorState(source) }
     val strokes = remember { mutableStateListOf<IosStroke>() }
@@ -337,6 +343,9 @@ private fun IosEditorScreen(
         pageIndex = newIndex
         strokes.clear()
         strokes.addAll(pages[newIndex] ?: emptyList())
+        zoom = 1f
+        panX = 0f
+        panY = 0f
     }
     var exportedName by remember { mutableStateOf<String?>(null) }
     val isPdf = doc.uri.endsWith(".pdf", ignoreCase = true)
@@ -473,8 +482,16 @@ private fun IosEditorScreen(
                 .weight(1f)
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp)
+                .clipToBounds()
                 .background(if (isDark) Color(0xFF1E293B) else Color.White, RoundedCornerShape(18.dp))
                 .border(0.75.dp, contentColor.copy(alpha = 0.15f), RoundedCornerShape(18.dp))
+                .pointerInput(Unit) {
+                    detectTransformGestures { _, pan, zoomChange, _ ->
+                        zoom = (zoom * zoomChange).coerceIn(0.5f, 4f)
+                        panX += pan.x
+                        panY += pan.y
+                    }
+                }
                 .pointerInput(color, strokeWidth, highlighter, eraser, loaded) {
                     awaitPointerEventScope {
                         val w = size.width.toFloat().coerceAtLeast(1f)
@@ -547,7 +564,16 @@ private fun IosEditorScreen(
                     }
                 }
         ) {
-            Canvas(Modifier.fillMaxSize()) {
+            Canvas(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = zoom
+                        scaleY = zoom
+                        translationX = panX
+                        translationY = panY
+                    }
+            ) {
                 pageBitmap?.let { bmp ->
                     val scale = size.width / bmp.width
                     drawImage(
