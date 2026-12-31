@@ -82,6 +82,32 @@ fun InkFlowIosApp(source: DocumentSource = IosDocumentSource()) {
                     isDark = isDark,
                     initialNoteUri = library.docs.firstOrNull()?.uri ?: "",
                     onBack = { showSync = false },
+                    onPullStrokes = { h, p, k, remoteUri ->
+                        scope.launch {
+                            val client = com.vic.inkflow.sync.IosSyncClient(
+                                host = h, port = p,
+                                deviceId = "ios-${com.vic.inkflow.util.iosNowMillis()}",
+                                psk = k
+                            )
+                            try {
+                                if (!client.connect()) {
+                                    library.setImportStatus("pull ink: handshake failed")
+                                } else {
+                                    val name = "pulled-${com.vic.inkflow.util.iosNowMillis()}.json"
+                                    val count = com.vic.inkflow.sync.IosPull(client)
+                                        .pullStrokesToNote(remoteUri, source, name)
+                                    library.setImportStatus(
+                                        if (count != null) {
+                                            library.refresh()
+                                            "pulled $count stroke(s) into $name"
+                                        } else "pull ink failed"
+                                    )
+                                }
+                            } finally {
+                                client.close()
+                            }
+                        }
+                    },
                     onPushNote = { h, p, k, uri ->
                         scope.launch {
                             val r = pushNoteToServer(source, h, p, k, uri)

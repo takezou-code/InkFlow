@@ -52,6 +52,51 @@ class IosPull(private val client: IosSyncClient) {
         }
     }
 
+
+
+    /**
+     * Pulls a document's strokes (`stroke_delta`) and converts the shared
+     * `StrokeWithSamples` JSON into the iOS note JSON (pages → strokes).
+     * Uses the shared Json parser; returns the number of strokes written, or
+     * null when the request failed.
+     */
+    suspend fun pullStrokesToNote(
+        documentUri: String,
+        source: DocumentSource,
+        localFileName: String
+    ): Int? {
+        val raw = client.strokeDelta(documentUri) ?: return null
+        val root = com.vic.inkflow.json.Json.parse(raw) as? com.vic.inkflow.json.JsonValue.Obj ?: return null
+        val payload = root.fields["payload"] as? com.vic.inkflow.json.JsonValue.Str
+            ?: return null
+        val payloadJson = com.vic.inkflow.json.Json.parse(payload.value) as? com.vic.inkflow.json.JsonValue.Obj
+            ?: return null
+        val strokesArr = payloadJson.fields["strokes"] as? com.vic.inkflow.json.JsonValue.Arr
+            ?: return null
+        val byPage = LinkedHashMap<Int, MutableList<com.vic.inkflow.ui.IosStroke>>()
+        for (item in strokesArr.items) {
+            val obj = item as? com.vic.inkflow.json.JsonValue.Obj ?: continue
+            val page = (obj.fields["pageIndex"] as? com.vic.inkflow.json.JsonValue.Num)?.value?.toInt() ?: 0
+            val color = (obj.fields["color"] as? com.vic.inkflow.json.JsonValue.Num)?.value?.toInt() ?: 0
+            val width = (obj.fields["strokeWidth"] as? com.vic.inkflow.json.JsonValue.Num)?.value?.toFloat() ?: 4f
+            val samplesArr = obj.fields["samples"] as? com.vic.inkflow.json.JsonValue.Arr ?: continue
+            val points = samplesArr.items.mapNotNull { sp ->
+                val so = sp as? com.vic.inkflow.json.JsonValue.Obj ?: return@mapNotNull null
+                val x = (so.fields["x"] as? com.vic.inkflow.json.JsonValue.Num)?.value?.toFloat() ?: return@mapNotNull null
+                val y = (so.fields["y"] as? com.vic.inkflow.json.JsonValue.Num)?.value?.toFloat() ?: return@mapNotNull null
+                val w = (so.fields["w"] as? com.vic.inkflow.json.JsonValue.Num)?.value?.toFloat() ?: width
+                com.vic.inkflow.ui.IosSample(x, y, w)
+            }
+            if (points.size < 2) continue
+            val highlighter = (obj.fields["isHighlighter"] as? com.vic.inkflow.json.JsonValue.Bool)?.value ?: false
+            byPage.getOrPut(page) { mutableListOf() }
+                .add(com.vic.inkflow.ui.IosStroke(color, width, points, highlighter))
+        }
+        val editor = com.vic.inkflow.ui.IosEditorState(source)
+        editor.saveAllPages(source.create(localFileName), byPage.mapValues { it.value.toList() })
+        return byPage.values.sumOf { it.size }
+    }
+
     private fun ByteArray.toNSData(): NSData =
         if (isEmpty()) NSData()
         else usePinned { pinned -> NSData.dataWithBytes(pinned.addressOf(0), size.toULong()) }
