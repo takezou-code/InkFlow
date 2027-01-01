@@ -67,10 +67,13 @@ class IosPull(private val client: IosSyncClient) {
     ): Int? {
         val raw = client.strokeDelta(documentUri) ?: return null
         val root = com.vic.inkflow.json.Json.parse(raw) as? com.vic.inkflow.json.JsonValue.Obj ?: return null
-        val payload = root.fields["payload"] as? com.vic.inkflow.json.JsonValue.Str
-            ?: return null
-        val payloadJson = com.vic.inkflow.json.Json.parse(payload.value) as? com.vic.inkflow.json.JsonValue.Obj
-            ?: return null
+        // `payload` is normally a JSON string (Gson-style nested), but accept an object too.
+        val payloadJson: com.vic.inkflow.json.JsonValue.Obj = when (val payload = root.fields["payload"]) {
+            is com.vic.inkflow.json.JsonValue.Str ->
+                com.vic.inkflow.json.Json.parse(payload.value) as? com.vic.inkflow.json.JsonValue.Obj ?: return null
+            is com.vic.inkflow.json.JsonValue.Obj -> payload
+            else -> return null
+        }
         val strokesArr = payloadJson.fields["strokes"] as? com.vic.inkflow.json.JsonValue.Arr
             ?: return null
         val byPage = LinkedHashMap<Int, MutableList<com.vic.inkflow.ui.IosStroke>>()

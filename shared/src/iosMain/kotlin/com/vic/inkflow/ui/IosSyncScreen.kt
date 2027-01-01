@@ -114,84 +114,30 @@ fun IosSyncScreen(
         SyncField("Note URI to push", docUri, isDark, contentColor) { docUri = it }
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(16.dp))
-                    .glassClickable(
-                        onClick = { if (!busy) scope.launch { run() } },
-                        shape = RoundedCornerShape(16.dp)
-                    )
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(if (busy) "Working…" else "Connect & list", color = contentColor, fontSize = 14.sp)
+            SyncAction("Connect & list", contentColor, isDark, Modifier.weight(1f)) {
+                if (!busy) scope.launch { run() }
             }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(16.dp))
-                    .glassClickable(
-                        onClick = {
-                            if (!busy && docUri.isNotBlank()) {
-                                onPushNote(
-                                    host.trim(),
-                                    port.trim().toIntOrNull() ?: 53531,
-                                    psk.trim(),
-                                    docUri.trim()
-                                )
-                            }
-                        },
-                        shape = RoundedCornerShape(16.dp)
+            SyncAction("Push note", DefaultAccentColor, isDark, Modifier.weight(1f)) {
+                if (!busy && docUri.isNotBlank()) {
+                    onPushNote(
+                        host.trim(),
+                        port.trim().toIntOrNull() ?: 53531,
+                        psk.trim(),
+                        docUri.trim()
                     )
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("Push note", color = DefaultAccentColor, fontSize = 14.sp)
+                }
             }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(16.dp))
-                    .glassClickable(
-                        onClick = {
-                            if (!busy && docUri.isNotBlank()) {
-                                onPullDoc(
-                                    host.trim(),
-                                    port.trim().toIntOrNull() ?: 53531,
-                                    psk.trim(),
-                                    docUri.trim()
-                                )
-                            }
-                        },
-                        shape = RoundedCornerShape(16.dp)
-                    )
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("Pull", color = DefaultAccentColor, fontSize = 14.sp)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            SyncAction("Pull", DefaultAccentColor, isDark, Modifier.weight(1f)) {
+                if (!busy && docUri.isNotBlank()) {
+                    onPullDoc(host.trim(), port.trim().toIntOrNull() ?: 53531, psk.trim(), docUri.trim())
+                }
             }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(16.dp))
-                    .glassClickable(
-                        onClick = {
-                            if (!busy && docUri.isNotBlank()) {
-                                onPullStrokes(
-                                    host.trim(),
-                                    port.trim().toIntOrNull() ?: 53531,
-                                    psk.trim(),
-                                    docUri.trim()
-                                )
-                            }
-                        },
-                        shape = RoundedCornerShape(16.dp)
-                    )
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("Pull ink", color = DefaultAccentColor, fontSize = 14.sp)
+            SyncAction("Pull ink", DefaultAccentColor, isDark, Modifier.weight(1f)) {
+                if (!busy && docUri.isNotBlank()) {
+                    onPullStrokes(host.trim(), port.trim().toIntOrNull() ?: 53531, psk.trim(), docUri.trim())
+                }
             }
         }
 
@@ -207,6 +153,25 @@ fun IosSyncScreen(
                     .verticalScroll(rememberScrollState())
             )
         }
+    }
+}
+
+@Composable
+private fun SyncAction(
+    label: String,
+    color: androidx.compose.ui.graphics.Color,
+    isDark: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(16.dp))
+            .glassClickable(onClick = onClick, shape = RoundedCornerShape(16.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, color = color, fontSize = 14.sp)
     }
 }
 

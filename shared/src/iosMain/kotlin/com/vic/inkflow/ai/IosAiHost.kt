@@ -27,7 +27,15 @@ class IosAiHost(
         documentText: String = "",
         pageHint: String = ""
     ): String {
-        val loop = AgentLoop(provider = provider, tools = tools, maxSteps = maxSteps)
+        // answerMode=true: the shared loop produces a cited AgentAnswer instead
+        // of a LessonNote (which is the default). Without this the run always
+        // ends in a lesson-note schema and mobile AI answers are garbage.
+        val loop = AgentLoop(
+            provider = provider,
+            tools = tools,
+            maxSteps = maxSteps,
+            answerMode = true
+        )
         val outcome = loop.run(
             AgentGoal(
                 instruction = instruction,
@@ -36,7 +44,10 @@ class IosAiHost(
             )
         )
         val answer = outcome.answer?.markdown
-        return answer?.takeIf { it.isNotBlank() } ?: outcome.failure ?: outcome.rawAnswer ?: "(no answer)"
+        return answer?.takeIf { it.isNotBlank() }
+            ?: outcome.failure
+            ?: outcome.rawAnswer?.takeIf { it.isNotBlank() }
+            ?: "No answer produced (check API key / endpoint)"
     }
 }
 

@@ -61,7 +61,12 @@ import kotlinx.coroutines.launch
 @Composable
 fun InkFlowIosApp(source: DocumentSource = IosDocumentSource()) {
     val isDark = isSystemInDarkTheme()
-    MaterialTheme(colorScheme = if (isDark) InkDarkScheme else InkLightScheme) {
+    MaterialTheme(
+        colorScheme = if (isDark) InkDarkScheme else InkLightScheme,
+        typography = com.vic.inkflow.ui.theme.inkTypography(
+            androidx.compose.ui.text.font.FontFamily.Default
+        )
+    ) {
         var exportedName by remember { mutableStateOf<String?>(null) }
         val scope = rememberCoroutineScope()
         val library = remember(source) { IosLibraryState(source, scope) }
@@ -219,12 +224,12 @@ private fun IosLibraryScreen(
             )
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             LibraryPill("New note", isDark, contentColor, Modifier.weight(1f), onNew)
             LibraryPill("Import", isDark, contentColor, Modifier.weight(1f), onImport)
             LibraryPill("Sync", isDark, contentColor, Modifier.weight(1f), onSync)
             LibraryPill("AI", isDark, contentColor, Modifier.weight(1f), onAi)
-            LibraryPill("↻", isDark, contentColor, Modifier.weight(0.6f), onRefresh)
+            LibraryPill("Refresh", isDark, contentColor, Modifier.weight(1f), onRefresh)
         }
 
         if (error != null) {
@@ -296,13 +301,9 @@ private fun LibraryPill(
 // Editor (M1): note canvas + PDF page render (PDFKit)
 // ---------------------------------------------------------------------------
 
-private val Palette = listOf(
-    Color(0xFF1E293B),
-    Color(0xFF6366F1),
-    Color(0xFFEF4444),
-    Color(0xFF10B981),
-    Color(0xFFF59E0B)
-)
+// The palette comes from the shared design tokens (AGENTS rule 13: no brand literals).
+// `MaterialTheme.colorScheme.primary` is read at composition time and added next.
+private val BasePalette = com.vic.inkflow.ui.theme.DefaultInkPalette.map { Color(it) }
 
 @Composable
 private fun IosEditorScreen(
@@ -312,7 +313,9 @@ private fun IosEditorScreen(
     onBack: () -> Unit
 ) {
     val contentColor = glassContentColor(isDark)
-    var color by remember { mutableStateOf(Palette[0]) }
+    val accent = MaterialTheme.colorScheme.primary
+    val palette = remember(accent) { (BasePalette + accent).distinct() }
+    var color by remember { mutableStateOf(palette[0]) }
     var strokeWidth by remember { mutableStateOf(4f) }
     var highlighter by remember { mutableStateOf(false) }
     var eraser by remember { mutableStateOf(false) }
@@ -447,8 +450,13 @@ private fun IosEditorScreen(
                         onClick = {
                             scope.launch {
                                 val bytes = com.vic.inkflow.export.IosPdfExport.export(strokes.toList())
-                                val name = doc.displayName.substringBeforeLast('.') + (if (pageIndex > 0) "-p${pageIndex + 1}" else "") + ".pdf"
-                                source.write("file://${com.vic.inkflow.data.store.IosDocumentSource.defaultDir()}/$name", bytes)
+                                val name = doc.displayName.substringBeforeLast('.') +
+                                    (if (pageIndex > 0) "-p${pageIndex + 1}" else "") + ".pdf"
+                                // Ask the document source for a destination instead of
+                                // building a path from defaultDir() (which is wrong when
+                                // Swift called setAppDocumentsBase with a custom base).
+                                val target = source.create(name)
+                                source.write(target, bytes)
                                 exportedName = name
                             }
                         },
@@ -483,7 +491,7 @@ private fun IosEditorScreen(
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp)
                 .clipToBounds()
-                .background(if (isDark) Color(0xFF1E293B) else Color.White, RoundedCornerShape(18.dp))
+                .background(if (isDark) MaterialTheme.colorScheme.surface else Color.White, RoundedCornerShape(18.dp))
                 .border(0.75.dp, contentColor.copy(alpha = 0.15f), RoundedCornerShape(18.dp))
                 .pointerInput(Unit) {
                     detectTransformGestures { _, pan, zoomChange, _ ->
@@ -625,7 +633,7 @@ private fun IosEditorScreen(
                     .glassClickable(onClick = { eraser = !eraser }, shape = RoundedCornerShape(12.dp))
                     .padding(horizontal = 10.dp, vertical = 6.dp)
             )
-            Palette.forEach { c ->
+            palette.forEach { c ->
                 Box(
                     modifier = Modifier
                         .size(if (c == color) 34.dp else 28.dp)
