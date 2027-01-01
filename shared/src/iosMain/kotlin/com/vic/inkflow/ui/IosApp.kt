@@ -642,6 +642,7 @@ private fun IosEditorScreen(
     val scope = rememberCoroutineScope()
     val editorState = remember(doc.uri) { IosEditorState(source) }
     val strokes = remember { mutableStateListOf<IosStroke>() }
+    val redoStack = remember { mutableStateListOf<IosStroke>() }
     val pages = remember { mutableStateMapOf<Int, List<IosStroke>>() }
     var pageIndex by remember { mutableStateOf(0) }
     var loaded by remember { mutableStateOf(false) }
@@ -666,6 +667,7 @@ private fun IosEditorScreen(
         zoom = 1f
         panX = 0f
         panY = 0f
+        redoStack.clear()
     }
     var exportedName by remember { mutableStateOf<String?>(null) }
     val isPdf = doc.uri.endsWith(".pdf", ignoreCase = true)
@@ -756,8 +758,8 @@ private fun IosEditorScreen(
                 )
             )
             Text(
-                text = IosStrings.export,
-                color = com.vic.inkflow.ui.theme.DefaultAccentColor,
+                text = "\u21e7 " + IosStrings.export,
+                color = DefaultAccentColor,
                 fontSize = 14.sp,
                 modifier = Modifier
                     .padding(end = 10.dp)
@@ -778,16 +780,22 @@ private fun IosEditorScreen(
                         shape = RoundedCornerShape(12.dp)
                     )
             )
-            Text(
-                text = IosStrings.undo,
-                color = contentColor.copy(alpha = 0.7f),
-                fontSize = 14.sp,
-                modifier = Modifier.glassClickable(
-                    onClick = {
-                        strokes.removeLastOrNull()
-                        commitCurrentPage()
-                    },
-                    shape = RoundedCornerShape(12.dp)
+            Icon(
+                InkIcons.Undo,
+                contentDescription = IosStrings.undo,
+                tint = if (strokes.isNotEmpty()) contentColor else contentColor.copy(alpha = 0.3f),
+                modifier = Modifier.size(22.dp).glassClickable(
+                    onClick = { if (strokes.isNotEmpty()) { redoStack.add(strokes.removeAt(strokes.lastIndex)); commitCurrentPage() } },
+                    shape = RoundedCornerShape(10.dp)
+                )
+            )
+            Icon(
+                InkIcons.Redo,
+                contentDescription = IosStrings.redo,
+                tint = if (redoStack.isNotEmpty()) contentColor else contentColor.copy(alpha = 0.3f),
+                modifier = Modifier.size(22.dp).glassClickable(
+                    onClick = { if (redoStack.isNotEmpty()) { strokes.add(redoStack.removeAt(redoStack.lastIndex)); commitCurrentPage() } },
+                    shape = RoundedCornerShape(10.dp)
                 )
             )
         }
@@ -837,7 +845,7 @@ private fun IosEditorScreen(
                                     }
                                 }
                                 if (best >= 0) {
-                                    strokes.removeAt(best)
+                                    redoStack.add(strokes.removeAt(best))
                                     commitCurrentPage()
                                 }
                                 continue
@@ -881,6 +889,7 @@ private fun IosEditorScreen(
                                     isHighlighter = highlighter
                                 )
                                 strokes.add(stroke)
+                                redoStack.clear()
                                 commitCurrentPage()
                             }
                         }
