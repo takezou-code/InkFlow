@@ -1,10 +1,10 @@
-name: ios-ci
+﻿name: ios-ci
 
 # Runs the iOS side on a macOS runner (GitHub-hosted, "someone else's Mac"):
 #  1) compile + link the shared framework for the simulator
 #  2) xcodebuild the iosApp project (simulator, no code signing)
 #  3) run the shared-core commonTest on the simulator
-# You cannot do any of this on Windows — xcodebuild only exists on macOS.
+# You cannot do any of this on Windows â€” xcodebuild only exists on macOS.
 #
 # Cost: public repo = free. Private repo = ~$0.062 per macOS minute (10x Linux)
 # on the GitHub plan; Codemagic's free personal plan gives ~250 macOS minutes/month.
@@ -45,7 +45,7 @@ jobs:
         run: |
           mkdir -p build
           set -o pipefail
-          ./gradlew :shared:linkDebugFrameworkIosSimulatorArm64 --stacktrace 2>&1 \
+          sh gradlew :shared:linkDebugFrameworkIosSimulatorArm64 --stacktrace 2>&1 \
             | tee build/gradle-link.log
       - name: Show gradle failure (if any)
         if: failure() && steps.link.outcome == 'failure'
@@ -91,4 +91,4 @@ jobs:
           if-no-files-found: ignore
 
       - name: Shared-core tests on the simulator
-        run: ./gradlew :shared-core:iosSimulatorArm64Test --stacktrace
+        run: sh gradlew :shared-core:iosSimulatorArm64Test --stacktrace
