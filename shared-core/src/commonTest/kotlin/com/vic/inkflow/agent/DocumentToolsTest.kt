@@ -12,7 +12,7 @@ import kotlin.test.assertTrue
 /** `read_current_document`: the agent paging through the file the user is writing. */
 class DocumentToolsTest {
 
-    private val text = (1..200).joinToString("") { "%03d,".format(it) }
+    private val text = (1..200).joinToString("") { it.toString().padStart(3, '0') + "," }
 
     private fun document(title: String = "我的筆記") = OpenDocument(title, text.length) { offset, length ->
         text.substring(offset, (offset + length).coerceAtMost(text.length))

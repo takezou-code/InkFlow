@@ -130,7 +130,7 @@ class PlanPreviewTest {
     }
 
     @Test
-    fun `delete of a missing id is reported, not silently accepted`() {
+    fun `delete of a missing id is reported and not silently accepted`() {
         val current = listOf(ann("keep"))
         val preview = previewEditPlan(
             "file:///doc.pdf",
@@ -155,7 +155,7 @@ class PlanPreviewTest {
     }
 
     @Test
-    fun `proposed is ordered by page, then baseline, then id`() {
+    fun `proposed is ordered by page then baseline then id`() {
         val current = listOf(
             ann("a", page = 2, modelY = 50f),
             ann("b", page = 0, modelY = 200f),

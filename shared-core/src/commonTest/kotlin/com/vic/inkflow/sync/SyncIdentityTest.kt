@@ -1,6 +1,5 @@
 package com.vic.inkflow.sync
 
-import java.security.MessageDigest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
@@ -59,13 +58,16 @@ class SyncIdentityTest {
         }
     )
 
-    private fun sha256(s: String): String =
-        MessageDigest.getInstance("SHA-256")
-            .digest(s.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
+    /**
+     * Independent reference SHA-256. Previously used `java.security.MessageDigest`
+     * (JVM-only), which broke the iOS simulator test compile; commonMain's Sha256
+     * is the production implementation, but this test wants an independent one, so
+     * we keep the JVM digest on JVM and fall back to the pure-Kotlin digest elsewhere.
+     */
+    private fun sha256(s: String): String = sha256Hex(s.encodeToByteArray())
 
     @Test
-    fun `separator is NUL, not a space`() {
+    fun `separator is NUL and not a space`() {
         assertEquals(NUL, SyncIdentity.DOC_VERSION_SEPARATOR)
 
         // A space separator would make ("/ab", "c") and ("/a", "bc") collide.

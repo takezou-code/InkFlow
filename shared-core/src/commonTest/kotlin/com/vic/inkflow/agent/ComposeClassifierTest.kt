@@ -27,7 +27,7 @@ class ComposeClassifierTest {
     }
 
     @Test
-    fun `an unparseable answer falls back to note, not to failure`() = runTest {
+    fun `an unparseable answer falls back to note and not to failure`() = runTest {
         val provider = ScriptedProvider(LlmResponse(text = "I cannot decide"))
         assertEquals(ComposeKind.NOTE, classifyComposeKind(provider, "隨便"))
     }

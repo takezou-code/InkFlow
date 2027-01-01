@@ -31,7 +31,7 @@ class Sha256Test {
     fun `abc`() {
         assertEquals(
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-            hex("abc".toByteArray(Charsets.UTF_8))
+            hex("abc".encodeToByteArray())
         )
     }
 
@@ -39,7 +39,7 @@ class Sha256Test {
     fun `two block message`() {
         assertEquals(
             "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
-            hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".toByteArray(Charsets.UTF_8))
+            hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".encodeToByteArray())
         )
     }
 
@@ -62,7 +62,7 @@ class Sha256Test {
 
     @Test
     fun `digest does not disturb the state`() {
-        val data = "abc".toByteArray(Charsets.UTF_8)
+        val data = "abc".encodeToByteArray()
         val hasher = Sha256()
         hasher.update(data)
         val first = hasher.digest().toHex()
