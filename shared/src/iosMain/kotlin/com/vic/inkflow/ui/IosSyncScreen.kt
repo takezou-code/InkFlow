@@ -50,14 +50,14 @@ fun IosSyncScreen(
     var host by remember { mutableStateOf("192.168.1.100") }
     var port by remember { mutableStateOf("53531") }
     var psk by remember { mutableStateOf("") }
-    var status by remember { mutableStateOf("Not connected") }
+    var status by remember { mutableStateOf(IosStrings.notConnected) }
     var manifest by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var docUri by remember { mutableStateOf(initialNoteUri) }
 
     suspend fun run() {
         busy = true
-        status = "Connecting…"
+        status = IosStrings.working
         manifest = null
         val client = IosSyncClient(
             host = host.trim(),
@@ -67,12 +67,12 @@ fun IosSyncScreen(
         )
         try {
             if (!client.connect()) {
-                status = "Handshake failed (wrong code or unreachable)"
+                status = IosStrings.handshakeFailed
                 return
             }
-            status = "Connected (instance ${client.instanceId?.take(8)}); fetching manifest…"
+            status = IosStrings.manifestReceived + " (${client.instanceId?.take(8)}…)"
             manifest = client.docManifest()
-            status = if (manifest != null) "Manifest received" else "Manifest request failed"
+            status = if (manifest != null) IosStrings.manifestReceived else IosStrings.manifestFailed
         } finally {
             client.close()
             busy = false
@@ -93,13 +93,13 @@ fun IosSyncScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "‹ Library",
+                text = "\u2039 " + IosStrings.back,
                 color = DefaultAccentColor,
                 fontSize = 15.sp,
                 modifier = Modifier.glassClickable(onClick = onBack, shape = RoundedCornerShape(12.dp))
             )
             Text(
-                text = "Sync",
+                text = IosStrings.syncTitle,
                 color = contentColor,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.Medium,
@@ -107,17 +107,17 @@ fun IosSyncScreen(
             )
         }
 
-        SyncField("Host", host, isDark, contentColor) { host = it }
-        SyncField("Port", port, isDark, contentColor) { port = it }
-        SyncField("Pairing code", psk, isDark, contentColor) { psk = it }
+        SyncField(IosStrings.host, host, isDark, contentColor) { host = it }
+        SyncField(IosStrings.port, port, isDark, contentColor) { port = it }
+        SyncField(IosStrings.pairingCode, psk, isDark, contentColor) { psk = it }
 
-        SyncField("Note URI to push", docUri, isDark, contentColor) { docUri = it }
+        SyncField(IosStrings.noteUri, docUri, isDark, contentColor) { docUri = it }
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            SyncAction("Connect & list", contentColor, isDark, Modifier.weight(1f)) {
+            SyncAction(if (busy) IosStrings.working else IosStrings.connect, contentColor, isDark, Modifier.weight(1f)) {
                 if (!busy) scope.launch { run() }
             }
-            SyncAction("Push note", DefaultAccentColor, isDark, Modifier.weight(1f)) {
+            SyncAction(IosStrings.push, DefaultAccentColor, isDark, Modifier.weight(1f)) {
                 if (!busy && docUri.isNotBlank()) {
                     onPushNote(
                         host.trim(),
@@ -129,12 +129,12 @@ fun IosSyncScreen(
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            SyncAction("Pull", DefaultAccentColor, isDark, Modifier.weight(1f)) {
+            SyncAction(IosStrings.pull, DefaultAccentColor, isDark, Modifier.weight(1f)) {
                 if (!busy && docUri.isNotBlank()) {
                     onPullDoc(host.trim(), port.trim().toIntOrNull() ?: 53531, psk.trim(), docUri.trim())
                 }
             }
-            SyncAction("Pull ink", DefaultAccentColor, isDark, Modifier.weight(1f)) {
+            SyncAction(IosStrings.pullInk, DefaultAccentColor, isDark, Modifier.weight(1f)) {
                 if (!busy && docUri.isNotBlank()) {
                     onPullStrokes(host.trim(), port.trim().toIntOrNull() ?: 53531, psk.trim(), docUri.trim())
                 }

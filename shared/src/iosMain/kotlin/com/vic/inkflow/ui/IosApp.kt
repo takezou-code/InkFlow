@@ -290,7 +290,7 @@ private fun IosLibraryScreen(
         GlassDialog(
             onDismissRequest = { renaming = null },
             isDark = isDark,
-            title = { Text("Rename", color = contentColor, fontSize = 17.sp, fontWeight = FontWeight.Medium) },
+            title = { Text(IosStrings.rename, color = contentColor, fontSize = 17.sp, fontWeight = FontWeight.Medium) },
             text = {
                 androidx.compose.foundation.text.BasicTextField(
                     value = renameText,
@@ -300,12 +300,12 @@ private fun IosLibraryScreen(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
                 )
             },
-            confirmText = "Save",
+            confirmText = IosStrings.renameSave,
             onConfirm = {
                 if (renameText.isNotBlank()) onRename(doc, renameText.trim())
                 renaming = null
             },
-            dismissText = "Cancel"
+            dismissText = IosStrings.renameCancel
         )
     }
 
@@ -313,15 +313,15 @@ private fun IosLibraryScreen(
         GlassDialog(
             onDismissRequest = { pendingDelete = null },
             isDark = isDark,
-            title = { Text("Delete \"${doc.displayName}\"?", color = contentColor, fontSize = 17.sp, fontWeight = FontWeight.Medium) },
-            text = { Text("This cannot be undone.", color = contentColor.copy(alpha = 0.7f), fontSize = 13.sp) },
-            confirmText = "Delete",
+            title = { Text(IosStrings.deleteTitleFor(doc.displayName), color = contentColor, fontSize = 17.sp, fontWeight = FontWeight.Medium) },
+            text = { Text(IosStrings.deleteHint, color = contentColor.copy(alpha = 0.7f), fontSize = 13.sp) },
+            confirmText = IosStrings.delete,
             onConfirm = {
                 onDelete(doc)
                 pendingDelete = null
             },
             confirmColor = MaterialTheme.colorScheme.error,
-            dismissText = "Cancel"
+            dismissText = IosStrings.renameCancel
         )
     }
 }
@@ -350,16 +350,16 @@ private fun LibraryHeader(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("InkFlow", color = contentColor, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+                Text(IosStrings.library, color = contentColor, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
                 Text(
-                    text = if (count == 1) "1 document" else "$count documents",
+                    text = "$count ${IosStrings.docCount}",
                     color = contentColor.copy(alpha = 0.55f),
                     fontSize = 12.sp
                 )
             }
-            HeaderButton(grid, isDark, contentColor, InkIcons.Refresh, "Refresh", onRefresh)
-            HeaderButton(false, isDark, contentColor, InkIcons.Sync, "Sync", onSync)
-            HeaderButton(false, isDark, contentColor, InkIcons.Sparkle, "AI", onAi)
+            HeaderButton(grid, isDark, contentColor, InkIcons.Refresh, IosStrings.refresh, onRefresh)
+            HeaderButton(false, isDark, contentColor, InkIcons.Sync, IosStrings.sync, onSync)
+            HeaderButton(false, isDark, contentColor, InkIcons.Sparkle, IosStrings.ai, onAi)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Row(
@@ -369,7 +369,7 @@ private fun LibraryHeader(
                     .padding(horizontal = 10.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(InkIcons.Search, contentDescription = "Search", tint = contentColor.copy(alpha = 0.5f), modifier = Modifier.size(18.dp))
+                Icon(InkIcons.Search, contentDescription = IosStrings.search, tint = contentColor.copy(alpha = 0.5f), modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 androidx.compose.foundation.text.BasicTextField(
                     value = query,
@@ -381,7 +381,7 @@ private fun LibraryHeader(
                 if (query.isNotBlank()) {
                     Icon(
                         InkIcons.Close,
-                        contentDescription = "Clear",
+                        contentDescription = IosStrings.search,
                         tint = contentColor.copy(alpha = 0.6f),
                         modifier = Modifier
                             .size(18.dp)
@@ -396,12 +396,12 @@ private fun LibraryHeader(
                     .glassClickable(onClick = onToggleGrid, shape = RoundedCornerShape(14.dp))
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
-                Text(if (grid) "List" else "Grid", color = contentColor, fontSize = 13.sp)
+                Text(if (grid) IosStrings.list else IosStrings.grid, color = contentColor, fontSize = 13.sp)
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            LibraryPill("New", isDark, contentColor, Modifier.weight(1f), onNew, InkIcons.Plus)
-            LibraryPill("Import", isDark, contentColor, Modifier.weight(1f), onImport, InkIcons.Download)
+            LibraryPill(IosStrings.newNote, isDark, contentColor, Modifier.weight(1f), onNew, InkIcons.Plus)
+            LibraryPill(IosStrings.importLabel, isDark, contentColor, Modifier.weight(1f), onImport, InkIcons.Download)
         }
     }
 }
@@ -444,18 +444,18 @@ private fun EmptyLibrary(isDark: Boolean, contentColor: Color, hasQuery: Boolean
     ) {
         Icon(InkIcons.Note, contentDescription = null, tint = contentColor.copy(alpha = 0.4f), modifier = Modifier.size(44.dp))
         Text(
-            text = if (hasQuery) "No matches for that name" else "No documents yet",
+            text = if (hasQuery) IosStrings.emptySearch else IosStrings.emptyTitle,
             color = contentColor,
             fontSize = 16.sp,
             fontWeight = FontWeight.Medium
         )
         Text(
-            text = if (hasQuery) "Try a shorter search" else "Tap New to create a note, or Import a PDF.",
+            text = if (hasQuery) IosStrings.emptySearchHint else IosStrings.emptyHint,
             color = contentColor.copy(alpha = 0.6f),
             fontSize = 13.sp
         )
         if (!hasQuery) {
-            LibraryPill("New note", isDark, contentColor, Modifier, onNew, InkIcons.Plus)
+            LibraryPill(IosStrings.newNote, isDark, contentColor, Modifier, onNew, InkIcons.Plus)
         }
     }
 }
@@ -495,7 +495,7 @@ private fun DocRow(
         }
         Icon(
             InkIcons.Pen,
-            contentDescription = "Rename",
+            contentDescription = IosStrings.rename,
             tint = contentColor.copy(alpha = 0.6f),
             modifier = Modifier
                 .size(18.dp)
@@ -504,7 +504,7 @@ private fun DocRow(
         )
         Icon(
             InkIcons.Trash,
-            contentDescription = "Delete",
+            contentDescription = IosStrings.delete,
             tint = contentColor.copy(alpha = 0.6f),
             modifier = Modifier
                 .size(18.dp)
@@ -560,13 +560,13 @@ private fun DocCard(
             Text(doc.metaLine(), color = contentColor.copy(alpha = 0.5f), fontSize = 11.sp, modifier = Modifier.weight(1f))
             Icon(
                 InkIcons.Pen,
-                contentDescription = "Rename",
+                contentDescription = IosStrings.rename,
                 tint = contentColor.copy(alpha = 0.6f),
                 modifier = Modifier.size(16.dp).glassClickable(onClick = onRename, shape = RoundedCornerShape(8.dp))
             )
             Icon(
                 InkIcons.Trash,
-                contentDescription = "Delete",
+                contentDescription = IosStrings.delete,
                 tint = contentColor.copy(alpha = 0.6f),
                 modifier = Modifier.size(16.dp).padding(start = 4.dp).glassClickable(onClick = onDelete, shape = RoundedCornerShape(8.dp))
             )
@@ -576,14 +576,14 @@ private fun DocCard(
 
 private fun DocumentRef.metaLine(): String {
     val isPdf = uri.endsWith(".pdf", ignoreCase = true)
-    val type = if (isPdf) "PDF" else "Note"
+    val type = if (isPdf) IosStrings.pdf else IosStrings.note
     val size = sizeBytes?.takeIf { it > 0 }?.let { " · " + humanSize(it) } ?: ""
     return type + size
 }
 
 private fun humanSize(bytes: Long): String = when {
-    bytes >= 1024 * 1024 -> (bytes / (1024 * 1024)).toString() + " MB"
-    bytes >= 1024 -> (bytes / 1024).toString() + " KB"
+    bytes >= 1024 * 1024 -> (bytes / (1024 * 1024)).toString() + " " + IosStrings.sizeMb
+    bytes >= 1024 -> (bytes / 1024).toString() + " " + IosStrings.sizeKb
     else -> "$bytes B"
 }
 
@@ -693,7 +693,7 @@ private fun IosEditorScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "‹ Library",
+                text = "‹ " + IosStrings.back,
                 color = com.vic.inkflow.ui.theme.DefaultAccentColor,
                 fontSize = 15.sp,
                 modifier = Modifier.glassClickable(onClick = onBack, shape = RoundedCornerShape(12.dp))
@@ -708,7 +708,7 @@ private fun IosEditorScreen(
             )
             if (isPdf) {
                 Text(
-                    text = if (pageCount > 0) "PDF · $pageCount page(s)" else "PDF",
+                text = if (pageCount > 0) IosStrings.pdf + " · $pageCount" else IosStrings.pdf,
                     color = contentColor.copy(alpha = 0.6f),
                     fontSize = 12.sp,
                     modifier = Modifier.padding(end = 10.dp)
@@ -756,7 +756,7 @@ private fun IosEditorScreen(
                     )
             )
             Text(
-                text = "Export",
+                text = IosStrings.export,
                 color = com.vic.inkflow.ui.theme.DefaultAccentColor,
                 fontSize = 14.sp,
                 modifier = Modifier
@@ -779,7 +779,7 @@ private fun IosEditorScreen(
                     )
             )
             Text(
-                text = "Undo",
+                text = IosStrings.undo,
                 color = contentColor.copy(alpha = 0.7f),
                 fontSize = 14.sp,
                 modifier = Modifier.glassClickable(
@@ -794,7 +794,7 @@ private fun IosEditorScreen(
 
         if (exportedName != null) {
             Text(
-                text = "Exported: ${exportedName}",
+                text = IosStrings.exportedFor(exportedName ?: ""),
                 color = contentColor.copy(alpha = 0.75f),
                 fontSize = 12.sp,
                 modifier = Modifier.padding(horizontal = 18.dp)
@@ -929,7 +929,7 @@ private fun IosEditorScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (highlighter) "Highlight" else "Pen",
+                text = if (highlighter) IosStrings.highlight else IosStrings.pen,
                 color = if (highlighter && !eraser) DefaultAccentColor else contentColor,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
@@ -939,7 +939,7 @@ private fun IosEditorScreen(
                     .padding(horizontal = 10.dp, vertical = 6.dp)
             )
             Text(
-                text = "Eraser",
+                text = IosStrings.eraser,
                 color = if (eraser) DefaultAccentColor else contentColor,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,

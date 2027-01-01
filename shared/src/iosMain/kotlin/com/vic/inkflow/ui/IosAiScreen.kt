@@ -75,13 +75,13 @@ fun IosAiScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "‹ Library",
+                text = "\u2039 " + IosStrings.back,
                 color = DefaultAccentColor,
                 fontSize = 15.sp,
                 modifier = Modifier.glassClickable(onClick = onBack, shape = RoundedCornerShape(12.dp))
             )
             Text(
-                text = "AI",
+                text = IosStrings.aiTitle,
                 color = contentColor,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.Medium,
@@ -89,10 +89,10 @@ fun IosAiScreen(
             )
         }
 
-        AiField("Endpoint", endpoint, isDark, contentColor) { endpoint = it; IosAiSettings.endpoint = it }
-        AiField("API key", apiKey, isDark, contentColor) { apiKey = it; IosAiSettings.apiKey = it }
-        AiField("Model", model, isDark, contentColor) { model = it; IosAiSettings.model = it }
-        AiField("Question", question, isDark, contentColor) { question = it }
+        AiField(IosStrings.endpoint, endpoint, isDark, contentColor) { endpoint = it; IosAiSettings.endpoint = it }
+        AiField(IosStrings.apiKey, apiKey, isDark, contentColor) { apiKey = it; IosAiSettings.apiKey = it }
+        AiField(IosStrings.model, model, isDark, contentColor) { model = it; IosAiSettings.model = it }
+        AiField(IosStrings.question, question, isDark, contentColor) { question = it }
 
         Box(
             modifier = Modifier
@@ -102,7 +102,7 @@ fun IosAiScreen(
                 .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
             Text(
-                text = if (useAgentLoop) "✓ Use shared AgentLoop" else "Use shared AgentLoop",
+                text = if (useAgentLoop) "✓ " + IosStrings.useAgent else IosStrings.useAgent,
                 color = if (useAgentLoop) DefaultAccentColor else contentColor.copy(alpha = 0.75f),
                 fontSize = 13.sp
             )
@@ -116,11 +116,11 @@ fun IosAiScreen(
                     onClick = {
                         if (busy) return@glassClickable
                         if (apiKey.isBlank() || question.isBlank()) {
-                            status = "Need API key and question"
+                            status = IosStrings.needKey
                             return@glassClickable
                         }
                         busy = true
-                        status = "Asking…"
+                        status = IosStrings.asking
                         answer = null
                         scope.launch {
                             val client = IosAiClient(
@@ -150,7 +150,7 @@ fun IosAiScreen(
                                 client.ask(question.trim())
                             }
                             answer = reply
-                            status = if (reply != null) "Done" else "Request failed"
+                            status = if (reply != null) IosStrings.aiDone else IosStrings.aiFailed
                             busy = false
                         }
                     },
@@ -159,7 +159,7 @@ fun IosAiScreen(
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             contentAlignment = Alignment.Center
         ) {
-            Text(if (busy) "Working…" else "Ask", color = contentColor, fontSize = 14.sp)
+            Text(if (busy) IosStrings.working else IosStrings.ask, color = contentColor, fontSize = 14.sp)
         }
 
         Text(status, color = contentColor.copy(alpha = 0.7f), fontSize = 12.sp)
