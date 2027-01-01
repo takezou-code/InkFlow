@@ -12,10 +12,10 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		1A2B3C4D5E6F708192000001 /* iOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "iOSApp.swift"; path = "iOSApp.swift"; sourceTree = "<group>"; };
-		1A2B3C4D5E6F708192000003 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ContentView.swift"; path = "ContentView.swift"; sourceTree = "<group>"; };
-		1A2B3C4D5E6F708192000005 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = "Info.plist"; path = "Info.plist"; sourceTree = "<group>"; };
-		1A2B3C4D5E6F70819200005A /* Config.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = "Config.xcconfig"; path = "Configuration/Config.xcconfig"; sourceTree = "<group>"; };
+		1A2B3C4D5E6F708192000001 /* iOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = iOSApp.swift; path = iOSApp.swift; sourceTree = "<group>"; };
+		1A2B3C4D5E6F708192000003 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ContentView.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		1A2B3C4D5E6F708192000005 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = Info.plist; sourceTree = "<group>"; };
+		1A2B3C4D5E6F70819200005A /* Config.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Config.xcconfig; path = "Configuration/Config.xcconfig"; sourceTree = "<group>"; };
 		1A2B3C4D5E6F70819200001E /* iosApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = iosApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -33,27 +33,27 @@
 		1A2B3C4D5E6F708192000032 = {
 			isa = PBXGroup;
 			children = (
-				1A2B3C4D5E6F708192000033 /* iosApp */,
-				1A2B3C4D5E6F70819200005A /* Config.xcconfig */,
-				1A2B3C4D5E6F708192000034 /* Products */,
+				1A2B3C4D5E6F708192000033,
+				1A2B3C4D5E6F70819200005A,
+				1A2B3C4D5E6F708192000034,
 			);
 			sourceTree = "<group>";
 		};
-		1A2B3C4D5E6F708192000033 /* iosApp */ = {
+		1A2B3C4D5E6F708192000033 = {
 			isa = PBXGroup;
 			children = (
-				1A2B3C4D5E6F708192000001 /* iOSApp.swift */,
-				1A2B3C4D5E6F708192000003 /* ContentView.swift */,
-				1A2B3C4D5E6F708192000005 /* Info.plist */,
+				1A2B3C4D5E6F708192000001,
+				1A2B3C4D5E6F708192000003,
+				1A2B3C4D5E6F708192000005,
 			);
 			name = iosApp;
 			path = iosApp;
 			sourceTree = "<group>";
 		};
-		1A2B3C4D5E6F708192000034 /* Products */ = {
+		1A2B3C4D5E6F708192000034 = {
 			isa = PBXGroup;
 			children = (
-				1A2B3C4D5E6F70819200001E /* iosApp.app */,
+				1A2B3C4D5E6F70819200001E,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -61,15 +61,15 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		1A2B3C4D5E6F708192000028 /* iosApp */ = {
+		1A2B3C4D5E6F708192000028 = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = 1A2B3C4D5E6F70819200003D /* Build configuration list for PBXNativeTarget "iosApp" */;
+			buildConfigurationList = 1A2B3C4D5E6F70819200003D;
 			buildPhases = (
-				1A2B3C4D5E6F708192000054 /* Compile Kotlin Framework */,
-				1A2B3C4D5E6F708192000051 /* Sources */,
-				1A2B3C4D5E6F708192000050 /* Frameworks */,
-				1A2B3C4D5E6F708192000052 /* Resources */,
-				1A2B3C4D5E6F708192000053 /* Embed Frameworks */,
+				1A2B3C4D5E6F708192000054,
+				1A2B3C4D5E6F708192000051,
+				1A2B3C4D5E6F708192000050,
+				1A2B3C4D5E6F708192000052,
+				1A2B3C4D5E6F708192000055,
 			);
 			buildRules = (
 			);
@@ -77,13 +77,13 @@
 			);
 			name = iosApp;
 			productName = iosApp;
-			productReference = 1A2B3C4D5E6F70819200001E /* iosApp.app */;
+			productReference = 1A2B3C4D5E6F70819200001E;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
-		1A2B3C4D5E6F708192000029 /* Project object */ = {
+		1A2B3C4D5E6F708192000029 = {
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = 1;
@@ -91,11 +91,11 @@
 				LastUpgradeCheck = 1500;
 				TargetAttributes = {
 					1A2B3C4D5E6F708192000028 = {
-							CreatedOnToolsVersion = 15.0;
+						CreatedOnToolsVersion = 15.0;
 					};
 				};
 			};
-			buildConfigurationList = 1A2B3C4D5E6F70819200003C /* Build configuration list for PBXProject "iosApp" */;
+			buildConfigurationList = 1A2B3C4D5E6F70819200003C;
 			compatibilityVersion = "Xcode 14.0";
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
@@ -104,17 +104,17 @@
 				Base,
 			);
 			mainGroup = 1A2B3C4D5E6F708192000032;
-			productRefGroup = 1A2B3C4D5E6F708192000034 /* Products */;
+			productRefGroup = 1A2B3C4D5E6F708192000034;
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				1A2B3C4D5E6F708192000028 /* iosApp */,
+				1A2B3C4D5E6F708192000028,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
-		1A2B3C4D5E6F708192000052 /* Resources */ = {
+		1A2B3C4D5E6F708192000052 = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -124,7 +124,7 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
-		1A2B3C4D5E6F708192000054 /* Compile Kotlin Framework */ = {
+		1A2B3C4D5E6F708192000054 = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
 			buildActionMask = 2147483647;
@@ -140,25 +140,25 @@
 			outputPaths = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/sh;
-			shellScript = "cd \"$SRCROOT/..\"\\n./gradlew :shared:embedAndSignAppleFrameworkForXcode";
+			shellPath = "/bin/sh";
+			shellScript = "cd \"$SRCROOT/..\"\n./gradlew :shared:embedAndSignAppleFrameworkForXcode";
 		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
-		1A2B3C4D5E6F708192000051 /* Sources */ = {
+		1A2B3C4D5E6F708192000051 = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				1A2B3C4D5E6F708192000002 /* iOSApp.swift in Sources */,
-				1A2B3C4D5E6F708192000004 /* ContentView.swift in Sources */,
+				1A2B3C4D5E6F708192000002,
+				1A2B3C4D5E6F708192000004,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXCopyFilesBuildPhase section */
-		1A2B3C4D5E6F708192000053 /* Embed Frameworks */ = {
+		1A2B3C4D5E6F708192000055 = {
 			isa = PBXCopyFilesBuildPhase;
 			buildActionMask = 2147483647;
 			dstPath = "";
@@ -171,120 +171,126 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin XCBuildConfiguration section */
-		1A2B3C4D5E6F70819200003E /* Debug */ = {
+		1A2B3C4D5E6F70819200003E = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 1A2B3C4D5E6F70819200005A /* Config.xcconfig */;
+			baseConfigurationReference = 1A2B3C4D5E6F70819200005A;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
-				OTHER_LDFLAGS = "$(inherited)" "-framework" "InkFlowShared";
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
-				COPY_PHASE_STRIP = NO;
-				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
 				GCC_NO_COMMON_BLOCKS = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				SDKROOT = iphoneos;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_TESTABILITY = YES;
-				GCC_DYNAMIC_NO_PIC = NO;
-				GCC_OPTIMIZATION_LEVEL = 0;
-				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				ONLY_ACTIVE_ARCH = YES;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 			};
 			name = Debug;
 		};
-		1A2B3C4D5E6F70819200003F /* Release */ = {
+		1A2B3C4D5E6F70819200003F = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 1A2B3C4D5E6F70819200005A /* Config.xcconfig */;
+			baseConfigurationReference = 1A2B3C4D5E6F70819200005A;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
-				OTHER_LDFLAGS = "$(inherited)" "-framework" "InkFlowShared";
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
-				COPY_PHASE_STRIP = NO;
-				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
 				GCC_NO_COMMON_BLOCKS = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				SDKROOT = iphoneos;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
-				MTL_ENABLE_DEBUG_INFO = NO;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				VALIDATE_PRODUCT = YES;
 			};
 			name = Release;
 		};
-		1A2B3C4D5E6F708192000040 /* Debug */ = {
+		1A2B3C4D5E6F708192000040 = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 1A2B3C4D5E6F70819200005A /* Config.xcconfig */;
+			baseConfigurationReference = 1A2B3C4D5E6F70819200005A;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				FRAMEWORK_SEARCH_PATHS = "$(SRCROOT)/../shared/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)";
-				OTHER_LDFLAGS = "$(inherited)" "-framework" "InkFlowShared";
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = "$(TEAM_ID)";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = iosApp/Info.plist;
+				INFOPLIST_FILE = "iosApp/Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
+				FRAMEWORK_SEARCH_PATHS = "$(SRCROOT)/../shared/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)";
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-framework",
+					"InkFlowShared",
+				);
 			};
 			name = Debug;
 		};
-		1A2B3C4D5E6F708192000041 /* Release */ = {
+		1A2B3C4D5E6F708192000041 = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 1A2B3C4D5E6F70819200005A /* Config.xcconfig */;
+			baseConfigurationReference = 1A2B3C4D5E6F70819200005A;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				FRAMEWORK_SEARCH_PATHS = "$(SRCROOT)/../shared/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)";
-				OTHER_LDFLAGS = "$(inherited)" "-framework" "InkFlowShared";
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = "$(TEAM_ID)";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = iosApp/Info.plist;
+				INFOPLIST_FILE = "iosApp/Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
+				FRAMEWORK_SEARCH_PATHS = "$(SRCROOT)/../shared/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)";
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-framework",
+					"InkFlowShared",
+				);
 			};
 			name = Release;
 		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		1A2B3C4D5E6F70819200003C /* Build configuration list for PBXProject "iosApp" */ = {
+		1A2B3C4D5E6F70819200003C = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				1A2B3C4D5E6F70819200003E /* Debug */,
-				1A2B3C4D5E6F70819200003F /* Release */,
+				1A2B3C4D5E6F70819200003E,
+				1A2B3C4D5E6F70819200003F,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		1A2B3C4D5E6F70819200003D /* Build configuration list for PBXNativeTarget "iosApp" */ = {
+		1A2B3C4D5E6F70819200003D = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				1A2B3C4D5E6F708192000040 /* Debug */,
-				1A2B3C4D5E6F708192000041 /* Release */,
+				1A2B3C4D5E6F708192000040,
+				1A2B3C4D5E6F708192000041,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
 	};
-	rootObject = 1A2B3C4D5E6F708192000029 /* Project object */;
+	rootObject = 1A2B3C4D5E6F708192000029;
 }
