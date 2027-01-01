@@ -71,6 +71,7 @@ jobs:
         id: xcode
         run: |
           set -o pipefail
+          set +e
           xcodebuild \
             -project iosApp/iosApp.xcodeproj \
             -scheme iosApp \
@@ -78,17 +79,16 @@ jobs:
             -destination 'platform=iOS Simulator,name=${{ steps.sim.outputs.device }}' \
             -derivedDataPath build/ci-ios \
             CODE_SIGNING_ALLOWED=NO \
-            build | tee build/xcodebuild.log
-          # Kept as an artifact on failure (see below)
-
-      - name: Show xcodebuild failure (if any)
-        if: failure() && steps.xcode.outcome == 'failure'
-        run: |
-          grep -E "error:|\*\* BUILD FAILED|Testing failed|fatal error|Undefined symbol|xcode-select|No scheme|not found|No such file" build/xcodebuild.log | head -20 | while IFS= read -r line; do
-            echo "::error title=xcodebuild failed::${line}"
-          done || true
-          echo "## xcodebuild failed" >> "$GITHUB_STEP_SUMMARY"
-          grep -E "error:|\*\* BUILD|FAILED" build/xcodebuild.log | head -30 >> "$GITHUB_STEP_SUMMARY" || true
+            build 2>&1 | tee build/xcodebuild.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            grep -E "error:|\*\* BUILD FAILED|Testing failed|fatal error|Undefined symbol|xcode-select|No scheme|not found|No such file" build/xcodebuild.log | head -20 | while IFS= read -r line; do
+              echo "::error title=xcodebuild failed::${line}"
+            done || true
+            echo "## xcodebuild failed" >> "$GITHUB_STEP_SUMMARY"
+            grep -E "error:|\*\* BUILD|FAILED" build/xcodebuild.log | head -30 >> "$GITHUB_STEP_SUMMARY" || true
+            exit "$rc"
+          fi
 
       - name: Upload logs
         if: always()
