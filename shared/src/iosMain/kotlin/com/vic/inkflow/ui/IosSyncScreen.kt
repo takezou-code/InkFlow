@@ -7,10 +7,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -92,12 +94,20 @@ fun IosSyncScreen(
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "\u2039 " + IosStrings.back,
-                color = DefaultAccentColor,
-                fontSize = 15.sp,
-                modifier = Modifier.glassClickable(onClick = onBack, shape = RoundedCornerShape(12.dp))
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .glassClickable(onClick = onBack, shape = RoundedCornerShape(12.dp))
+                    .padding(horizontal = 4.dp, vertical = 4.dp)
+            ) {
+                Icon(
+                    com.vic.inkflow.ui.theme.InkIcons.ChevronLeft,
+                    contentDescription = IosStrings.back,
+                    tint = DefaultAccentColor,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(IosStrings.back, color = DefaultAccentColor, fontSize = 15.sp)
+            }
             Text(
                 text = IosStrings.syncTitle,
                 color = contentColor,
