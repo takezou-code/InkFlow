@@ -49,7 +49,12 @@ jobs:
             | tee build/gradle-link.log
       - name: Show gradle failure (if any)
         if: failure() && steps.link.outcome == 'failure'
-        run: tail -120 build/gradle-link.log || true
+        run: |
+          echo "## :shared:linkDebugFrameworkIosSimulatorArm64 failed" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          grep -E "FAILURE|What went wrong|^e: |Could not|error:|> " build/gradle-link.log | head -40 >> "$GITHUB_STEP_SUMMARY" || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          grep -E "FAILURE|What went wrong|^e: |Could not|error:" build/gradle-link.log | head -20 || true
 
       - name: Pick an iPhone simulator
         id: sim
