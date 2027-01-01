@@ -20,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,6 +48,7 @@ import com.vic.inkflow.data.store.DocumentRef
 import com.vic.inkflow.data.store.DocumentSource
 import com.vic.inkflow.data.store.IosDocumentSource
 import com.vic.inkflow.ui.theme.DefaultAccentColor
+import com.vic.inkflow.ui.theme.InkIcons
 import com.vic.inkflow.ui.theme.InkDarkScheme
 import com.vic.inkflow.ui.theme.InkLightScheme
 import kotlinx.coroutines.launch
@@ -195,87 +197,394 @@ private fun IosLibraryScreen(
     onSync: () -> Unit,
     onAi: () -> Unit,
     onRefresh: () -> Unit,
-    onOpen: (DocumentRef) -> Unit
+    onOpen: (DocumentRef) -> Unit,
+    onDelete: (DocumentRef) -> Unit = {},
+    onRename: (DocumentRef, String) -> Unit = { _, _ -> }
 ) {
     val contentColor = glassContentColor(isDark)
+    var query by remember { mutableStateOf("") }
+    var grid by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf<DocumentRef?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var pendingDelete by remember { mutableStateOf<DocumentRef?>(null) }
+    val filtered = docs.filter { it.displayName.contains(query, ignoreCase = true) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .safeDrawingPadding()
-            .padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(28.dp))
-                .padding(horizontal = 20.dp, vertical = 14.dp)
-        ) {
-            Text(
-                text = "InkFlow",
-                color = contentColor,
-                fontSize = 28.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                text = "iOS · Milestone 1 · Documents",
-                color = contentColor.copy(alpha = 0.6f),
-                fontSize = 13.sp
-            )
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            LibraryPill("New note", isDark, contentColor, Modifier.weight(1f), onNew)
-            LibraryPill("Import", isDark, contentColor, Modifier.weight(1f), onImport)
-            LibraryPill("Sync", isDark, contentColor, Modifier.weight(1f), onSync)
-            LibraryPill("AI", isDark, contentColor, Modifier.weight(1f), onAi)
-            LibraryPill("Refresh", isDark, contentColor, Modifier.weight(1f), onRefresh)
-        }
+        LibraryHeader(
+            isDark = isDark,
+            contentColor = contentColor,
+            query = query,
+            onQueryChange = { query = it },
+            grid = grid,
+            onToggleGrid = { grid = !grid },
+            count = docs.size,
+            onSync = onSync,
+            onAi = onAi,
+            onRefresh = onRefresh,
+            onNew = onNew,
+            onImport = onImport
+        )
 
         if (error != null) {
             Text(error, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
         }
         if (status != null) {
-            Text(status, color = contentColor.copy(alpha = 0.75f), fontSize = 12.sp)
+            Text(status, color = contentColor.copy(alpha = 0.8f), fontSize = 12.sp)
         }
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            if (docs.isEmpty()) {
-                Text(
-                    text = "No documents yet. Tap “New note” to create one.",
-                    color = contentColor.copy(alpha = 0.6f),
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(8.dp)
-                )
-            }
-            docs.forEach { doc ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(22.dp))
-                        .glassClickable(onClick = { onOpen(doc) }, shape = RoundedCornerShape(22.dp))
-                        .padding(horizontal = 18.dp, vertical = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(doc.displayName, color = contentColor, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-                        Text(
-                            text = if (doc.uri.endsWith(".pdf", ignoreCase = true)) "PDF" else "Note",
-                            color = contentColor.copy(alpha = 0.55f),
-                            fontSize = 12.sp
-                        )
-                    }
-                    Text("›", color = contentColor.copy(alpha = 0.5f), fontSize = 22.sp)
+        if (filtered.isEmpty()) {
+            EmptyLibrary(isDark = isDark, contentColor = contentColor, hasQuery = query.isNotBlank(), onNew = onNew)
+        } else if (grid) {
+            androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+                columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(2),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(22.dp)),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(filtered.size, key = { filtered[it].uri }) { idx ->
+                    val doc = filtered[idx]
+                    DocCard(
+                        doc = doc,
+                        isDark = isDark,
+                        contentColor = contentColor,
+                        onOpen = { onOpen(doc) },
+                        onRename = { renaming = doc; renameText = doc.displayName },
+                        onDelete = { pendingDelete = doc },
+                                    )
                 }
             }
-            Spacer(Modifier.height(8.dp))
+        } else {
+            androidx.compose.foundation.lazy.LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(22.dp)),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(filtered.size, key = { filtered[it].uri }) { idx ->
+                    val doc = filtered[idx]
+                    DocRow(
+                        doc = doc,
+                        isDark = isDark,
+                        contentColor = contentColor,
+                        onOpen = { onOpen(doc) },
+                        onRename = { renaming = doc; renameText = doc.displayName },
+                        onDelete = { pendingDelete = doc },
+                                    )
+                }
+            }
         }
     }
+
+    // Rename dialog (shared three-piece dialog set)
+    renaming?.let { doc ->
+        GlassDialog(
+            onDismissRequest = { renaming = null },
+            isDark = isDark,
+            title = { Text("Rename", color = contentColor, fontSize = 17.sp, fontWeight = FontWeight.Medium) },
+            text = {
+                androidx.compose.foundation.text.BasicTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    singleLine = true,
+                    textStyle = androidx.compose.ui.text.TextStyle(color = contentColor, fontSize = 15.sp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+                )
+            },
+            confirmText = "Save",
+            onConfirm = {
+                if (renameText.isNotBlank()) onRename(doc, renameText.trim())
+                renaming = null
+            },
+            dismissText = "Cancel"
+        )
+    }
+
+    pendingDelete?.let { doc ->
+        GlassDialog(
+            onDismissRequest = { pendingDelete = null },
+            isDark = isDark,
+            title = { Text("Delete \"${doc.displayName}\"?", color = contentColor, fontSize = 17.sp, fontWeight = FontWeight.Medium) },
+            text = { Text("This cannot be undone.", color = contentColor.copy(alpha = 0.7f), fontSize = 13.sp) },
+            confirmText = "Delete",
+            onConfirm = {
+                onDelete(doc)
+                pendingDelete = null
+            },
+            confirmColor = MaterialTheme.colorScheme.error,
+            dismissText = "Cancel"
+        )
+    }
+}
+
+@Composable
+private fun LibraryHeader(
+    isDark: Boolean,
+    contentColor: Color,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    grid: Boolean,
+    onToggleGrid: () -> Unit,
+    count: Int,
+    onSync: () -> Unit,
+    onAi: () -> Unit,
+    onRefresh: () -> Unit,
+    onNew: () -> Unit,
+    onImport: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(26.dp))
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("InkFlow", color = contentColor, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = if (count == 1) "1 document" else "$count documents",
+                    color = contentColor.copy(alpha = 0.55f),
+                    fontSize = 12.sp
+                )
+            }
+            HeaderButton(grid, isDark, contentColor, InkIcons.Refresh, "Refresh", onRefresh)
+            HeaderButton(false, isDark, contentColor, InkIcons.Sync, "Sync", onSync)
+            HeaderButton(false, isDark, contentColor, InkIcons.Sparkle, "AI", onAi)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(14.dp))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(InkIcons.Search, contentDescription = "Search", tint = contentColor.copy(alpha = 0.5f), modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                androidx.compose.foundation.text.BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = androidx.compose.ui.text.TextStyle(color = contentColor, fontSize = 14.sp),
+                    modifier = Modifier.weight(1f)
+                )
+                if (query.isNotBlank()) {
+                    Icon(
+                        InkIcons.Close,
+                        contentDescription = "Clear",
+                        tint = contentColor.copy(alpha = 0.6f),
+                        modifier = Modifier
+                            .size(18.dp)
+                            .glassClickable(onClick = { onQueryChange("") }, shape = RoundedCornerShape(8.dp))
+                    )
+                }
+            }
+            Spacer(Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(14.dp))
+                    .glassClickable(onClick = onToggleGrid, shape = RoundedCornerShape(14.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Text(if (grid) "List" else "Grid", color = contentColor, fontSize = 13.sp)
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LibraryPill("New", isDark, contentColor, Modifier.weight(1f), onNew, InkIcons.Plus)
+            LibraryPill("Import", isDark, contentColor, Modifier.weight(1f), onImport, InkIcons.Download)
+        }
+    }
+}
+
+@Composable
+private fun HeaderButton(
+    active: Boolean,
+    isDark: Boolean,
+    contentColor: Color,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .padding(start = 6.dp)
+            .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(12.dp))
+            .glassClickable(onClick = onClick, shape = RoundedCornerShape(12.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            icon,
+            contentDescription = label,
+            tint = if (active) MaterialTheme.colorScheme.primary else contentColor,
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}
+
+@Composable
+private fun EmptyLibrary(isDark: Boolean, contentColor: Color, hasQuery: Boolean, onNew: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(22.dp))
+            .padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(InkIcons.Note, contentDescription = null, tint = contentColor.copy(alpha = 0.4f), modifier = Modifier.size(44.dp))
+        Text(
+            text = if (hasQuery) "No matches for that name" else "No documents yet",
+            color = contentColor,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Medium
+        )
+        Text(
+            text = if (hasQuery) "Try a shorter search" else "Tap New to create a note, or Import a PDF.",
+            color = contentColor.copy(alpha = 0.6f),
+            fontSize = 13.sp
+        )
+        if (!hasQuery) {
+            LibraryPill("New note", isDark, contentColor, Modifier, onNew, InkIcons.Plus)
+        }
+    }
+}
+
+@Composable
+private fun DocRow(
+    doc: DocumentRef,
+    isDark: Boolean,
+    contentColor: Color,
+    onOpen: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(16.dp))
+            .glassClickable(onClick = onOpen, shape = RoundedCornerShape(16.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        val isPdf = doc.uri.endsWith(".pdf", ignoreCase = true)
+        Icon(
+            if (isPdf) InkIcons.Page else InkIcons.Note,
+            contentDescription = null,
+            tint = contentColor,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(doc.displayName, color = contentColor, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text(
+                text = doc.metaLine(),
+                color = contentColor.copy(alpha = 0.5f),
+                fontSize = 12.sp
+            )
+        }
+        Icon(
+            InkIcons.Pen,
+            contentDescription = "Rename",
+            tint = contentColor.copy(alpha = 0.6f),
+            modifier = Modifier
+                .size(18.dp)
+                .padding(start = 4.dp)
+                .glassClickable(onClick = onRename, shape = RoundedCornerShape(8.dp))
+        )
+        Icon(
+            InkIcons.Trash,
+            contentDescription = "Delete",
+            tint = contentColor.copy(alpha = 0.6f),
+            modifier = Modifier
+                .size(18.dp)
+                .padding(start = 4.dp)
+                .glassClickable(onClick = onDelete, shape = RoundedCornerShape(8.dp))
+        )
+        Icon(
+            InkIcons.ChevronRight,
+            contentDescription = null,
+            tint = contentColor.copy(alpha = 0.4f),
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}
+
+@Composable
+private fun DocCard(
+    doc: DocumentRef,
+    isDark: Boolean,
+    contentColor: Color,
+    onOpen: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(18.dp))
+            .glassClickable(onClick = onOpen, shape = RoundedCornerShape(18.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        val isPdf = doc.uri.endsWith(".pdf", ignoreCase = true)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(84.dp)
+                .background(
+                    if (isPdf) Color(0xFFF1F5F9) else MaterialTheme.colorScheme.surfaceVariant,
+                    RoundedCornerShape(12.dp)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                if (isPdf) InkIcons.Page else InkIcons.Note,
+                contentDescription = null,
+                tint = if (isPdf) Color(0xFF334155) else contentColor,
+                modifier = Modifier.size(34.dp)
+            )
+        }
+        Text(doc.displayName, color = contentColor, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(doc.metaLine(), color = contentColor.copy(alpha = 0.5f), fontSize = 11.sp, modifier = Modifier.weight(1f))
+            Icon(
+                InkIcons.Pen,
+                contentDescription = "Rename",
+                tint = contentColor.copy(alpha = 0.6f),
+                modifier = Modifier.size(16.dp).glassClickable(onClick = onRename, shape = RoundedCornerShape(8.dp))
+            )
+            Icon(
+                InkIcons.Trash,
+                contentDescription = "Delete",
+                tint = contentColor.copy(alpha = 0.6f),
+                modifier = Modifier.size(16.dp).padding(start = 4.dp).glassClickable(onClick = onDelete, shape = RoundedCornerShape(8.dp))
+            )
+        }
+    }
+}
+
+private fun DocumentRef.metaLine(): String {
+    val isPdf = uri.endsWith(".pdf", ignoreCase = true)
+    val type = if (isPdf) "PDF" else "Note"
+    val size = sizeBytes?.takeIf { it > 0 }?.let { " · " + humanSize(it) } ?: ""
+    return type + size
+}
+
+private fun humanSize(bytes: Long): String = when {
+    bytes >= 1024 * 1024 -> (bytes / (1024 * 1024)).toString() + " MB"
+    bytes >= 1024 -> (bytes / 1024).toString() + " KB"
+    else -> "$bytes B"
 }
 
 @Composable
@@ -284,16 +593,22 @@ private fun LibraryPill(
     isDark: Boolean,
     contentColor: Color,
     modifier: Modifier = Modifier,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null
 ) {
     Box(
         modifier = modifier
-            .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(16.dp))
-            .glassClickable(onClick = onClick, shape = RoundedCornerShape(16.dp))
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(14.dp))
+            .glassClickable(onClick = onClick, shape = RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(label, color = contentColor, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (icon != null) {
+                Icon(icon, contentDescription = label, tint = contentColor, modifier = Modifier.size(17.dp))
+            }
+            Text(label, color = contentColor, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        }
     }
 }
 
