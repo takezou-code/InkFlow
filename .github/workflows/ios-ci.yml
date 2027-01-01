@@ -1,0 +1,75 @@
+name: ios-ci
+
+# Runs the iOS side on a macOS runner (GitHub-hosted, "someone else's Mac"):
+#  1) compile + link the shared framework for the simulator
+#  2) xcodebuild the iosApp project (simulator, no code signing)
+#  3) run the shared-core commonTest on the simulator
+# You cannot do any of this on Windows — xcodebuild only exists on macOS.
+#
+# Cost: public repo = free. Private repo = ~$0.062 per macOS minute (10x Linux)
+# on the GitHub plan; Codemagic's free personal plan gives ~250 macOS minutes/month.
+
+on:
+  workflow_dispatch: {}
+  push:
+    paths:
+      - 'shared/**'
+      - 'shared-core/**'
+      - 'iosApp/**'
+      - '.github/workflows/ios-ci.yml'
+  pull_request:
+    paths:
+      - 'shared/**'
+      - 'shared-core/**'
+      - 'iosApp/**'
+
+jobs:
+  ios:
+    name: iOS (macOS runner)
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Compile + link shared framework (simulator)
+        run: ./gradlew :shared:linkDebugFrameworkIosSimulatorArm64 --stacktrace
+
+      - name: Pick an iPhone simulator
+        id: sim
+        run: |
+          SIM=$(xcrun simctl list devices available | grep -E 'iPhone' | head -1 | sed -E 's/.*\((iPhone[^)]*)\).*/\1/')
+          echo "device=$SIM" >> "$GITHUB_OUTPUT"
+          echo "Using simulator: $SIM"
+
+      - name: xcodebuild iosApp (simulator, unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project iosApp/iosApp.xcodeproj \
+            -scheme iosApp \
+            -configuration Debug \
+            -destination 'platform=iOS Simulator,name=${{ steps.sim.outputs.device }}' \
+            -derivedDataPath build/ci-ios \
+            CODE_SIGNING_ALLOWED=NO \
+            build | tee build/xcodebuild.log
+          # Kept as an artifact on failure (see below)
+
+      - name: Upload xcodebuild log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: build/xcodebuild.log
+          if-no-files-found: ignore
+
+      - name: Shared-core tests on the simulator
+        run: ./gradlew :shared-core:iosSimulatorArm64Test --stacktrace
