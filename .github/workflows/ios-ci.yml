@@ -63,9 +63,9 @@ jobs:
       - name: Pick an iPhone simulator
         id: sim
         run: |
-          SIM=$(xcrun simctl list devices available | grep -E 'iPhone' | head -1 | sed -E 's/.*\((iPhone[^)]*)\).*/\1/')
-          echo "device=$SIM" >> "$GITHUB_OUTPUT"
-          echo "Using simulator: $SIM"
+          # Use a generic simulator destination (no specific device name needed).
+          # xcrun simctl may list no booted/available device on a fresh runner.
+          echo "destination=generic/platform=iOS Simulator" >> "$GITHUB_OUTPUT"
 
       - name: xcodebuild iosApp (simulator, unsigned)
         id: xcode
@@ -76,7 +76,7 @@ jobs:
             -project iosApp/iosApp.xcodeproj \
             -scheme iosApp \
             -configuration Debug \
-            -destination 'platform=iOS Simulator,name=${{ steps.sim.outputs.device }}' \
+            -destination '${{ steps.sim.outputs.destination }}' \
             -derivedDataPath build/ci-ios \
             CODE_SIGNING_ALLOWED=NO \
             build 2>&1 | tee build/xcodebuild.log
