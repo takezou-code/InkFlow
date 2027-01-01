@@ -82,8 +82,15 @@ jobs:
             build 2>&1 | tee build/xcodebuild.log
           rc=${PIPESTATUS[0]}
           if [ "$rc" -ne 0 ]; then
-            grep -E "error:|error |fatal error|Undefined symbol|xcode-select|No scheme|not found|No such file|The following build commands failed" build/xcodebuild.log | grep -v "\*\* BUILD" | head -20 | while IFS= read -r line; do
-              echo "::error title=xcodebuild failed::${line}"
+            # Join the matched lines into a single annotation: GitHub truncates
+            # multi-line annotation messages after the first line.
+            msg=$(grep -E "error:|error |fatal error|Undefined symbol|xcode-select|No scheme|not found|No such file|The following build commands failed" build/xcodebuild.log | grep -v "\*\* BUILD" | head -12 | tr '\n' ' ')
+            if [ -n "$msg" ]; then
+              echo "::error title=xcodebuild failed::${msg}"
+            fi
+            # also show the last lines of the log so the failed command name is visible
+            tail -5 build/xcodebuild.log | while IFS= read -r line; do
+              echo "::error title=xcodebuild tail::${line}"
             done || true
             echo "## xcodebuild failed" >> "$GITHUB_STEP_SUMMARY"
             grep -E "error:|\*\* BUILD|FAILED" build/xcodebuild.log | head -30 >> "$GITHUB_STEP_SUMMARY" || true
