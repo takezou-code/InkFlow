@@ -41,7 +41,15 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Compile + link shared framework (simulator)
-        run: ./gradlew :shared:linkDebugFrameworkIosSimulatorArm64 --stacktrace
+        id: link
+        run: |
+          mkdir -p build
+          set -o pipefail
+          ./gradlew :shared:linkDebugFrameworkIosSimulatorArm64 --stacktrace 2>&1 \
+            | tee build/gradle-link.log
+      - name: Show gradle failure (if any)
+        if: failure() && steps.link.outcome == 'failure'
+        run: tail -120 build/gradle-link.log || true
 
       - name: Pick an iPhone simulator
         id: sim
@@ -63,12 +71,14 @@ jobs:
             build | tee build/xcodebuild.log
           # Kept as an artifact on failure (see below)
 
-      - name: Upload xcodebuild log
+      - name: Upload logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: xcodebuild-log
-          path: build/xcodebuild.log
+          name: ios-ci-logs
+          path: |
+            build/xcodebuild.log
+            build/gradle-link.log
           if-no-files-found: ignore
 
       - name: Shared-core tests on the simulator
