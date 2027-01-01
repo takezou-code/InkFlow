@@ -82,11 +82,14 @@ jobs:
             build 2>&1 | tee build/xcodebuild.log
           rc=${PIPESTATUS[0]}
           if [ "$rc" -ne 0 ]; then
-            grep -E "error:|\*\* BUILD FAILED|Testing failed|fatal error|Undefined symbol|xcode-select|No scheme|not found|No such file" build/xcodebuild.log | head -20 | while IFS= read -r line; do
+            grep -E "error:|error |fatal error|Undefined symbol|xcode-select|No scheme|not found|No such file|The following build commands failed" build/xcodebuild.log | grep -v "\*\* BUILD" | head -20 | while IFS= read -r line; do
               echo "::error title=xcodebuild failed::${line}"
             done || true
             echo "## xcodebuild failed" >> "$GITHUB_STEP_SUMMARY"
             grep -E "error:|\*\* BUILD|FAILED" build/xcodebuild.log | head -30 >> "$GITHUB_STEP_SUMMARY" || true
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            tail -40 build/xcodebuild.log >> "$GITHUB_STEP_SUMMARY" || true
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
             exit "$rc"
           fi
 
