@@ -714,11 +714,11 @@ private fun IosEditorScreen(
                     modifier = Modifier.padding(end = 10.dp)
                 )
             }
-            Text(
-                text = "‹",
-                color = if (pageIndex > 0) contentColor else contentColor.copy(alpha = 0.25f),
-                fontSize = 18.sp,
-                modifier = Modifier.glassClickable(
+            Icon(
+                InkIcons.ChevronLeft,
+                contentDescription = IosStrings.back,
+                tint = if (pageIndex > 0) contentColor else contentColor.copy(alpha = 0.25f),
+                modifier = Modifier.size(22.dp).glassClickable(
                     onClick = { if (pageIndex > 0) switchPage(pageIndex - 1) },
                     shape = RoundedCornerShape(10.dp)
                 )
@@ -729,31 +729,29 @@ private fun IosEditorScreen(
                 fontSize = 12.sp,
                 modifier = Modifier.padding(horizontal = 6.dp)
             )
-            Text(
-                text = "›",
-                color = if (pageIndex + 1 < pages.size) contentColor else contentColor.copy(alpha = 0.25f),
-                fontSize = 18.sp,
-                modifier = Modifier.glassClickable(
+            Icon(
+                InkIcons.ChevronRight,
+                contentDescription = IosStrings.addPage,
+                tint = if (pageIndex + 1 < pages.size) contentColor else contentColor.copy(alpha = 0.25f),
+                modifier = Modifier.size(22.dp).glassClickable(
                     onClick = { if (pageIndex + 1 < pages.size) switchPage(pageIndex + 1) },
                     shape = RoundedCornerShape(10.dp)
                 )
             )
-            Text(
-                text = "＋",
-                color = DefaultAccentColor,
-                fontSize = 15.sp,
-                modifier = Modifier
-                    .padding(horizontal = 8.dp)
-                    .glassClickable(
-                        onClick = {
-                            pages[pageIndex] = strokes.toList()
-                            val next = pages.keys.maxOrNull()?.plus(1) ?: 0
-                            pages[next] = emptyList()
-                            switchPage(next)
-                            scope.launch { editorState.saveAllPages(doc.uri, pages.toMap()) }
-                        },
-                        shape = RoundedCornerShape(10.dp)
-                    )
+            Icon(
+                InkIcons.Plus,
+                contentDescription = IosStrings.addPage,
+                tint = DefaultAccentColor,
+                modifier = Modifier.size(20.dp).padding(horizontal = 4.dp).glassClickable(
+                    onClick = {
+                        pages[pageIndex] = strokes.toList()
+                        val next = pages.keys.maxOrNull()?.plus(1) ?: 0
+                        pages[next] = emptyList()
+                        switchPage(next)
+                        scope.launch { editorState.saveAllPages(doc.uri, pages.toMap()) }
+                    },
+                    shape = RoundedCornerShape(10.dp)
+                )
             )
             Text(
                 text = IosStrings.export,
@@ -928,25 +926,21 @@ private fun IosEditorScreen(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = if (highlighter) IosStrings.highlight else IosStrings.pen,
-                color = if (highlighter && !eraser) DefaultAccentColor else contentColor,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier
-                    .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(12.dp))
-                    .glassClickable(onClick = { highlighter = !highlighter; eraser = false }, shape = RoundedCornerShape(12.dp))
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            ToolToggle(
+                icon = if (highlighter) InkIcons.Highlighter else InkIcons.Pen,
+                label = if (highlighter) IosStrings.highlight else IosStrings.pen,
+                active = highlighter && !eraser,
+                isDark = isDark,
+                contentColor = contentColor,
+                onClick = { highlighter = !highlighter; eraser = false }
             )
-            Text(
-                text = IosStrings.eraser,
-                color = if (eraser) DefaultAccentColor else contentColor,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier
-                    .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(12.dp))
-                    .glassClickable(onClick = { eraser = !eraser }, shape = RoundedCornerShape(12.dp))
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            ToolToggle(
+                icon = InkIcons.Eraser,
+                label = IosStrings.eraser,
+                active = eraser,
+                isDark = isDark,
+                contentColor = contentColor,
+                onClick = { eraser = !eraser }
             )
             palette.forEach { c ->
                 Box(
@@ -1018,5 +1012,37 @@ suspend fun pushNoteToServer(
         if (reply != null && reply.contains("\"ok\":true")) "pushed $total stroke(s)" else "push failed: ${reply?.take(120)}"
     } finally {
         client.close()
+    }
+}
+
+@Composable
+private fun ToolToggle(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    active: Boolean,
+    isDark: Boolean,
+    contentColor: Color,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(12.dp))
+            .glassClickable(onClick = onClick, shape = RoundedCornerShape(12.dp))
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Icon(
+            icon,
+            contentDescription = label,
+            tint = if (active) DefaultAccentColor else contentColor,
+            modifier = Modifier.size(18.dp)
+        )
+        Text(
+            text = label,
+            color = if (active) DefaultAccentColor else contentColor,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium
+        )
     }
 }
