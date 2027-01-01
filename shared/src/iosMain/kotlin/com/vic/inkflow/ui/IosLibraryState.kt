@@ -33,6 +33,39 @@ class IosLibraryState(
         status = message
     }
 
+
+    fun delete(doc: DocumentRef) {
+        scope.launch {
+            try {
+                val src = source as? IosDocumentSource
+                if (src != null) {
+                    src.delete(doc.uri)
+                    refresh()
+                } else {
+                    error = "delete not supported"
+                }
+            } catch (e: Exception) {
+                error = e.message ?: "could not delete ${doc.displayName}"
+            }
+        }
+    }
+
+    fun rename(doc: DocumentRef, newName: String) {
+        scope.launch {
+            try {
+                val src = source as? IosDocumentSource
+                if (src != null) {
+                    src.rename(doc.uri, newName)
+                    refresh()
+                } else {
+                    error = "rename not supported"
+                }
+            } catch (e: Exception) {
+                error = e.message ?: "could not rename ${doc.displayName}"
+            }
+        }
+    }
+
     fun refresh() {
         scope.launch {
             try {

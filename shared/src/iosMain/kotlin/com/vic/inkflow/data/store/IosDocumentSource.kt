@@ -122,6 +122,24 @@ class IosDocumentSource(private val baseDir: String = defaultDir()) : DocumentSo
             "file://$dst"
         }
 
+
+    /** Deletes a document (not part of the shared DocumentSource contract). */
+    suspend fun delete(uri: String): Boolean = withContext(Dispatchers.Default) {
+        val path = pathOf(uri)
+        if (!fm.fileExistsAtPath(path)) return@withContext false
+        fm.removeItemAtPath(path, error = null)
+    }
+
+    /** Renames a document in place; returns the new URI or null. */
+    suspend fun rename(uri: String, newName: String): String? = withContext(Dispatchers.Default) {
+        val old = pathOf(uri)
+        if (!fm.fileExistsAtPath(old)) return@withContext null
+        val dir = old.substringBeforeLast('/')
+        val dst = uniquePath(dir, newName)
+        if (!fm.moveItemAtPath(old, toPath = dst, error = null)) return@withContext null
+        "file://$dst"
+    }
+
     private fun attrs(path: String): Map<Any?, *>? =
         fm.attributesOfItemAtPath(path, error = null)
 

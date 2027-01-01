@@ -168,7 +168,9 @@ fun InkFlowIosApp(source: DocumentSource = IosDocumentSource()) {
                     onSync = { showSync = true },
                     onAi = { showAi = true },
                     onRefresh = { library.refresh() },
-                    onOpen = { openDoc = it }
+                    onOpen = { openDoc = it },
+                    onDelete = { library.delete(it) },
+                    onRename = { d, n -> library.rename(d, n) }
                 )
             } else {
                 IosEditorScreen(
