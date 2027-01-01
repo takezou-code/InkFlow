@@ -108,7 +108,19 @@ jobs:
           path: |
             build/xcodebuild.log
             build/gradle-link.log
+            build/gradle-test.log
           if-no-files-found: ignore
 
       - name: Shared-core tests on the simulator
-        run: sh gradlew :shared-core:iosSimulatorArm64Test --stacktrace
+        id: tests
+        run: |
+          mkdir -p build
+          set -o pipefail
+          sh gradlew :shared-core:iosSimulatorArm64Test --stacktrace 2>&1 | tee build/gradle-test.log
+      - name: Show test failure (if any)
+        if: failure() && steps.tests.outcome == 'failure'
+        run: |
+          msg=$(grep -E "FAILED|What went wrong|^e: |Could not|error:" build/gradle-test.log | head -12 | tr '\n' ' ')
+          if [ -n "$msg" ]; then
+            echo "::error title=shared-core simulator tests failed::${msg}"
+          fi
