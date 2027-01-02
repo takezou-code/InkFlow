@@ -2,6 +2,25 @@
 
 A tablet-first PDF reader and handwritten notebook for Android, built with Jetpack Compose. The point of the app is simple: the AI works where your notes already are. You box something, you ask about it, and the answer ends up back on the page.
 
+**InkFlow 是為 Android 平板做的 PDF 閱讀＋手寫筆記 App。** 核心想法很簡單：AI 就在你的筆記裡工作——用套索框住任何區域（PDF 內容、你的手寫、圖片都行），直接問它，答案會回到筆記頁面上，數學公式還會排版好寫進新的一頁，不是丟一張截圖給你。
+
+## Download 下載
+
+- **Latest release / 最新版**：[GitHub Releases](https://github.com/takezou-code/InkFlow/releases)（目前 1.6.27）
+- 下載 APK 後在平板上開啟安裝；第一次安裝需允許瀏覽器／檔案管理員「安裝未知應用程式」。
+- **系統需求**：Android 12L（API 32）以上平板，建議有觸控筆（支援筆壓與傾斜）。
+
+## AI 怎麼運作（先講清楚）
+
+InkFlow 不內建雲端 AI 額度，AI 來源由你自己接，設定頁四選一：
+
+- **本機模型**：OpenAI 相容端點，接你自己電腦上的 Basalt／LM Studio／Ollama（平板需能連到電腦的區網或 Tailscale 位址）。
+- **NVIDIA 雲端 API（BYOK）**：填你自己的 nvapi key。
+- **DeepSeek**：填你自己的 API key。
+- **網頁版（實驗功能）**：在 App 內開 Gemini／ChatGPT 網頁版，用你自己的帳號登入；網站改版可能失效。
+
+框選的截圖只會送到你選的那個 AI 來源；API key 只存在你的裝置上。
+
 ---
 ![IMG_20260408_224011](https://github.com/user-attachments/assets/ac6b68e7-a6fa-49a8-9f0e-575311146733)
 
