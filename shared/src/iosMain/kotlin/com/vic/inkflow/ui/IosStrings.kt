@@ -85,4 +85,8 @@ object IosStrings {
     const val accentHint = "套用共用配色預設"
     const val aboutSection = "關於"
     const val aboutBody = "手寫筆記與 PDF 閱讀器"
+    const val saved = "已儲存"
+    const val strokeWidth = "線寬"
+
+    fun pageOf(index: Int, total: Int): String = "$index / $total"
 }

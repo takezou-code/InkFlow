@@ -674,6 +674,13 @@ private fun IosEditorScreen(
     val pages = remember { mutableStateMapOf<Int, List<IosStroke>>() }
     var pageIndex by remember { mutableStateOf(0) }
     var loaded by remember { mutableStateOf(false) }
+    var exportedName by remember { mutableStateOf<String?>(null) }
+    val isPdf = doc.uri.endsWith(".pdf", ignoreCase = true)
+    val pdfEngine = remember { com.vic.inkflow.render.IosPdfEngine() }
+    var pageBitmap by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    var pageCount by remember { mutableStateOf(0) }
+    var savedMessage by remember { mutableStateOf<String?>(null) }
+
     LaunchedEffect(doc.uri) {
         val all = editorState.loadAllPages(doc.uri)
         pages.clear()
@@ -683,26 +690,6 @@ private fun IosEditorScreen(
         strokes.addAll(pages[pageIndex] ?: emptyList())
         loaded = true
     }
-    fun commitCurrentPage() {
-        pages[pageIndex] = strokes.toList()
-        scope.launch { editorState.saveAllPages(doc.uri, pages.toMap()) }
-    }
-    fun switchPage(newIndex: Int) {
-        pages[pageIndex] = strokes.toList()
-        pageIndex = newIndex
-        strokes.clear()
-        strokes.addAll(pages[newIndex] ?: emptyList())
-        zoom = 1f
-        panX = 0f
-        panY = 0f
-        redoStack.clear()
-    }
-    var exportedName by remember { mutableStateOf<String?>(null) }
-    val isPdf = doc.uri.endsWith(".pdf", ignoreCase = true)
-    val pdfEngine = remember { com.vic.inkflow.render.IosPdfEngine() }
-    var pageBitmap by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
-    var pageCount by remember { mutableStateOf(0) }
-
     LaunchedEffect(doc.uri) {
         if (isPdf) {
             pageCount = pdfEngine.pageCount(doc.uri)
@@ -710,139 +697,105 @@ private fun IosEditorScreen(
         }
     }
 
+    fun commitCurrentPage() {
+        pages[pageIndex] = strokes.toList()
+        scope.launch {
+            editorState.saveAllPages(doc.uri, pages.toMap())
+            savedMessage = IosStrings.saved
+        }
+    }
+    fun switchPage(newIndex: Int) {
+        pages[pageIndex] = strokes.toList()
+        pageIndex = newIndex
+        strokes.clear()
+        strokes.addAll(pages[newIndex] ?: emptyList())
+        zoom = 1f; panX = 0f; panY = 0f
+        redoStack.clear()
+        if (isPdf) scope.launch { pageBitmap = pdfEngine.renderPage(doc.uri, newIndex, 1400) }
+    }
+
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .safeDrawingPadding(),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        modifier = Modifier.fillMaxSize().safeDrawingPadding(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 6.dp)
-                .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(20.dp))
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "‹ " + IosStrings.back,
-                color = com.vic.inkflow.ui.theme.DefaultAccentColor,
-                fontSize = 15.sp,
-                modifier = Modifier.glassClickable(onClick = onBack, shape = RoundedCornerShape(12.dp))
-            )
-            Spacer(Modifier.width(14.dp))
-            Text(
-                text = doc.displayName,
-                color = contentColor,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.weight(1f)
-            )
-            if (isPdf) {
-                Text(
-                text = if (pageCount > 0) IosStrings.pdf + " · $pageCount" else IosStrings.pdf,
-                    color = contentColor.copy(alpha = 0.6f),
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(end = 10.dp)
-                )
+        EditorTopBar(
+            isDark = isDark,
+            contentColor = contentColor,
+            title = doc.displayName,
+            pageIndex = pageIndex,
+            pageCount = pages.size.coerceAtLeast(1),
+            canUndo = strokes.isNotEmpty(),
+            canRedo = redoStack.isNotEmpty(),
+            exportedName = exportedName,
+            onBack = onBack,
+            onPrevPage = { if (pageIndex > 0) switchPage(pageIndex - 1) },
+            onNextPage = { if (pageIndex + 1 < pages.size) switchPage(pageIndex + 1) },
+            onAddPage = {
+                pages[pageIndex] = strokes.toList()
+                val next = (pages.keys.maxOrNull() ?: -1) + 1
+                pages[next] = emptyList()
+                switchPage(next)
+                scope.launch { editorState.saveAllPages(doc.uri, pages.toMap()) }
+            },
+            onUndo = {
+                if (strokes.isNotEmpty()) {
+                    redoStack.add(strokes.removeAt(strokes.lastIndex))
+                    commitCurrentPage()
+                }
+            },
+            onRedo = {
+                if (redoStack.isNotEmpty()) {
+                    strokes.add(redoStack.removeAt(redoStack.lastIndex))
+                    commitCurrentPage()
+                }
+            },
+            onExport = {
+                scope.launch {
+                    val bytes = com.vic.inkflow.export.IosPdfExport.export(strokes.toList())
+                    val pageSuffix = if (pageIndex > 0) "-p${pageIndex + 1}" else ""
+                    val name = doc.displayName.substringBeforeLast('.') + pageSuffix + ".pdf"
+                    val target = source.create(name)
+                    source.write(target, bytes)
+                    exportedName = name
+                }
             }
-            Icon(
-                InkIcons.ChevronLeft,
-                contentDescription = IosStrings.back,
-                tint = if (pageIndex > 0) contentColor else contentColor.copy(alpha = 0.25f),
-                modifier = Modifier.size(22.dp).glassClickable(
-                    onClick = { if (pageIndex > 0) switchPage(pageIndex - 1) },
-                    shape = RoundedCornerShape(10.dp)
-                )
-            )
+        )
+
+        if (isPdf && pageCount > 0) {
             Text(
-                text = "${pageIndex + 1}/${pages.size.coerceAtLeast(1)}",
-                color = contentColor.copy(alpha = 0.7f),
-                fontSize = 12.sp,
-                modifier = Modifier.padding(horizontal = 6.dp)
-            )
-            Icon(
-                InkIcons.ChevronRight,
-                contentDescription = IosStrings.addPage,
-                tint = if (pageIndex + 1 < pages.size) contentColor else contentColor.copy(alpha = 0.25f),
-                modifier = Modifier.size(22.dp).glassClickable(
-                    onClick = { if (pageIndex + 1 < pages.size) switchPage(pageIndex + 1) },
-                    shape = RoundedCornerShape(10.dp)
-                )
-            )
-            Icon(
-                InkIcons.Plus,
-                contentDescription = IosStrings.addPage,
-                tint = DefaultAccentColor,
-                modifier = Modifier.size(20.dp).padding(horizontal = 4.dp).glassClickable(
-                    onClick = {
-                        pages[pageIndex] = strokes.toList()
-                        val next = pages.keys.maxOrNull()?.plus(1) ?: 0
-                        pages[next] = emptyList()
-                        switchPage(next)
-                        scope.launch { editorState.saveAllPages(doc.uri, pages.toMap()) }
-                    },
-                    shape = RoundedCornerShape(10.dp)
-                )
-            )
-            Text(
-                text = "\u21e7 " + IosStrings.export,
-                color = DefaultAccentColor,
-                fontSize = 14.sp,
-                modifier = Modifier
-                    .padding(end = 10.dp)
-                    .glassClickable(
-                        onClick = {
-                            scope.launch {
-                                val bytes = com.vic.inkflow.export.IosPdfExport.export(strokes.toList())
-                                val name = doc.displayName.substringBeforeLast('.') +
-                                    (if (pageIndex > 0) "-p${pageIndex + 1}" else "") + ".pdf"
-                                // Ask the document source for a destination instead of
-                                // building a path from defaultDir() (which is wrong when
-                                // Swift called setAppDocumentsBase with a custom base).
-                                val target = source.create(name)
-                                source.write(target, bytes)
-                                exportedName = name
-                            }
-                        },
-                        shape = RoundedCornerShape(12.dp)
-                    )
-            )
-            Icon(
-                InkIcons.Undo,
-                contentDescription = IosStrings.undo,
-                tint = if (strokes.isNotEmpty()) contentColor else contentColor.copy(alpha = 0.3f),
-                modifier = Modifier.size(22.dp).glassClickable(
-                    onClick = { if (strokes.isNotEmpty()) { redoStack.add(strokes.removeAt(strokes.lastIndex)); commitCurrentPage() } },
-                    shape = RoundedCornerShape(10.dp)
-                )
-            )
-            Icon(
-                InkIcons.Redo,
-                contentDescription = IosStrings.redo,
-                tint = if (redoStack.isNotEmpty()) contentColor else contentColor.copy(alpha = 0.3f),
-                modifier = Modifier.size(22.dp).glassClickable(
-                    onClick = { if (redoStack.isNotEmpty()) { strokes.add(redoStack.removeAt(redoStack.lastIndex)); commitCurrentPage() } },
-                    shape = RoundedCornerShape(10.dp)
-                )
+                text = IosStrings.pdf + " · " + IosStrings.pageOf(pageIndex + 1, pageCount),
+                color = contentColor.copy(alpha = 0.55f),
+                fontSize = 11.sp,
+                modifier = Modifier.padding(horizontal = 18.dp)
             )
         }
-
         if (exportedName != null) {
             Text(
                 text = IosStrings.exportedFor(exportedName ?: ""),
-                color = contentColor.copy(alpha = 0.75f),
+                color = contentColor.copy(alpha = 0.8f),
                 fontSize = 12.sp,
                 modifier = Modifier.padding(horizontal = 18.dp)
             )
         }
+        if (savedMessage != null) {
+            Text(
+                text = savedMessage ?: "",
+                color = contentColor.copy(alpha = 0.5f),
+                fontSize = 11.sp,
+                modifier = Modifier.padding(horizontal = 18.dp)
+            )
+        }
+
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp)
+                .padding(horizontal = 12.dp)
                 .clipToBounds()
-                .background(if (isDark) MaterialTheme.colorScheme.surface else Color.White, RoundedCornerShape(18.dp))
+                .background(
+                    if (isDark) MaterialTheme.colorScheme.surface else Color.White,
+                    RoundedCornerShape(18.dp)
+                )
                 .border(0.75.dp, contentColor.copy(alpha = 0.15f), RoundedCornerShape(18.dp))
                 .pointerInput(Unit) {
                     detectTransformGestures { _, pan, zoomChange, _ ->
@@ -859,7 +812,6 @@ private fun IosEditorScreen(
                             val down = awaitPointerEvent()
                             val pressed = down.changes.firstOrNull { it.pressed } ?: continue
                             if (eraser) {
-                                // Eraser: remove the stroke closest to the tap (within ~36 px).
                                 val px = pressed.position.x
                                 val py = pressed.position.y
                                 var best = -1
@@ -890,12 +842,8 @@ private fun IosEditorScreen(
                             var suppressed = false
                             while (true) {
                                 val event = awaitPointerEvent()
-                                // Palm rejection: a second finger/stylus-down while drawing cancels this stroke.
                                 val otherDown = event.changes.any { it.id != pointerId && it.pressed && it.previousPressed == false }
-                                if (otherDown) {
-                                    suppressed = true
-                                    break
-                                }
+                                if (otherDown) { suppressed = true; break }
                                 val change = event.changes.firstOrNull { it.id == pointerId } ?: break
                                 current.add(change.position.x / w to change.position.y / h)
                                 dts.add((change.uptimeMillis - lastTime).coerceAtLeast(1L))
@@ -906,17 +854,18 @@ private fun IosEditorScreen(
                             }
                             if (suppressed) continue
                             if (current.size > 1) {
-                                val stroke = IosInkController.buildStroke(
-                                    colorArgb = color.value.toLong().toInt(),
-                                    baseWidth = strokeWidth,
-                                    points = current,
-                                    widthPx = w,
-                                    heightPx = h,
-                                    dtMs = dts,
-                                    pressures = pressures,
-                                    isHighlighter = highlighter
+                                strokes.add(
+                                    IosInkController.buildStroke(
+                                        colorArgb = color.value.toLong().toInt(),
+                                        baseWidth = strokeWidth,
+                                        points = current,
+                                        widthPx = w,
+                                        heightPx = h,
+                                        dtMs = dts,
+                                        pressures = pressures,
+                                        isHighlighter = highlighter
+                                    )
                                 )
-                                strokes.add(stroke)
                                 redoStack.clear()
                                 commitCurrentPage()
                             }
@@ -928,10 +877,8 @@ private fun IosEditorScreen(
                 Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        scaleX = zoom
-                        scaleY = zoom
-                        translationX = panX
-                        translationY = panY
+                        scaleX = zoom; scaleY = zoom
+                        translationX = panX; translationY = panY
                     }
             ) {
                 pageBitmap?.let { bmp ->
@@ -958,66 +905,25 @@ private fun IosEditorScreen(
             }
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            ToolToggle(
-                icon = if (highlighter) InkIcons.Highlighter else InkIcons.Pen,
-                label = if (highlighter) IosStrings.highlight else IosStrings.pen,
-                active = highlighter && !eraser,
-                isDark = isDark,
-                contentColor = contentColor,
-                onClick = { highlighter = !highlighter; eraser = false }
-            )
-            ToolToggle(
-                icon = InkIcons.Eraser,
-                label = IosStrings.eraser,
-                active = eraser,
-                isDark = isDark,
-                contentColor = contentColor,
-                onClick = { eraser = !eraser }
-            )
-            palette.forEach { c ->
-                Box(
-                    modifier = Modifier
-                        .size(if (c == color) 34.dp else 28.dp)
-                        .background(c, CircleShape)
-                        .border(
-                            width = if (c == color) 2.dp else 1.dp,
-                            color = contentColor.copy(alpha = if (c == color) 0.9f else 0.25f),
-                            shape = CircleShape
-                        )
-                        .glassClickable(onClick = { color = c }, shape = CircleShape)
-                )
-            }
-            Spacer(Modifier.weight(1f))
-            Text(
-                text = "−",
-                color = contentColor,
-                fontSize = 20.sp,
-                modifier = Modifier.glassClickable(
-                    onClick = { strokeWidth = (strokeWidth - 1f).coerceAtLeast(1f) },
-                    shape = RoundedCornerShape(10.dp)
-                )
-            )
-            Text("${strokeWidth.toInt()}", color = contentColor.copy(alpha = 0.7f), fontSize = 13.sp)
-            Text(
-                text = "+",
-                color = contentColor,
-                fontSize = 20.sp,
-                modifier = Modifier.glassClickable(
-                    onClick = { strokeWidth = (strokeWidth + 1f).coerceAtMost(24f) },
-                    shape = RoundedCornerShape(10.dp)
-                )
-            )
-        }
+        EditorPaletteBar(
+            isDark = isDark,
+            contentColor = contentColor,
+            palette = palette,
+            selected = color,
+            onSelect = { color = it }
+        )
+        EditorToolBar(
+            isDark = isDark,
+            contentColor = contentColor,
+            highlighter = highlighter,
+            eraser = eraser,
+            strokeWidth = strokeWidth,
+            onHighlighter = { highlighter = !highlighter; eraser = false },
+            onEraser = { eraser = !eraser },
+            onWidthChange = { strokeWidth = it }
+        )
     }
 }
-
 
 /**
  * Push a note's strokes to the sync server as `upsert_stroke` proposal ops (M2).
@@ -1051,37 +957,5 @@ suspend fun pushNoteToServer(
         if (reply != null && reply.contains("\"ok\":true")) "pushed $total stroke(s)" else "push failed: ${reply?.take(120)}"
     } finally {
         client.close()
-    }
-}
-
-@Composable
-private fun ToolToggle(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    active: Boolean,
-    isDark: Boolean,
-    contentColor: Color,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(12.dp))
-            .glassClickable(onClick = onClick, shape = RoundedCornerShape(12.dp))
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Icon(
-            icon,
-            contentDescription = label,
-            tint = if (active) DefaultAccentColor else contentColor,
-            modifier = Modifier.size(18.dp)
-        )
-        Text(
-            text = label,
-            color = if (active) DefaultAccentColor else contentColor,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium
-        )
     }
 }
