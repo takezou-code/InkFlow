@@ -102,7 +102,7 @@ fun FlowEditorPane(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(40.dp)
+                .height(52.dp)
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -117,9 +117,8 @@ fun FlowEditorPane(
                 modifier = Modifier.weight(1f)
             )
             // JCEF 聚焦時 Compose 收不到鍵盤事件 → 列印這種動作要用殼層按鈕觸發
-            InkButton(
-                onClick = { browserHolder[0]?.print() },
-                kind = InkButtonKind.Ghost
+            OutlinedButton(
+                onClick = { browserHolder[0]?.print() }
             ) {
                 Icon(Icons.Filled.Print, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))

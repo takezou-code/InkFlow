@@ -79,7 +79,7 @@ fun PdfEditorPane(
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
-            modifier = Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 8.dp),
+            modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             // 不再放返回鍵：分頁列就是導航（關分頁＝返回）。
@@ -92,14 +92,11 @@ fun PdfEditorPane(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            InkButton(
-                onClick = { browserHolder[0]?.executeJavaScript("window.sendPageToAi&&window.sendPageToAi()", url, 0) },
-                kind = InkButtonKind.Ghost
-            ) { Text("送 AI") }
+            OutlinedButton(onClick = { browserHolder[0]?.executeJavaScript("window.sendPageToAi&&window.sendPageToAi()", url, 0) }) { Text("送 AI") }
             Spacer(Modifier.width(6.dp))
-            InkButton(onClick = onOpenCalc, kind = InkButtonKind.Ghost) { Text("計算機") }
+            OutlinedButton(onClick = onOpenCalc) { Text("計算機") }
             Spacer(Modifier.width(6.dp))
-            InkButton(onClick = { browserHolder[0]?.print() }, kind = InkButtonKind.Ghost) {
+            OutlinedButton(onClick = { browserHolder[0]?.print() }) {
                 Icon(Icons.Filled.Print, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("列印")
