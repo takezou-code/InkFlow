@@ -63,8 +63,13 @@ import kotlinx.coroutines.launch
 @Composable
 fun InkFlowIosApp(source: DocumentSource = IosDocumentSource()) {
     val isDark = isSystemInDarkTheme()
+    // The accent picker writes IosAiSettings.accent (a shared AccentPresets swatch).
+    // inkColorScheme() is the one place the theme turns a dark flag + accent into
+    // the Material colour scheme, so the "one accent variable" rule holds.
+    val accent = IosAiSettings.accent
+    val scheme = com.vic.inkflow.ui.theme.inkColorScheme(isDark, accent)
     MaterialTheme(
-        colorScheme = if (isDark) InkDarkScheme else InkLightScheme,
+        colorScheme = scheme,
         typography = com.vic.inkflow.ui.theme.inkTypography(
             androidx.compose.ui.text.font.FontFamily.Default
         )
