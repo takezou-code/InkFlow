@@ -170,7 +170,21 @@ fun IosAiScreen(
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             contentAlignment = Alignment.Center
         ) {
-            Text(if (busy) IosStrings.working else IosStrings.ask, color = contentColor, fontSize = 14.sp)
+            val enabled = apiKey.isNotBlank() && question.isNotBlank() && !busy
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(
+                    com.vic.inkflow.ui.theme.InkIcons.Sparkle,
+                    contentDescription = IosStrings.ask,
+                    tint = if (enabled) DefaultAccentColor else contentColor.copy(alpha = 0.35f),
+                    modifier = Modifier.size(17.dp)
+                )
+                Text(
+                    text = if (busy) IosStrings.working else IosStrings.ask,
+                    color = if (enabled) DefaultAccentColor else contentColor.copy(alpha = 0.45f),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
         }
 
         Text(status, color = contentColor.copy(alpha = 0.7f), fontSize = 12.sp)
