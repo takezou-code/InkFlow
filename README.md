@@ -1,6 +1,64 @@
+<div align="center">
+
 # InkFlow
 
-A tablet-first PDF reader and handwritten notebook for Android, built with Jetpack Compose. The point of the app is simple: the AI works where your notes already are. You box something, you ask about it, and the answer ends up back on the page.
+### 框住它，問它，答案回到你的筆記頁上。
+### Box it. Ask it. The answer lands back on your page.
+
+**Android 平板 PDF 手寫筆記 × AI** — 不是又一個筆記 App，是 AI 直接住在你的筆記裡。
+
+[![Release](https://img.shields.io/github/v/release/takezou-code/InkFlow?label=latest&color=2ea44f)](https://github.com/takezou-code/InkFlow/releases)
+[![Android](https://img.shields.io/badge/Android-12L%2B%20(API%2032%2B)-3ddc84?logo=android&logoColor=white)](#download-下載)
+[![Kotlin](https://img.shields.io/badge/Kotlin-2.4-7f52ff?logo=kotlin&logoColor=white)](#tech-stack)
+[![License](https://img.shields.io/badge/license-personal%20%26%20educational-blue)](#license)
+
+**[⬇ 下載最新版 APK](https://github.com/takezou-code/InkFlow/releases/latest)** · [功能](#features-功能) · [AI 怎麼接](#ai-怎麼運作先講清楚) · [Windows 桌面版](#三個平臺)
+
+</div>
+
+---
+
+## Why InkFlow 為什麼
+
+讀論文、看講義 PDF 時，你是不是這樣：看到不懂的段落或公式，切出去開 ChatGPT，截圖、貼上、問完再切回來抄答案。InkFlow 把這整串砍掉：
+
+1. **套索框住**任何區域——PDF 內容、你的手寫、圖片、甚至空白處
+2. **一鍵問 AI**：Explain 講解 / Summarize 五點摘要 / Translate 翻成繁中
+3. **答案回到頁面上**：數學公式用 KaTeX 離線排版好、寫進新筆記頁，不是丟一張截圖給你
+
+|  | InkFlow | Goodnotes / Notability | Flexcil |
+|---|---|---|---|
+| 框選任意區域問 AI | ✅ Lasso → AI | ❌ | ❌ |
+| 數學答案排版落頁 | ✅ KaTeX 離線渲染 | ❌ | ❌ |
+| AI 來源自己選 | ✅ 本機模型 / BYOK / 網頁版 | 訂閱制雲端 | 內建雲端 |
+| 價格 | 免費下載 | US$11.99/年起 | US$9.99 買斷 |
+| Android 平板原生 | ✅ | 移植版 | ✅ |
+
+## Features 功能
+
+- 🖊️ **手寫筆記全套**：鋼筆、螢光筆、橡皮擦、形狀、文字、貼圖、圖片，筆壓與傾斜
+- 📄 **PDF 閱讀標註**：縮圖側欄、插頁刪頁、undo/redo、向量 PDF 匯出
+- 🤖 **Lasso → AI**：框哪問哪，繁中一鍵 Explain / Summarize / Translate
+- ∑ **數學落頁**：公式偵測 + KaTeX 離線渲染，答案直接變筆記
+- 🖥️ **Windows 桌面同步**：同 Wi-Fi 拉取平板文件與筆跡，桌面加註不污染平板
+- 💾 **備份還原**：`.inkbak` 一鍵備份
+
+## Download 下載
+
+- **Latest release / 最新版**：[GitHub Releases](https://github.com/takezou-code/InkFlow/releases)（目前 1.6.27）
+- 下載 APK 後在平板上開啟安裝；第一次安裝需允許瀏覽器／檔案管理員「安裝未知應用程式」。
+- **系統需求**：Android 12L（API 32）以上平板，建議有觸控筆（支援筆壓與傾斜）。
+
+## AI 怎麼運作（先講清楚）
+
+InkFlow 不內建雲端 AI 額度，AI 來源由你自己接，設定頁四選一：
+
+- **本機模型**：OpenAI 相容端點，接你自己電腦上的 Basalt／LM Studio／Ollama（平板需能連到電腦的區網或 Tailscale 位址）。
+- **NVIDIA 雲端 API（BYOK）**：填你自己的 nvapi key。
+- **DeepSeek**：填你自己的 API key。
+- **網頁版（實驗功能）**：在 App 內開 Gemini／ChatGPT 網頁版，用你自己的帳號登入；網站改版可能失效。
+
+框選的截圖只會送到你選的那個 AI 來源；API key 只存在你的裝置上。
 
 ---
 ![IMG_20260408_224011](https://github.com/user-attachments/assets/ac6b68e7-a6fa-49a8-9f0e-575311146733)
