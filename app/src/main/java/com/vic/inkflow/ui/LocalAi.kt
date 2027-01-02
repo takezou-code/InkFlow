@@ -30,8 +30,9 @@ import java.nio.charset.StandardCharsets
  * 一格開不起來的 AI。Flow 編輯器另外給它一個原生面板（[LocalAiPanel]），
  * 回覆仍是純 Markdown，照樣走既有的預覽＋`inkAppendMarkdown` 管線。
  *
- * 預設端點是中性本機位址（LM Studio 預設埠）；實際伺服器位址由設定頁填，
- * 也可改成 `http://區網IP:1234/v1` 或自己的 HTTPS 入口。
+ * 預設端點留空（見 [AiDefaults.LOCAL_BASE_URL]）：平板的 localhost 是平板自己，
+ * 連不到電腦。實際伺服器位址由設定頁填（例如 `http://192.168.1.10:1234/v1`
+ * 或 Tailscale 位址）。
  */
 
 const val KEY_LOCAL_AI_BASE_URL = "local_ai_base_url"
@@ -39,52 +40,10 @@ const val KEY_LOCAL_AI_MODEL = "local_ai_model"
 const val KEY_LOCAL_AI_API_KEY = "local_ai_api_key"
 const val KEY_LOCAL_AI_EFFORT = "local_ai_effort"
 
-/** 中性預設端點（LM Studio 本機預設）；不是任何人的私有主機位址。 */
-const val DEFAULT_LOCAL_AI_BASE_URL = "http://localhost:1234/v1"
-
-/**
- * 預設模型：Basalt 引擎的 Qwen4-35B-A3B（MoE，NVFP4）。
- * 實測（同一份文件、同樣任務，prompt-lab 紀錄）：縮短／新增／刪除／對話改寫／
- * 對話問答 6/6 PASS，SEARCH 幾乎逐字，單趟 2.7～5.9 秒；比 LM Studio 的
- * qwen3.5-9b 與 lfm2.5-8b 都穩。舊預設值在 [LocalAiConfig.read] 會被視為
- * 「從沒選過模型」，自動升級成這裡的預設。
- */
-const val DEFAULT_LOCAL_AI_MODEL = "Qwen4-35B-A3B"
-
-/**
- * 預設思考強度＝關。
- * 實測 qwen3.5-9b（LM Studio）在 effort=low 下，一個「這份文件在講什麼」就思考
- * 33 秒並把 1600 tokens 吃滿、正文零字。Basalt 引擎自己管 thinking budget，
- * 這個參數它會忽略；留著對其他引擎（LM Studio）仍有意義。要思考可到設定打開。
- */
-const val DEFAULT_LOCAL_AI_EFFORT = "none"
-
-/** 舊版預設模型：讀到這些值代表使用者沒有自己選過，跟著新預設升級。 */
-val LEGACY_DEFAULT_LOCAL_AI_MODELS: Set<String> = setOf(
-    "lfm2.5-8b-a1b",
-    "qwen/qwen3.5-9b"
-)
-
 /** NVIDIA NIM 雲端端點（OpenAI 相容、Bearer `nvapi-` key）：與本地 Basalt 走同一條客戶端，設定存自己一格。 */
 const val KEY_NVIDIA_API_KEY = "nvidia_api_key"
 const val KEY_NVIDIA_MODEL = "nvidia_model"
 const val KEY_NVIDIA_EFFORT = "nvidia_reasoning_effort"
-const val NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
-
-/** NVIDIA 站預設模型：支援 function calling 與結構化輸出（agent 讀筆記 compose 階段需要後者）。 */
-/**
- * NVIDIA 站預設模型：支援 function calling 與結構化輸出（agent 讀筆記 compose 階段需要後者）。
- *
- * 2026-12-20：舊預設 `meta/llama-3.3-70b-instruct` 被 NVIDIA 下架（HTTP 410 Gone，
- * 官方 EOL 2026-08-26）——真模型 E2E 首跑就抓到。換成實測可用的
- * `qwen/qwen4-35b-a3b`（平板上 agent／聊天都在用）。
- */
-const val DEFAULT_NVIDIA_MODEL = "qwen/qwen4-35b-a3b"
-
-/** 舊版 NVIDIA 預設模型：讀到這些值代表使用者沒有自己選過，跟著新預設升級。 */
-val LEGACY_DEFAULT_NVIDIA_MODELS: Set<String> = setOf(
-    "meta/llama-3.3-70b-instruct"
-)
 
 /** 思考強度：速度與品質的取捨（LM Studio 會轉給模型的 reasoning_effort）。 */
 val LOCAL_AI_EFFORT_OPTIONS: List<Pair<String, String>> = listOf(
@@ -320,19 +279,19 @@ data class LocalAiConfig(
     val baseUrl: String,
     val model: String,
     val apiKey: String = "",
-    val reasoningEffort: String = DEFAULT_LOCAL_AI_EFFORT
+    val reasoningEffort: String = AiDefaults.LOCAL_EFFORT
 ) {
     val ready: Boolean get() = baseUrl.isNotBlank() && model.isNotBlank()
 
     companion object {
         fun read(prefs: SharedPreferences): LocalAiConfig {
-            val base = prefs.getString(KEY_LOCAL_AI_BASE_URL, DEFAULT_LOCAL_AI_BASE_URL)
-                ?: DEFAULT_LOCAL_AI_BASE_URL
-            val model = prefs.getString(KEY_LOCAL_AI_MODEL, DEFAULT_LOCAL_AI_MODEL)
-                ?.takeUnless { it in LEGACY_DEFAULT_LOCAL_AI_MODELS } ?: DEFAULT_LOCAL_AI_MODEL
+            val base = prefs.getString(KEY_LOCAL_AI_BASE_URL, AiDefaults.LOCAL_BASE_URL)
+                ?: AiDefaults.LOCAL_BASE_URL
+            val model = prefs.getString(KEY_LOCAL_AI_MODEL, AiDefaults.LOCAL_MODEL)
+                ?.takeUnless { it in AiDefaults.LEGACY_LOCAL_MODELS } ?: AiDefaults.LOCAL_MODEL
             val key = prefs.getAiSecret(KEY_LOCAL_AI_API_KEY)
-            val effort = prefs.getString(KEY_LOCAL_AI_EFFORT, DEFAULT_LOCAL_AI_EFFORT)
-                ?: DEFAULT_LOCAL_AI_EFFORT
+            val effort = prefs.getString(KEY_LOCAL_AI_EFFORT, AiDefaults.LOCAL_EFFORT)
+                ?: AiDefaults.LOCAL_EFFORT
             return LocalAiConfig(
                 baseUrl = normalizeLocalAiBaseUrl(base).orEmpty(),
                 model = model.trim(),
@@ -361,11 +320,11 @@ fun readNvidiaReasoningEffort(prefs: SharedPreferences): String =
  * 使用者在設定頁選了才送（見 [KEY_NVIDIA_EFFORT]）。
  */
 fun nvidiaLocalAiConfig(prefs: SharedPreferences): LocalAiConfig = LocalAiConfig(
-    baseUrl = NVIDIA_BASE_URL,
-    model = prefs.getString(KEY_NVIDIA_MODEL, DEFAULT_NVIDIA_MODEL)
-        ?.takeUnless { it.trim() in LEGACY_DEFAULT_NVIDIA_MODELS }
+    baseUrl = AiDefaults.NVIDIA_BASE_URL,
+    model = prefs.getString(KEY_NVIDIA_MODEL, AiDefaults.NVIDIA_MODEL)
+        ?.takeUnless { it.trim() in AiDefaults.LEGACY_NVIDIA_MODELS }
         ?.trim()
-        ?: DEFAULT_NVIDIA_MODEL,
+        ?: AiDefaults.NVIDIA_MODEL,
     apiKey = prefs.getAiSecret(KEY_NVIDIA_API_KEY).trim(),
     reasoningEffort = readNvidiaReasoningEffort(prefs)
 )
@@ -396,7 +355,7 @@ const val OVERVIEW_STATION_ID_LOCAL = "local"
  * 選了但連不上會改試另一站。
  */
 fun overviewUsesNvidia(prefs: SharedPreferences): Boolean =
-    prefs.getString(KEY_OVERVIEW_STATION, OVERVIEW_STATION_NVIDIA) != OVERVIEW_STATION_LOCAL &&
+    prefs.getString(KEY_OVERVIEW_STATION, AiDefaults.OVERVIEW_PROVIDER) != OVERVIEW_STATION_LOCAL &&
         nvidiaStationConfigured(prefs)
 
 /** 概覽快篩的偏好設定（同步、不探測）；實際生成用 [probeOverviewStation]。 */
@@ -423,7 +382,7 @@ fun overviewStationCandidates(prefs: SharedPreferences): List<OverviewStation> {
         config = nvidia
     ).takeIf { nvidiaStationConfigured(prefs) && nvidia.ready }
     val preferLocal =
-        prefs.getString(KEY_OVERVIEW_STATION, OVERVIEW_STATION_NVIDIA) == OVERVIEW_STATION_LOCAL
+        prefs.getString(KEY_OVERVIEW_STATION, AiDefaults.OVERVIEW_PROVIDER) == OVERVIEW_STATION_LOCAL
     return if (preferLocal) {
         listOfNotNull(localStation, nvidiaStation)
     } else {
@@ -526,6 +485,123 @@ sealed interface LocalAiEvent {
     data class Failed(val message: String) : LocalAiEvent
 }
 
+enum class AiConnectionStatusKind { OK, WARNING, ERROR }
+
+/** 測試連線給 UI 顯示的結果（含嚴重程度）。 */
+data class AiConnectionStatus(val kind: AiConnectionStatusKind, val text: String)
+
+/**
+ * 「測試連線」的結構化結果：成功／認證失敗（401）／連不上（逾時、拒絕連線）
+ * 各自獨立，UI 才能給對應的可行動提示，而不是只丟一句 exception。
+ */
+sealed interface AiConnectionTestResult {
+    data class Success(
+        val models: List<String>,
+        val expectedModel: String = "",
+        val modelFound: Boolean = true
+    ) : AiConnectionTestResult
+
+    data class AuthFailed(val detail: String = "") : AiConnectionTestResult
+
+    data class Unreachable(
+        val detail: String = "",
+        val timedOut: Boolean = false,
+        val notConfigured: Boolean = false
+    ) : AiConnectionTestResult
+
+    data class HttpError(val code: Int, val detail: String = "") : AiConnectionTestResult
+    data class InvalidResponse(val detail: String = "") : AiConnectionTestResult
+}
+
+/** 把結構化測試結果轉成使用者看得懂、可行動的一句話。 */
+fun AiConnectionTestResult.toStatus(): AiConnectionStatus = when (this) {
+    is AiConnectionTestResult.Success -> when {
+        expectedModel.isNotBlank() && !modelFound -> AiConnectionStatus(
+            AiConnectionStatusKind.WARNING,
+            "連線成功：可用模型 ${models.size} 個，但清單中找不到模型「$expectedModel」。" +
+                "請改選可用模型或確認模型已載入（仍可儲存）。"
+        )
+        models.isEmpty() -> AiConnectionStatus(
+            AiConnectionStatusKind.WARNING,
+            "連線成功，但端點沒有回傳可用模型。請確認模型已載入。"
+        )
+        else -> AiConnectionStatus(
+            AiConnectionStatusKind.OK,
+            "連線成功：${models.size} 個可用模型"
+        )
+    }
+
+    is AiConnectionTestResult.AuthFailed -> AiConnectionStatus(
+        AiConnectionStatusKind.ERROR,
+        "認證失敗（HTTP 401）：API Key 錯誤或已失效。請檢查 key 是否貼對或已撤銷。$detail"
+    )
+
+    is AiConnectionTestResult.Unreachable -> AiConnectionStatus(
+        AiConnectionStatusKind.ERROR,
+        when {
+            notConfigured -> "請先填端點位址（例如 http://192.168.1.10:1234/v1）。"
+            timedOut -> "連不上端點：連線逾時。請確認平板與電腦在同一區網或 Tailscale、" +
+                "IP 位址正確（不要填 localhost），以及電腦防火牆已放行該埠。$detail"
+            else -> "連不上端點：請確認 IP 位址正確（電腦區網 IP 或 Tailscale，不要填 localhost）、" +
+                "電腦上的 Basalt／LM Studio／Ollama 已啟動，以及防火牆已放行該埠。$detail"
+        }
+    )
+
+    is AiConnectionTestResult.HttpError -> AiConnectionStatus(
+        AiConnectionStatusKind.ERROR,
+        LocalAiClient.httpErrorMessage(code, detail)
+    )
+
+    is AiConnectionTestResult.InvalidResponse -> AiConnectionStatus(
+        AiConnectionStatusKind.ERROR,
+        "端點回應不是 OpenAI 相容格式（$detail）。請確認位址結尾是 /v1。"
+    )
+}
+
+/** 解析 GET /models 回應的模型清單；缺 data 或不合法回 null。 */
+internal fun parseModelIds(text: String): List<String>? {
+    val data = runCatching {
+        JsonParser.parseString(text).asJsonObject.getAsJsonArray("data")
+    }.getOrNull() ?: return null
+    return data.mapNotNull { el ->
+        runCatching { el.asJsonObject.get("id")?.asString }.getOrNull()
+    }.filter { it.isNotBlank() && !it.contains("embed", ignoreCase = true) }
+}
+
+/** 純函式：依 HTTP 狀態碼與回應內容判斷測試連線結果（單測直接覆蓋）。 */
+internal fun interpretModelsResponse(
+    code: Int,
+    body: String,
+    expectedModel: String
+): AiConnectionTestResult {
+    if (code == 401 || code == 403) {
+        return AiConnectionTestResult.AuthFailed(LocalAiClient.errorSuffix(body))
+    }
+    if (code in 200..299) {
+        val models = parseModelIds(body)
+            ?: return AiConnectionTestResult.InvalidResponse("回應缺少 data")
+        val expected = expectedModel.trim()
+        val found = expected.isBlank() ||
+            models.any { it.equals(expected, ignoreCase = true) }
+        return AiConnectionTestResult.Success(models = models, expectedModel = expected, modelFound = found)
+    }
+    return AiConnectionTestResult.HttpError(code, LocalAiClient.errorSuffix(body))
+}
+
+/** 純函式：把連線例外分成「連不上（可含逾時）」或其他。 */
+internal fun classifyConnectionThrowable(t: Throwable): AiConnectionTestResult = when (t) {
+    is java.net.SocketTimeoutException -> AiConnectionTestResult.Unreachable(
+        detail = t.message.orEmpty().let { if (it.isBlank()) "" else "（$it）" },
+        timedOut = true
+    )
+    is java.net.ConnectException, is java.net.UnknownHostException -> AiConnectionTestResult.Unreachable(
+        detail = t.message.orEmpty().let { if (it.isBlank()) "" else "（$it）" }
+    )
+    else -> AiConnectionTestResult.Unreachable(
+        detail = t.message.orEmpty().let { if (it.isBlank()) "" else "（$it）" }
+    )
+}
+
 /**
  * 把使用者輸入的位址整理成「OpenAI 相容 API 的根」：
  * - 沒寫 scheme 就補 https
@@ -539,12 +615,27 @@ fun normalizeLocalAiBaseUrl(raw: String?): String? {
     if (!s.startsWith("http://", ignoreCase = true) &&
         !s.startsWith("https://", ignoreCase = true)
     ) {
-        s = "https://$s"
+        val host = s.substringBefore('/').substringBefore(':').lowercase()
+        s = if (isLocalNetworkHost(host)) "http://$s" else "https://$s"
     }
     s = s.trimEnd('/')
     s = s.removeSuffix("/chat/completions").removeSuffix("/models").trimEnd('/')
     if (!s.contains("/v1")) s = "$s/v1"
     return s.takeIf { it.length > "https://".length }
+}
+
+/** 區網／Tailscale／本機位址：使用者只填 IP:port 時預設走 http（本地模型通常不帶 TLS）。 */
+internal fun isLocalNetworkHost(host: String): Boolean {
+    if (host == "localhost") return true
+    val parts = host.split('.').map { it.toIntOrNull() ?: return false }
+    if (parts.size != 4 || parts.any { it !in 0..255 }) return false
+    val a = parts[0]
+    val b = parts[1]
+    return a == 10 || a == 127 ||
+        (a == 192 && b == 168) ||
+        (a == 172 && b in 16..31) ||
+        (a == 100 && b in 64..127) || // Tailscale CGNAT 100.64.0.0/10
+        (a == 169 && b == 254)
 }
 
 /**
@@ -599,15 +690,10 @@ object LocalAiClient {
                             }
                             return@withContext Result.failure(IllegalStateException(message))
                         }
-                        val data = runCatching {
-                            JsonParser.parseString(text).asJsonObject.getAsJsonArray("data")
-                        }.getOrNull()
+                        val models = parseModelIds(text)
                             ?: return@withContext Result.failure(
                                 IllegalStateException("回應缺少 data（不是 OpenAI 相容端點？）")
                             )
-                        val models = data.mapNotNull { el ->
-                            runCatching { el.asJsonObject.get("id")?.asString }.getOrNull()
-                        }.filter { it.isNotBlank() && !it.contains("embed", ignoreCase = true) }
                         android.util.Log.i(TAG, "models=${models.size} base=${config.baseUrl}")
                         return@withContext Result.success(models)
                     } finally {
@@ -618,7 +704,7 @@ object LocalAiClient {
                 } catch (t: Throwable) {
                     lastError = t
                     if (isRetryableThrowable(t) && attempt < TRANSIENT_ATTEMPTS) {
-                        android.util.Log.w(TAG, "listModels transient failure: ${friendlyError(t)}, retry $attempt")
+                        android.util.Log.w(TAG, "listModels transient failure: ${friendlyError(t, config.baseUrl)}, retry $attempt")
                         delay(transientRetryDelayMs(attempt))
                         continue
                     }
@@ -627,6 +713,45 @@ object LocalAiClient {
             }
             Result.failure(lastError ?: IllegalStateException("連線失敗"))
         }
+
+    /**
+     * 測試連線：對端點送 GET /models（帶 key 時加 Authorization），不重試、
+     * 逾時較短，讓設定頁馬上給結果。回傳結構化結果供 UI 分三類顯示。
+     */
+    suspend fun testConnection(
+        config: LocalAiConfig,
+        expectedModel: String = config.model
+    ): AiConnectionTestResult = withContext(Dispatchers.IO) {
+        val base = normalizeLocalAiBaseUrl(config.baseUrl)
+        if (base.isNullOrBlank()) {
+            return@withContext AiConnectionTestResult.Unreachable(notConfigured = true)
+        }
+        val cfg = config.copy(baseUrl = base)
+        try {
+            val conn = open(
+                cfg,
+                "/models",
+                "GET",
+                connectTimeoutMs = TEST_CONNECT_TIMEOUT_MS,
+                readTimeoutMs = TEST_READ_TIMEOUT_MS
+            )
+            try {
+                val code = conn.responseCode
+                val text = readAll(if (code in 200..299) conn.inputStream else conn.errorStream)
+                interpretModelsResponse(code, text, expectedModel)
+            } finally {
+                runCatching { conn.disconnect() }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            classifyConnectionThrowable(t)
+        }
+    }
+
+    /** 測試連線的逾時：比正式請求短，設定頁不要讓使用者等太久。 */
+    private const val TEST_CONNECT_TIMEOUT_MS = 6_000
+    private const val TEST_READ_TIMEOUT_MS = 15_000
 
     /** 暫時性錯誤的短重試次數（DNS 抖一下、閘道 502 不用讓整輪失敗）。 */
     private const val TRANSIENT_ATTEMPTS = 3
@@ -701,7 +826,7 @@ object LocalAiClient {
                 if (!currentCoroutineContext().isActive) {
                     throw CancellationException("local ai request cancelled").apply { initCause(t) }
                 }
-                val message = friendlyError(t)
+                val message = friendlyError(t, config.baseUrl)
                 if (!produced && isRetryableThrowable(t) && attempt < TRANSIENT_ATTEMPTS) {
                     lastFailure = message
                     android.util.Log.w(TAG, "chat transient failure: $message, retry $attempt")
@@ -780,11 +905,17 @@ object LocalAiClient {
     }
 
     /** 開連線：timeout 與 Authorization 都在這裡，串流與 agent provider 共用同一條規則。 */
-    internal fun open(config: LocalAiConfig, path: String, method: String): HttpURLConnection {
+    internal fun open(
+        config: LocalAiConfig,
+        path: String,
+        method: String,
+        connectTimeoutMs: Int = CONNECT_TIMEOUT_MS,
+        readTimeoutMs: Int = READ_TIMEOUT_MS
+    ): HttpURLConnection {
         val conn = URL(config.baseUrl.trimEnd('/') + path).openConnection() as HttpURLConnection
         conn.requestMethod = method
-        conn.connectTimeout = CONNECT_TIMEOUT_MS
-        conn.readTimeout = READ_TIMEOUT_MS
+        conn.connectTimeout = connectTimeoutMs
+        conn.readTimeout = readTimeoutMs
         conn.doInput = true
         conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
         if (config.apiKey.isNotBlank()) {
@@ -831,22 +962,56 @@ object LocalAiClient {
     }
 
     /**
-     * HTTP 狀態碼給人話。410/404＝模型端點上這顆模型已下架（實測 NVIDIA 把
-     * `meta/llama-3.3-70b-instruct` 410 Gone，官方 EOL 2026-08-26）——只回狀態碼
-     * 使用者不知道要做什麼；講清楚「去設定頁換模型」。
+     * HTTP 狀態碼給人話（依錯誤類型給可行動的下一步，不把原始狀態碼丟給使用者）：
+     * - 401/403：key 無效
+     * - 429/402：額度或速率限制
+     * - 404/410（或內文說 model 不存在）：模型不存在／已下架
+     * - 400/422：多半是模型不存在或參數不被接受
      */
-    internal fun httpErrorMessage(code: Int, detail: String): String =
-        if (code == 410 || code == 404) {
-            "這個模型已在伺服器端下架（HTTP $code）。請到設定頁（NVIDIA 或本地模型）的模型清單換一顆可用模型。$detail"
-        } else {
-            "伺服器回應 HTTP $code$detail"
+    internal fun httpErrorMessage(code: Int, detail: String): String {
+        val lower = detail.lowercase()
+        val modelMissing = code == 404 || code == 410 ||
+            (lower.contains("model") && (
+                lower.contains("not found") || lower.contains("not exist") ||
+                    lower.contains("unknown model") || lower.contains("invalid model") ||
+                    lower.contains("does not exist")
+                ))
+        return when {
+            code == 401 || code == 403 ->
+                "API Key 無效或沒有權限（HTTP $code）。請到設定頁重新填入正確的 API Key。$detail"
+            code == 429 || code == 402 ->
+                "已達額度或速率限制（HTTP $code）。請稍等一會兒再試，或到供應商網站檢查用量。$detail"
+            modelMissing ->
+                "模型不存在或已下架（HTTP $code）。請到設定頁的模型清單換一顆可用模型。$detail"
+            code in 500..599 ->
+                "模型伺服器暫時出錯（HTTP $code）。請稍後再試。$detail"
+            else ->
+                "AI 請求失敗（HTTP $code）。請確認模型 ID 與端點設定。$detail"
         }
+    }
 
-    internal fun friendlyError(t: Throwable): String = when (t) {
-        is java.net.UnknownHostException -> "找不到伺服器：${t.message.orEmpty()}"
-        is java.net.ConnectException -> "連線被拒絕：平板連得到這個位址嗎？"
-        is java.net.SocketTimeoutException -> "連線逾時：模型可能正在載入，稍後再試"
-        else -> t.message ?: t.javaClass.simpleName
+    internal fun friendlyError(t: Throwable, baseUrl: String = ""): String {
+        val isNvidia = baseUrl.startsWith(AiDefaults.NVIDIA_BASE_URL, ignoreCase = true)
+        val localHint = "請確認 IP 位址正確（電腦區網 IP 或 Tailscale，不要填 localhost）、" +
+            "電腦上的 Basalt／LM Studio／Ollama 已啟動，以及防火牆已放行。"
+        return when (t) {
+            is java.net.UnknownHostException -> if (isNvidia) {
+                "連不上 NVIDIA：找不到伺服器，請檢查平板網路連線。"
+            } else {
+                "連不上本機端點：找不到這個位址（${t.message.orEmpty()}）。$localHint"
+            }
+            is java.net.ConnectException -> if (isNvidia) {
+                "連不上 NVIDIA：連線被拒絕，請檢查平板網路連線。"
+            } else {
+                "連不上本機端點：連線被拒絕。$localHint"
+            }
+            is java.net.SocketTimeoutException -> if (isNvidia) {
+                "連不上 NVIDIA：連線逾時，請稍後再試。"
+            } else {
+                "連不上本機端點：連線逾時（模型可能正在載入，或防火牆擋住了）。$localHint"
+            }
+            else -> "AI 請求失敗：${t.message ?: t.javaClass.simpleName}"
+        }
     }
 }
 

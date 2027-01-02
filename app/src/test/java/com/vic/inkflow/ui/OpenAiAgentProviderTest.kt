@@ -21,6 +21,8 @@ import org.junit.Test
  */
 class OpenAiAgentProviderTest {
 
+    private val localTestBase = "http://192.168.1.10:1234/v1"
+
     private val config = LocalAiConfig(
         baseUrl = "https://example.ts.net:8080/v1",
         model = "Qwen4-35B-A3B"
@@ -187,12 +189,12 @@ class OpenAiAgentProviderTest {
     @Test
     fun `NVIDIA 設定組裝不送 reasoning_effort 並帶 Authorization 用的 key`() {
         val prefs = mockk<SharedPreferences>()
-        every { prefs.getString(KEY_NVIDIA_MODEL, any()) } returns DEFAULT_NVIDIA_MODEL
+        every { prefs.getString(KEY_NVIDIA_MODEL, any()) } returns AiDefaults.NVIDIA_MODEL
         every { prefs.getString(KEY_NVIDIA_API_KEY, any()) } returns " nvapi-test "
         every { prefs.getString(KEY_NVIDIA_EFFORT, any()) } returns null
         val cfg = nvidiaLocalAiConfig(prefs)
-        assertEquals(NVIDIA_BASE_URL, cfg.baseUrl)
-        assertEquals(DEFAULT_NVIDIA_MODEL, cfg.model)
+        assertEquals(AiDefaults.NVIDIA_BASE_URL, cfg.baseUrl)
+        assertEquals(AiDefaults.NVIDIA_MODEL, cfg.model)
         assertEquals("nvapi-test", cfg.apiKey)
         assertEquals("", cfg.reasoningEffort)
         assertTrue(cfg.ready)
@@ -202,13 +204,13 @@ class OpenAiAgentProviderTest {
             buildAgentRequestBody(cfg, LlmRequest(systemPrompt = "s", userPrompt = "hi"))
         ).asJsonObject
         assertFalse(body.has("reasoning_effort"))
-        assertEquals(DEFAULT_NVIDIA_MODEL, body.get("model").asString)
+        assertEquals(AiDefaults.NVIDIA_MODEL, body.get("model").asString)
     }
 
     @Test
     fun `NVIDIA 思考強度可調 - 選了才送 reasoning_effort`() {
         val prefs = mockk<SharedPreferences>()
-        every { prefs.getString(KEY_NVIDIA_MODEL, any()) } returns DEFAULT_NVIDIA_MODEL
+        every { prefs.getString(KEY_NVIDIA_MODEL, any()) } returns AiDefaults.NVIDIA_MODEL
         every { prefs.getString(KEY_NVIDIA_API_KEY, any()) } returns "nvapi-test"
         every { prefs.getString(KEY_NVIDIA_EFFORT, any()) } returns "low"
         val cfg = nvidiaLocalAiConfig(prefs)
@@ -228,7 +230,7 @@ class OpenAiAgentProviderTest {
         every { prefs.getString(KEY_NVIDIA_API_KEY, any()) } returns "nvapi-test"
         every { prefs.getString(KEY_NVIDIA_EFFORT, any()) } returns null
         val cfg = nvidiaLocalAiConfig(prefs)
-        assertEquals(DEFAULT_NVIDIA_MODEL, cfg.model)
+        assertEquals(AiDefaults.NVIDIA_MODEL, cfg.model)
         assertFalse(cfg.model.contains("llama-3.3-70b"))
         // 自己選過的模型（非舊預設）不能被動到：
         val picked = mockk<SharedPreferences>()
@@ -239,10 +241,12 @@ class OpenAiAgentProviderTest {
     }
 
     @Test
-    fun `410 與 404 給人話 - 其他狀態碼維持原樣`() {
-        assertTrue(LocalAiClient.httpErrorMessage(410, "：Gone").contains("下架"))
+    fun `錯誤狀態碼依類型給可行動訊息`() {
+        assertTrue(LocalAiClient.httpErrorMessage(410, "：Gone").contains("換一顆可用模型"))
         assertTrue(LocalAiClient.httpErrorMessage(404, "").contains("換一顆可用模型"))
-        assertEquals("伺服器回應 HTTP 429：slow down", LocalAiClient.httpErrorMessage(429, "：slow down"))
+        assertTrue(LocalAiClient.httpErrorMessage(401, "").contains("API Key"))
+        assertTrue(LocalAiClient.httpErrorMessage(429, "：slow down").contains("額度或速率限制"))
+        assertTrue(LocalAiClient.httpErrorMessage(400, "：model foo not found").contains("模型不存在"))
     }
 
     @Test
@@ -298,8 +302,8 @@ class OpenAiAgentProviderTest {
         every { prefs.getString(KEY_OVERVIEW_STATION, any()) } returns station
         every { prefs.getString(KEY_NVIDIA_API_KEY, any()) } returns nvidiaKey
         every { prefs.getString(KEY_NVIDIA_MODEL, any()) } returns "meta/llama-3.3-70b-instruct"
-        every { prefs.getString(KEY_LOCAL_AI_BASE_URL, any()) } returns DEFAULT_LOCAL_AI_BASE_URL
-        every { prefs.getString(KEY_LOCAL_AI_MODEL, any()) } returns DEFAULT_LOCAL_AI_MODEL
+        every { prefs.getString(KEY_LOCAL_AI_BASE_URL, any()) } returns localTestBase
+        every { prefs.getString(KEY_LOCAL_AI_MODEL, any()) } returns AiDefaults.LOCAL_MODEL
         every { prefs.getString(KEY_LOCAL_AI_API_KEY, any()) } returns ""
         every { prefs.getString(KEY_LOCAL_AI_EFFORT, any()) } returns "none"
         return prefs
@@ -310,7 +314,7 @@ class OpenAiAgentProviderTest {
         // 沒選過（station=null）預設就是 NVIDIA 那一側。
         assertTrue(overviewUsesNvidia(overviewPrefs(station = null, nvidiaKey = "nvapi-x")))
         assertEquals(
-            NVIDIA_BASE_URL,
+            AiDefaults.NVIDIA_BASE_URL,
             overviewStationConfig(overviewPrefs(station = null, nvidiaKey = "nvapi-x")).baseUrl
         )
         assertTrue(overviewUsesNvidia(overviewPrefs(station = "nvidia", nvidiaKey = "nvapi-x")))
@@ -320,14 +324,14 @@ class OpenAiAgentProviderTest {
     fun `快篩選本地就走本地不碰 NVIDIA`() {
         val prefs = overviewPrefs(station = "local", nvidiaKey = "nvapi-x")
         assertFalse(overviewUsesNvidia(prefs))
-        assertEquals(DEFAULT_LOCAL_AI_BASE_URL, overviewStationConfig(prefs).baseUrl)
+        assertEquals(localTestBase, overviewStationConfig(prefs).baseUrl)
     }
 
     @Test
     fun `快篩選 NVIDIA 但沒 key 退回本地不整批失敗`() {
         val prefs = overviewPrefs(station = "nvidia", nvidiaKey = "  ")
         assertFalse(overviewUsesNvidia(prefs))
-        assertEquals(DEFAULT_LOCAL_AI_BASE_URL, overviewStationConfig(prefs).baseUrl)
+        assertEquals(localTestBase, overviewStationConfig(prefs).baseUrl)
     }
 
     @Test

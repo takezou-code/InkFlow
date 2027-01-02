@@ -44,6 +44,22 @@ class LocalAiTest {
     }
 
     @Test
+    fun `區網與Tailscale位址沒寫scheme時預設http`() {
+        assertEquals(
+            "http://192.168.1.10:1234/v1",
+            normalizeLocalAiBaseUrl("192.168.1.10:1234")
+        )
+        assertEquals(
+            "http://100.101.102.103:1234/v1",
+            normalizeLocalAiBaseUrl("100.101.102.103:1234")
+        )
+        assertEquals(
+            "http://10.0.0.5:1234/v1",
+            normalizeLocalAiBaseUrl("10.0.0.5:1234")
+        )
+    }
+
+    @Test
     fun `舊版明文AI金鑰可相容讀取且空值回空字串`() {
         assertEquals("", AiSecretCrypto.decrypt(null))
         assertEquals("", AiSecretCrypto.decrypt(""))
@@ -57,6 +73,63 @@ class LocalAiTest {
         assertNull(normalizeLocalAiBaseUrl(null))
         assertNull(normalizeLocalAiBaseUrl(""))
         assertNull(normalizeLocalAiBaseUrl("   "))
+    }
+
+    @Test
+    fun `本地模型端點預設留空且預設模型集中在AiDefaults`() {
+        assertEquals("", AiDefaults.LOCAL_BASE_URL)
+        assertEquals("Qwen4-35B-A3B", AiDefaults.LOCAL_MODEL)
+        assertEquals("https://integrate.api.nvidia.com/v1", AiDefaults.NVIDIA_BASE_URL)
+        assertEquals("qwen/qwen4-35b-a3b", AiDefaults.NVIDIA_MODEL)
+    }
+
+    @Test
+    fun `測試連線成功且模型在清單中`() {
+        val result = interpretModelsResponse(
+            200,
+            """{"data":[{"id":"m1"},{"id":"m2"},{"id":"text-embedding-x"}]}""",
+            expectedModel = "m1"
+        )
+        val status = result.toStatus()
+        assertEquals(AiConnectionStatusKind.OK, status.kind)
+        assertTrue(status.text.contains("2 個可用模型"))
+    }
+
+    @Test
+    fun `模型 ID 不在清單中只警告不當失敗`() {
+        val result = interpretModelsResponse(
+            200,
+            """{"data":[{"id":"m1"}]}""",
+            expectedModel = "missing-model"
+        )
+        val status = result.toStatus()
+        assertEquals(AiConnectionStatusKind.WARNING, status.kind)
+        assertTrue(status.text.contains("missing-model"))
+        assertTrue(status.text.contains("仍可儲存"))
+    }
+
+    @Test
+    fun `401 分辨為認證失敗並提示檢查 key`() {
+        val status = interpretModelsResponse(
+            401,
+            """{"error":{"message":"invalid api key"}}""",
+            expectedModel = "m1"
+        ).toStatus()
+        assertEquals(AiConnectionStatusKind.ERROR, status.kind)
+        assertTrue(status.text.contains("API Key"))
+        assertTrue(status.text.contains("401"))
+    }
+
+    @Test
+    fun `連不上端點提示檢查 IP 與防火牆`() {
+        val refused = classifyConnectionThrowable(java.net.ConnectException("Connection refused")).toStatus()
+        assertTrue(refused.text.contains("IP"))
+        assertTrue(refused.text.contains("防火牆"))
+        assertTrue(refused.text.contains("localhost"))
+        val timeout = classifyConnectionThrowable(java.net.SocketTimeoutException("timeout")).toStatus()
+        assertEquals(AiConnectionStatusKind.ERROR, timeout.kind)
+        assertTrue(timeout.text.contains("逾時"))
+        assertTrue(timeout.text.contains("防火牆"))
     }
 
     @Test

@@ -71,6 +71,51 @@ class LocalAiClientTest {
         assertEquals(listOf("m1"), list)
     }
 
+    @Test
+    fun `測試連線送GET models並帶Authorization`() = runBlocking {
+        var authHeader: String? = null
+        val authServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        authServer.createContext("/v1/models") { ex ->
+            authHeader = ex.requestHeaders.getFirst("Authorization")
+            assertEquals("GET", ex.requestMethod)
+            respond(ex, 200, "application/json", """{"data":[{"id":"m1"},{"id":"m2"}]}""")
+        }
+        authServer.start()
+        try {
+            val url = "http://127.0.0.1:${authServer.address.port}/v1"
+            val result = LocalAiClient.testConnection(
+                LocalAiConfig(baseUrl = url, model = "m1", apiKey = "secret-key"),
+                expectedModel = "m1"
+            )
+            assertEquals("Bearer secret-key", authHeader)
+            val status = result.toStatus()
+            assertEquals(AiConnectionStatusKind.OK, status.kind)
+            assertTrue(status.text.contains("2 個可用模型"))
+        } finally {
+            authServer.stop(0)
+        }
+    }
+
+    @Test
+    fun `測試連線401顯示認證失敗`() = runBlocking {
+        val authServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        authServer.createContext("/v1/models") { ex ->
+            respond(ex, 401, "application/json", """{"error":{"message":"bad key"}}""")
+        }
+        authServer.start()
+        try {
+            val url = "http://127.0.0.1:${authServer.address.port}/v1"
+            val status = LocalAiClient.testConnection(
+                LocalAiConfig(baseUrl = url, model = "m1", apiKey = "wrong")
+            ).toStatus()
+            assertEquals(AiConnectionStatusKind.ERROR, status.kind)
+            assertTrue(status.text.contains("認證失敗"))
+            assertTrue(status.text.contains("API Key"))
+        } finally {
+            authServer.stop(0)
+        }
+    }
+
     private fun respond(ex: HttpExchange, code: Int, type: String, body: String) {
         val bytes = body.toByteArray(Charsets.UTF_8)
         ex.responseHeaders.add("Content-Type", type)

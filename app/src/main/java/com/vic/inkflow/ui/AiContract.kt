@@ -79,7 +79,7 @@ const val KEY_AI_PROVIDER = "ai_provider"
 const val KEY_AI_ENABLED_PROVIDERS = "ai_enabled_providers"
 
 /** 沒設定過時預設啟用的兩家（既有已驗收功能）。 */
-val DEFAULT_ENABLED_AI_PROVIDERS: List<AiProvider> = listOf(AiProvider.GEMINI, AiProvider.CHATGPT)
+val DEFAULT_ENABLED_AI_PROVIDERS: List<AiProvider> = AiDefaults.ENABLED_WEB_PROVIDERS
 
 /**
  * 解析 prefs 裡逗號分隔的 provider 名。

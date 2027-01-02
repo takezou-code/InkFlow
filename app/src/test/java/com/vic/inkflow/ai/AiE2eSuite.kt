@@ -15,9 +15,8 @@ import com.vic.inkflow.agent.FlowDocPassage
 import com.vic.inkflow.agent.flowDocReadTools
 import com.vic.inkflow.agent.projectReadTools
 import com.vic.inkflow.agent.projectWriteTools
-import com.vic.inkflow.ui.DEFAULT_NVIDIA_MODEL
 import com.vic.inkflow.ui.LocalAiConfig
-import com.vic.inkflow.ui.NVIDIA_BASE_URL
+import com.vic.inkflow.ui.AiDefaults
 import com.vic.inkflow.ui.OpenAiAgentProvider
 import com.vic.inkflow.ui.ProposedEditsState
 import com.vic.inkflow.ui.mergeProposedEdits
@@ -42,7 +41,7 @@ import org.junit.Test
  * 工具呼叫數在預算內、沒有重複呼叫。
  *
  * **金鑰**：讀 `<home>/.inkflow-agent/nvidia_key.txt`（repo 外，永不入版控）：
- * 第一行 nvapi key；第二行可選模型（預設 [DEFAULT_NVIDIA_MODEL]）。
+ * 第一行 nvapi key；第二行可選模型（預設 [AiDefaults.NVIDIA_MODEL]）。
  * 檔案不存在 → 這組測試整組略過（一般的 `ink build -Tests` 不會變紅也不會上網）；
  * 要跑真驗證就 `ink build -Tests 'com.vic.inkflow.ai.AiE2eSuite' -Cap 900`。
  *
@@ -58,9 +57,9 @@ class AiE2eSuite {
             .getOrNull().orEmpty()
         val key = lines.getOrNull(0) ?: return null
         if (!key.startsWith("nvapi-")) return null
-        val model = lines.getOrNull(1)?.takeIf { it.isNotBlank() } ?: DEFAULT_NVIDIA_MODEL
+        val model = lines.getOrNull(1)?.takeIf { it.isNotBlank() } ?: AiDefaults.NVIDIA_MODEL
         return LocalAiConfig(
-            baseUrl = NVIDIA_BASE_URL,
+            baseUrl = AiDefaults.NVIDIA_BASE_URL,
             model = model,
             apiKey = key,
             reasoningEffort = ""

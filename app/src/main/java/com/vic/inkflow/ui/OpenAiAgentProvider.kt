@@ -86,7 +86,7 @@ class OpenAiAgentProvider(private val config: LocalAiConfig) : AgentProvider {
                 if (!currentCoroutineContext().isActive) {
                     throw CancellationException("agent request cancelled").apply { initCause(t) }
                 }
-                val message = LocalAiClient.friendlyError(t)
+                val message = LocalAiClient.friendlyError(t, config.baseUrl)
                 val response = LlmResponse(text = "", error = LlmError(kindFor(t), message))
                 if (!isRetryableThrowable(t) || attempt >= MAX_ATTEMPTS) {
                     Log.w(TAG, "agent failed: $message", t)

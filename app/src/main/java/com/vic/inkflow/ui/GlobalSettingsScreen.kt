@@ -33,6 +33,8 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ArrowDropUp
 import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -64,6 +66,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -190,15 +194,15 @@ fun GlobalSettingsScreen(
     var localAiSavedBase by remember {
         mutableStateOf(
             normalizeLocalAiBaseUrl(
-                prefs.getString(KEY_LOCAL_AI_BASE_URL, DEFAULT_LOCAL_AI_BASE_URL)
-                    ?: DEFAULT_LOCAL_AI_BASE_URL
+                prefs.getString(KEY_LOCAL_AI_BASE_URL, AiDefaults.LOCAL_BASE_URL)
+                    ?: AiDefaults.LOCAL_BASE_URL
             ).orEmpty()
         )
     }
     var localAiSavedModel by remember {
         mutableStateOf(
-            prefs.getString(KEY_LOCAL_AI_MODEL, DEFAULT_LOCAL_AI_MODEL)
-                ?: DEFAULT_LOCAL_AI_MODEL
+            prefs.getString(KEY_LOCAL_AI_MODEL, AiDefaults.LOCAL_MODEL)
+                ?: AiDefaults.LOCAL_MODEL
         )
     }
     var localAiBaseInput by remember { mutableStateOf(localAiSavedBase) }
@@ -206,28 +210,34 @@ fun GlobalSettingsScreen(
     var localAiKeyInput by remember {
         mutableStateOf(prefs.getAiSecret(KEY_LOCAL_AI_API_KEY))
     }
+    // API key 預設遮罩；按眼睛圖示才顯示明文。
+    var localAiKeyVisible by remember { mutableStateOf(false) }
     // NVIDIA 站（雲端 OpenAI 相容，自己的 key/模型槽；key 留白就沒有這一站）。
     var nvidiaModelInput by remember {
         mutableStateOf(
-            prefs.getString(KEY_NVIDIA_MODEL, DEFAULT_NVIDIA_MODEL) ?: DEFAULT_NVIDIA_MODEL
+            prefs.getString(KEY_NVIDIA_MODEL, AiDefaults.NVIDIA_MODEL) ?: AiDefaults.NVIDIA_MODEL
         )
     }
     var nvidiaKeyInput by remember {
         mutableStateOf(prefs.getAiSecret(KEY_NVIDIA_API_KEY))
     }
+    var nvidiaKeyVisible by remember { mutableStateOf(false) }
     // 思考強度：預設不送（相容性最穩）；qwen4 這類思考模型可設 low/medium 明顯加快。
     var nvidiaEffort by remember { mutableStateOf(readNvidiaReasoningEffort(prefs)) }
     // NVIDIA 模型清單：連上 endpoint 後自動判斷有哪些模型可選（進頁面時 key 已存就拉一次；
-    // 打字填 key 時不逐字拉——會撞 40 RPM 上限，改由按鈕手動拉）。
+    // 打字填 key 時不逐字拉——改由按鈕手動拉）。
     var nvidiaModels by remember { mutableStateOf<List<String>>(emptyList()) }
     var nvidiaModelsLoading by remember { mutableStateOf(false) }
     var nvidiaModelsError by remember { mutableStateOf<String?>(null) }
     var nvidiaModelMenu by remember { mutableStateOf(false) }
+    var nvidiaAdvancedOpen by remember { mutableStateOf(false) }
+    var nvidiaTesting by remember { mutableStateOf(false) }
+    var nvidiaTestStatus by remember { mutableStateOf<AiConnectionStatus?>(null) }
     // 講義概覽快篩（逐份摘要＋資料夾概覽）走哪一站；預設 NVIDIA（沒填 key 自動退本地）。
     var overviewStation by remember {
         mutableStateOf(
-            prefs.getString(KEY_OVERVIEW_STATION, OVERVIEW_STATION_NVIDIA)
-                ?: OVERVIEW_STATION_NVIDIA
+            prefs.getString(KEY_OVERVIEW_STATION, AiDefaults.OVERVIEW_PROVIDER)
+                ?: AiDefaults.OVERVIEW_PROVIDER
         )
     }
 
@@ -263,13 +273,37 @@ fun GlobalSettingsScreen(
     }
     var localAiEffort by remember {
         mutableStateOf(
-            prefs.getString(KEY_LOCAL_AI_EFFORT, DEFAULT_LOCAL_AI_EFFORT)
-                ?: DEFAULT_LOCAL_AI_EFFORT
+            prefs.getString(KEY_LOCAL_AI_EFFORT, AiDefaults.LOCAL_EFFORT)
+                ?: AiDefaults.LOCAL_EFFORT
         )
     }
     var localAiEditing by remember { mutableStateOf(false) }
+    var localAiAdvancedOpen by remember { mutableStateOf(false) }
     var localAiTesting by remember { mutableStateOf(false) }
-    var localAiTest by remember { mutableStateOf<String?>(null) }
+    var localAiTestStatus by remember { mutableStateOf<AiConnectionStatus?>(null) }
+
+    /** NVIDIA 測試連線：用畫面上目前的輸入送 GET /models。 */
+    fun testNvidiaConnection() {
+        if (nvidiaTesting) return
+        val key = nvidiaKeyInput.trim()
+        if (key.isBlank()) {
+            nvidiaTestStatus = AiConnectionStatus(AiConnectionStatusKind.ERROR, "請先填 API Key。")
+            return
+        }
+        val cfg = LocalAiConfig(
+            baseUrl = AiDefaults.NVIDIA_BASE_URL,
+            model = nvidiaModelInput.trim(),
+            apiKey = key,
+            reasoningEffort = nvidiaEffort
+        )
+        nvidiaTesting = true
+        nvidiaTestStatus = null
+        coroutineScope.launch {
+            val result = LocalAiClient.testConnection(cfg, expectedModel = nvidiaModelInput.trim())
+            nvidiaTesting = false
+            nvidiaTestStatus = result.toStatus()
+        }
+    }
 
     /**
      * 勾選／取消一家 AI。
@@ -766,16 +800,18 @@ fun GlobalSettingsScreen(
 
                 // ===== 本地模型（OpenAI 相容 API）===========================
                 SettingsSection("本地模型（OpenAI 相容）", isDarkSettings) {
-                    SettingsHint("OpenAI 相容的 /v1 端點（Basalt／LM Studio／Ollama）。Flow 編輯器的「本地」面板會用它；平板要連得到這個位址（Tailscale 或區網）。")
+                    SettingsHint("OpenAI 相容的 /v1 端點（Basalt／LM Studio／Ollama）。平板要連得到電腦的區網 IP 或 Tailscale 位址。")
                     SettingsValueRow(
                         title = localAiSavedModel.ifBlank { "尚未設定模型" },
-                        subtitle = localAiSavedBase.ifBlank { "尚未設定伺服器" },
+                        subtitle = localAiSavedBase.ifBlank { "尚未設定伺服器（按「設定」填位址）" },
                         buttonText = "設定",
                         onClick = {
                             localAiBaseInput = localAiSavedBase
                             localAiModelInput = localAiSavedModel
                             localAiKeyInput = prefs.getAiSecret(KEY_LOCAL_AI_API_KEY)
-                            localAiTest = null
+                            localAiKeyVisible = false
+                            localAiAdvancedOpen = false
+                            localAiTestStatus = null
                             localAiEditing = true
                         }
                     )
@@ -784,7 +820,7 @@ fun GlobalSettingsScreen(
                 // ===== NVIDIA（雲端 OpenAI 相容）============================
                 // 欄位直接放在頁面上：打字就存（apply），不用開對話框、不用按儲存。
                 SettingsSection("NVIDIA（雲端 API）", isDarkSettings) {
-                    SettingsHint("build.nvidia.com 的免費額度（約 40 RPM）。填了 nvapi key 這一站就存在：Flow 抽屜右上角小圓鈕循環會多 NVIDIA（閃電圖示），聊天與 agent 讀筆記都會跟著用它。端點固定 integrate.api.nvidia.com/v1。")
+                    SettingsHint("使用你自己的 NVIDIA API key。")
                     androidx.compose.material3.OutlinedTextField(
                         value = nvidiaKeyInput,
                         onValueChange = { value ->
@@ -793,9 +829,28 @@ fun GlobalSettingsScreen(
                             // key 換了，之前拉的模型清單是舊 key 拿的，先清掉等重新拉。
                             nvidiaModels = emptyList()
                             nvidiaModelsError = null
+                            nvidiaTestStatus = null
                         },
                         singleLine = true,
                         label = { Text("API Key（nvapi-…）") },
+                        visualTransformation = if (nvidiaKeyVisible) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        trailingIcon = {
+                            IconButton(onClick = { nvidiaKeyVisible = !nvidiaKeyVisible }) {
+                                Icon(
+                                    imageVector = if (nvidiaKeyVisible) {
+                                        Icons.Outlined.VisibilityOff
+                                    } else {
+                                        Icons.Outlined.Visibility
+                                    },
+                                    contentDescription = if (nvidiaKeyVisible) "隱藏 API Key" else "顯示 API Key",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        },
                         supportingText = {
                             Text(
                                 if (nvidiaKeyInput.isNotBlank()) "已啟用：Flow 抽屜可切換到 NVIDIA"
@@ -806,6 +861,31 @@ fun GlobalSettingsScreen(
                         shape = ShapeLg,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        GlassTextButton(
+                            text = if (nvidiaTesting) "測試中…" else "測試連線",
+                            enabled = !nvidiaTesting,
+                            onClick = { testNvidiaConnection() },
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    nvidiaTestStatus?.let { status ->
+                        Text(
+                            text = status.text,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = when (status.kind) {
+                                AiConnectionStatusKind.OK -> MaterialTheme.colorScheme.primary
+                                AiConnectionStatusKind.WARNING -> MaterialTheme.colorScheme.tertiary
+                                AiConnectionStatusKind.ERROR -> MaterialTheme.colorScheme.error
+                            },
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp)
+                        )
+                    }
+                    SettingsExpandable("進階說明", isDarkSettings) {
+                    SettingsCaption("端點固定 ${AiDefaults.NVIDIA_BASE_URL}。填了 key 後，Flow 抽屜右上角小圓鈕會循環切換來源：本地 → NVIDIA → 網頁 AI。")
                     // 模型 ID 下拉：唯讀欄位顯示目前模型，點右邊箭頭從拉到的清單裡選（打勾的是目前那顆）。
                     Box(
                         modifier = Modifier
@@ -937,12 +1017,13 @@ fun GlobalSettingsScreen(
                             nvidiaKeyInput.isBlank() ->
                                 "尚未填 NVIDIA key，快篩會自動走本地模型"
                             else ->
-                                "快篩優先走 NVIDIA；連不上時自動改試本地模型（約 40 RPM）"
+                                "快篩優先走 NVIDIA；連不上時自動改試本地模型"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp)
                     )
+                    }
                 }
 
                 // ===== 自訂 AI（你的 AI）=====================================
@@ -1419,7 +1500,7 @@ fun GlobalSettingsScreen(
         )
     }
 
-    // 本地模型設定：位址／模型／金鑰／思考強度，附「測試連線」。
+    // 本地模型設定：主流程＝填位址／模型／key → 測試連線；思考強度收進「進階說明」。
     if (localAiEditing) {
         GlassDialogCustom(
             onDismissRequest = { localAiEditing = false },
@@ -1432,6 +1513,10 @@ fun GlobalSettingsScreen(
                         onValueChange = { localAiBaseInput = it },
                         singleLine = true,
                         label = { Text("伺服器位址（…/v1）") },
+                        placeholder = { Text("http://192.168.1.10:1234/v1") },
+                        supportingText = {
+                            Text("填執行 Basalt／LM Studio／Ollama 的電腦區網 IP 或 Tailscale 位址，不要填 localhost")
+                        },
                         colors = glassFieldColors(isDarkSettings),
                         shape = ShapeLg,
                         modifier = Modifier.fillMaxWidth()
@@ -1450,31 +1535,51 @@ fun GlobalSettingsScreen(
                         onValueChange = { localAiKeyInput = it },
                         singleLine = true,
                         label = { Text("API Key（可留白）") },
+                        visualTransformation = if (localAiKeyVisible) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        trailingIcon = {
+                            IconButton(onClick = { localAiKeyVisible = !localAiKeyVisible }) {
+                                Icon(
+                                    imageVector = if (localAiKeyVisible) {
+                                        Icons.Outlined.VisibilityOff
+                                    } else {
+                                        Icons.Outlined.Visibility
+                                    },
+                                    contentDescription = if (localAiKeyVisible) "隱藏 API Key" else "顯示 API Key",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        },
                         colors = glassFieldColors(isDarkSettings),
                         shape = ShapeLg,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Text(
-                        text = "思考強度（越低越快；文件寫作建議「快速」）",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    GlassSegmentedBar(
-                        options = LOCAL_AI_EFFORT_OPTIONS.map { it.second },
-                        selectedIndex = LOCAL_AI_EFFORT_OPTIONS
-                            .indexOfFirst { it.first == localAiEffort }.coerceAtLeast(0),
-                        onSelect = { idx -> localAiEffort = LOCAL_AI_EFFORT_OPTIONS[idx].first },
-                        isDark = isDarkSettings
-                    )
-                    localAiTest?.let { text ->
+                    localAiTestStatus?.let { status ->
                         Text(
-                            text = text,
+                            text = status.text,
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (text.startsWith("連線成功")) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.error
+                            color = when (status.kind) {
+                                AiConnectionStatusKind.OK -> MaterialTheme.colorScheme.primary
+                                AiConnectionStatusKind.WARNING -> MaterialTheme.colorScheme.tertiary
+                                AiConnectionStatusKind.ERROR -> MaterialTheme.colorScheme.error
                             }
+                        )
+                    }
+                    SettingsExpandable("進階說明", isDarkSettings) {
+                        Text(
+                            text = "思考強度（越低越快；文件寫作建議「快速」）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        GlassSegmentedBar(
+                            options = LOCAL_AI_EFFORT_OPTIONS.map { it.second },
+                            selectedIndex = LOCAL_AI_EFFORT_OPTIONS
+                                .indexOfFirst { it.first == localAiEffort }.coerceAtLeast(0),
+                            onSelect = { idx -> localAiEffort = LOCAL_AI_EFFORT_OPTIONS[idx].first },
+                            isDark = isDarkSettings
                         )
                     }
                 }
@@ -1491,21 +1596,21 @@ fun GlobalSettingsScreen(
                             reasoningEffort = localAiEffort
                         )
                         if (!cfg.ready) {
-                            localAiTest = "請先填位址與模型"
+                            localAiTestStatus = AiConnectionStatus(
+                                AiConnectionStatusKind.ERROR,
+                                "請先填伺服器位址與模型 ID。"
+                            )
                             return@GlassTextButton
                         }
                         localAiTesting = true
-                        localAiTest = null
+                        localAiTestStatus = null
                         coroutineScope.launch {
-                            val result = LocalAiClient.listModels(cfg)
-                            localAiTesting = false
-                            localAiTest = result.fold(
-                                onSuccess = { list ->
-                                    if (list.isEmpty()) "連線成功，但沒有可用模型"
-                                    else "連線成功：${list.size} 個模型"
-                                },
-                                onFailure = { "連線失敗：${it.message}" }
+                            val result = LocalAiClient.testConnection(
+                                cfg,
+                                expectedModel = localAiModelInput.trim()
                             )
+                            localAiTesting = false
+                            localAiTestStatus = result.toStatus()
                         }
                     },
                     color = MaterialTheme.colorScheme.primary
@@ -1812,6 +1917,44 @@ private fun SettingsHint(text: String, isError: Boolean = false) {
         else MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
     )
+}
+
+/** 收合式「進階說明」：技術細節不佔主流程版面，點一下才展開。 */
+@Composable
+private fun SettingsExpandable(
+    title: String,
+    isDark: Boolean,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    var open by remember { mutableStateOf(false) }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .glassClickable(onClick = { open = !open }, shape = ShapeSm)
+                .padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(
+                imageVector = if (open) Icons.Filled.ArrowDropUp else Icons.Filled.ArrowDropDown,
+                contentDescription = if (open) "收合$title" else "展開$title",
+                tint = MaterialTheme.colorScheme.primary
+            )
+        }
+        if (open) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                content = content
+            )
+        }
+    }
 }
 
 /** 群組小標（畫筆／蟳光筆／調色盤）。 */
