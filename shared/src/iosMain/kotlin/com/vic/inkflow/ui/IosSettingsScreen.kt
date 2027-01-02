@@ -66,9 +66,9 @@ fun IosSettingsScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(IosStrings.aiSection, color = contentColor, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            SettingsField(IosStrings.endpoint, IosAiSettings.endpoint, isDark, contentColor) { IosAiSettings.endpoint = it }
-            SettingsField(IosStrings.apiKey, IosAiSettings.apiKey, isDark, contentColor) { IosAiSettings.apiKey = it }
-            SettingsField(IosStrings.model, IosAiSettings.model, isDark, contentColor) { IosAiSettings.model = it }
+            SettingsField(IosStrings.endpoint, IosAiSettings.endpoint, isDark, contentColor) { IosAiSettings.endpoint = it; IosSettingsStore.saveAi() }
+            SettingsField(IosStrings.apiKey, IosAiSettings.apiKey, isDark, contentColor) { IosAiSettings.apiKey = it; IosSettingsStore.saveAi() }
+            SettingsField(IosStrings.model, IosAiSettings.model, isDark, contentColor) { IosAiSettings.model = it; IosSettingsStore.saveAi() }
 
             Text(IosStrings.appearanceSection, color = contentColor, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -102,6 +102,7 @@ fun IosSettingsScreen(
                                                 onClick = {
                                                     accent = p.color
                                                     IosAiSettings.accent = p.color
+                                                    IosSettingsStore.saveAccent()
                                                 },
                                                 shape = RoundedCornerShape(17.dp)
                                             )

@@ -77,6 +77,11 @@ fun InkFlowIosApp(source: DocumentSource = IosDocumentSource()) {
         val scope = rememberCoroutineScope()
         val library = remember(source) { IosLibraryState(source, scope) }
         LaunchedEffect(source) { library.refresh() }
+        LaunchedEffect(Unit) {
+            // Settings survive relaunch (NSUserDefaults). The accent must be
+            // loaded before the first frame to avoid a flash of the default.
+            IosSettingsStore.load()
+        }
 
         var screen by remember { mutableStateOf<IosRoute>(IosRoute.Library) }
         val picker = remember(scope) {

@@ -100,9 +100,15 @@ fun IosAiScreen(
             )
         }
 
-        AiField(IosStrings.endpoint, endpoint, isDark, contentColor) { endpoint = it; IosAiSettings.endpoint = it }
-        AiField(IosStrings.apiKey, apiKey, isDark, contentColor) { apiKey = it; IosAiSettings.apiKey = it }
-        AiField(IosStrings.model, model, isDark, contentColor) { model = it; IosAiSettings.model = it }
+        AiField(IosStrings.endpoint, endpoint, isDark, contentColor) {
+            endpoint = it; IosAiSettings.endpoint = it; IosSettingsStore.saveAi()
+        }
+        AiField(IosStrings.apiKey, apiKey, isDark, contentColor) {
+            apiKey = it; IosAiSettings.apiKey = it; IosSettingsStore.saveAi()
+        }
+        AiField(IosStrings.model, model, isDark, contentColor) {
+            model = it; IosAiSettings.model = it; IosSettingsStore.saveAi()
+        }
         AiField(IosStrings.question, question, isDark, contentColor) { question = it }
 
         Box(

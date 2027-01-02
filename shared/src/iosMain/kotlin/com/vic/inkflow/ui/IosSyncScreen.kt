@@ -49,9 +49,9 @@ fun IosSyncScreen(
 ) {
     val contentColor = glassContentColor(isDark)
     val scope = rememberCoroutineScope()
-    var host by remember { mutableStateOf("192.168.1.100") }
-    var port by remember { mutableStateOf("53531") }
-    var psk by remember { mutableStateOf("") }
+    var host by remember { mutableStateOf(IosSyncSettings.host) }
+    var port by remember { mutableStateOf(IosSyncSettings.port.toString()) }
+    var psk by remember { mutableStateOf(IosSyncSettings.psk) }
     var status by remember { mutableStateOf(IosStrings.notConnected) }
     var manifest by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -117,9 +117,12 @@ fun IosSyncScreen(
             )
         }
 
-        SyncField(IosStrings.host, host, isDark, contentColor) { host = it }
-        SyncField(IosStrings.port, port, isDark, contentColor) { port = it }
-        SyncField(IosStrings.pairingCode, psk, isDark, contentColor) { psk = it }
+        SyncField(IosStrings.host, host, isDark, contentColor) { host = it; IosSyncSettings.host = it; IosSettingsStore.saveSync() }
+        SyncField(IosStrings.port, port, isDark, contentColor) {
+            port = it
+            port.trim().toIntOrNull()?.let { n -> IosSyncSettings.port = n; IosSettingsStore.saveSync() }
+        }
+        SyncField(IosStrings.pairingCode, psk, isDark, contentColor) { psk = it; IosSyncSettings.psk = it; IosSettingsStore.saveSync() }
 
         SyncField(IosStrings.noteUri, docUri, isDark, contentColor) { docUri = it }
 
