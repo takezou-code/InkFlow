@@ -88,57 +88,79 @@ object BackupManager {
 
                 val schemaVersion = db.openHelper.writableDatabase.version
                 onProgress("打包檔案…")
-                ZipOutputStream(BufferedOutputStream(out)).use { zip ->
-                    val manifest = JSONObject()
-                        .put("formatVersion", FORMAT_VERSION)
-                        .put("createdAtEpochMs", System.currentTimeMillis())
-                        .put("appVersionName", BuildConfig.VERSION_NAME)
-                        .put("databaseSchemaVersion", schemaVersion)
-                        .put("baseDir", workingDir(context).absolutePath)
-                        .put("documents", JSONArray().apply {
-                            docs.forEach { doc ->
-                                put(JSONObject().put("uri", doc.uri).put("displayName", doc.displayName))
-                            }
-                        })
-                    zip.putNextEntry(ZipEntry(MANIFEST_ENTRY))
-                    zip.write(manifest.toString().toByteArray(Charsets.UTF_8))
-                    zip.closeEntry()
-
-                    zip.putNextEntry(ZipEntry(DB_ENTRY))
-                    snapshot.inputStream().use { it.copyTo(zip) }
-                    zip.closeEntry()
-
-                    val seenImages = HashSet<String>()
-                    docs.forEachIndexed { index, doc ->
-                        onProgress("打包 PDF ${index + 1}/${docs.size}…")
-                        val pdfPath = Uri.parse(doc.uri).path
-                        if (pdfPath != null) {
-                            val f = File(pdfPath)
-                            if (f.exists()) {
-                                zip.putNextEntry(ZipEntry("$PDF_PREFIX${f.name}"))
-                                FileInputStream(f).use { it.copyTo(zip) }
-                                zip.closeEntry()
-                            }
+                val manifest = JSONObject()
+                    .put("formatVersion", FORMAT_VERSION)
+                    .put("createdAtEpochMs", System.currentTimeMillis())
+                    .put("appVersionName", BuildConfig.VERSION_NAME)
+                    .put("databaseSchemaVersion", schemaVersion)
+                    .put("baseDir", workingDir(context).absolutePath)
+                    .put("documents", JSONArray().apply {
+                        docs.forEach { doc ->
+                            put(JSONObject().put("uri", doc.uri).put("displayName", doc.displayName))
                         }
-                        imagesByDocument[doc.uri]?.forEach { img ->
-                            val imgPath = Uri.parse(img.uri).path ?: return@forEach
-                            val name = imgPath.substringAfterLast('/')
-                            if (name.isNotEmpty() && seenImages.add(name)) {
-                                val imf = File(imgPath)
-                                if (imf.exists()) {
-                                    zip.putNextEntry(ZipEntry("$IMG_PREFIX$name"))
-                                    FileInputStream(imf).use { it.copyTo(zip) }
-                                    zip.closeEntry()
-                                }
+                    })
+                val files = ArrayList<BackupArchiveFile>()
+                val seenImages = HashSet<String>()
+                docs.forEachIndexed { index, doc ->
+                    onProgress("打包 PDF ${index + 1}/${docs.size}…")
+                    val pdfPath = Uri.parse(doc.uri).path
+                    if (pdfPath != null) {
+                        val f = File(pdfPath)
+                        if (f.exists()) {
+                            files += BackupArchiveFile("$PDF_PREFIX${f.name}", f)
+                        }
+                    }
+                    imagesByDocument[doc.uri]?.forEach { img ->
+                        val imgPath = Uri.parse(img.uri).path ?: return@forEach
+                        val name = imgPath.substringAfterLast('/')
+                        if (name.isNotEmpty() && seenImages.add(name)) {
+                            val imf = File(imgPath)
+                            if (imf.exists()) {
+                                files += BackupArchiveFile("$IMG_PREFIX$name", imf)
                             }
                         }
                     }
                 }
+                writeBackupArchive(out, manifest.toString(), snapshot, files)
             } finally {
                 snapshot.delete()
             }
             docs.size
         }.getOrThrow()
+    }
+
+    /** 備份裡的單一檔案；entryName 只能是固定前綴（pdfs/、images/）。 */
+    internal data class BackupArchiveFile(val entryName: String, val file: File)
+
+    /**
+     * 寫 .inkbak 的 zip 本體。**只接受呼叫端明示的 [files]**：
+     * SharedPreferences／Android Keystore 的 API key 永遠不在輸入裡——這是
+     * 「.inkbak 與自動備份（AutoBackupWorker→createBackup→這裡）不含任何 API key」
+     * 的結構性保證（[BackupSecretsTest] 釘住）。
+     */
+    internal fun writeBackupArchive(
+        out: java.io.OutputStream,
+        manifestJson: String,
+        dbFile: File,
+        files: List<BackupArchiveFile>,
+        onProgress: (String) -> Unit = {}
+    ) {
+        ZipOutputStream(BufferedOutputStream(out)).use { zip ->
+            zip.putNextEntry(ZipEntry(MANIFEST_ENTRY))
+            zip.write(manifestJson.toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+
+            zip.putNextEntry(ZipEntry(DB_ENTRY))
+            dbFile.inputStream().use { it.copyTo(zip) }
+            zip.closeEntry()
+
+            files.forEach { entry ->
+                onProgress("打包 ${entry.file.name}…")
+                zip.putNextEntry(ZipEntry(entry.entryName))
+                entry.file.inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
+        }
     }
 
     /** Unzips and validates the backup; the swap happens on next launch. Returns document count. */

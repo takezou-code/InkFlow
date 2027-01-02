@@ -1,5 +1,10 @@
 package com.vic.inkflow.flowshell
 
+import com.google.gson.Gson
+import com.google.gson.JsonArray
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import java.io.File
 import java.io.IOException
 import java.sql.DriverManager
@@ -33,7 +38,10 @@ object BackupService {
             ZipOutputStream(out.outputStream().buffered()).use { zip ->
                 add(zip, snapshot, "inkflow.db")
                 val settings = File(FlowDb.inkflowDir, "settings.json")
-                if (settings.isFile) add(zip, settings, "settings.json")
+                if (settings.isFile) {
+                    // 備份前再洗一次：任何 key/token/secret 欄位都不進 .inkbak。
+                    addText(zip, sanitizeSettingsJsonForBackup(settings.readText()), "settings.json")
+                }
                 File(FlowDb.inkflowDir, "documents").listFiles { f -> f.extension.equals("pdf", true) }
                     ?.forEach { add(zip, it, "documents/${it.name}") }
             }
@@ -127,4 +135,41 @@ object BackupService {
         file.inputStream().use { it.copyTo(zip) }
         zip.closeEntry()
     }
+
+    private fun addText(zip: ZipOutputStream, text: String, name: String) {
+        zip.putNextEntry(ZipEntry(name))
+        zip.write(text.toByteArray(Charsets.UTF_8))
+        zip.closeEntry()
+    }
+}
+
+/** 欄位名稱是否像憑證：apiKey / nvidia_api_key / local_ai_api_key / token / secret / password… */
+internal fun isSecretSettingsFieldName(name: String): Boolean {
+    val n = name.lowercase().filter { it.isLetterOrDigit() }
+    return n.endsWith("apikey") ||
+        n in setOf("token", "accesstoken", "refreshtoken", "secret", "password", "psk", "authkey", "authorization")
+}
+
+/**
+ * Desktop .inkbak 的 settings.json 只留一般設定：遞迴移除任何 key/token/secret 欄位，
+ * 確保備份與每日自動備份（autoBackupIfDue→create）都不會帶出 API key。
+ */
+internal fun sanitizeSettingsJsonForBackup(raw: String): String {
+    val parsed = runCatching { JsonParser.parseString(raw) }.getOrNull() ?: return "{}"
+    if (!parsed.isJsonObject) return "{}"
+    return Gson().toJson(stripSecretFields(parsed))
+}
+
+private fun stripSecretFields(el: JsonElement): JsonElement = when {
+    el.isJsonObject -> {
+        val out = JsonObject()
+        el.asJsonObject.entrySet().forEach { (k, v) ->
+            if (!isSecretSettingsFieldName(k)) out.add(k, stripSecretFields(v))
+        }
+        out
+    }
+    el.isJsonArray -> JsonArray().also { arr ->
+        el.asJsonArray.forEach { arr.add(stripSecretFields(it)) }
+    }
+    else -> el
 }
