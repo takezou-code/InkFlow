@@ -1,5 +1,7 @@
 package com.vic.inkflow.ui
 
+import androidx.compose.ui.graphics.Path
+
 import kotlin.math.hypot
 
 /**
@@ -86,4 +88,33 @@ object IosInkController {
             drawSegment(a.x, a.y, b.x, b.y, maxOf(a.w, b.w))
         }
     }
+}
+
+/**
+ * Smooth path through the samples for the pen (a cubic per segment, Catmull-Rom
+ * style control points). Used by the canvas to draw anti-aliased pen strokes
+ * with a single width; per-sample pressure widths still go through [render].
+ */
+fun buildSmoothPath(stroke: IosStroke, w: Float, h: Float): Path {
+    val pts = stroke.points
+    val path = Path()
+    if (pts.size < 2) return path
+    val n = pts.size
+    val x = FloatArray(n) { pts[it].x * w }
+    val y = FloatArray(n) { pts[it].y * h }
+    path.moveTo(x[0], y[0])
+    if (n == 2) {
+        path.lineTo(x[1], y[1])
+        return path
+    }
+    for (i in 0 until n - 1) {
+        val x0 = x[i]; val y0 = y[i]
+        val x1 = x[i + 1]; val y1 = y[i + 1]
+        val mx0 = if (i == 0) x0 else (x[i - 1] + x0) / 2f
+        val my0 = if (i == 0) y0 else (y[i - 1] + y0) / 2f
+        val mx1 = if (i == n - 2) x1 else (x0 + x1) / 2f
+        val my1 = if (i == n - 2) y1 else (y0 + y1) / 2f
+        path.cubicTo(mx0 + (x0 - mx0), my0 + (y0 - my0), mx1, my1, x1, y1)
+    }
+    return path
 }

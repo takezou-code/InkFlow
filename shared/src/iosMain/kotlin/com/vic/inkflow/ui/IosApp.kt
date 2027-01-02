@@ -37,6 +37,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
@@ -896,15 +898,32 @@ private fun IosEditorScreen(
                 for (st in strokes) {
                     val c = strokeColor(Color(st.colorArgb), st.isHighlighter)
                     val blend = strokeBlendMode(st.isHighlighter)
-                    IosInkController.render(st) { x0, y0, x1, y1, width ->
-                        drawLine(
+                    val widths = st.points.map { it.w }
+                    val variable = widths.maxOrNull()!! - widths.minOrNull()!! > 0.5f
+                    if (!variable && st.points.size > 2) {
+                        // uniform width: draw one smooth cubic path (no segment seams)
+                        val path = buildSmoothPath(st, size.width, size.height)
+                        drawPath(
+                            path = path,
                             color = c,
-                            start = Offset(x0 * size.width, y0 * size.height),
-                            end = Offset(x1 * size.width, y1 * size.height),
-                            strokeWidth = width * density,
-                            cap = StrokeCap.Round,
+                            style = Stroke(
+                                width = st.width * density,
+                                cap = StrokeCap.Round,
+                                join = StrokeJoin.Round
+                            ),
                             blendMode = blend
                         )
+                    } else {
+                        IosInkController.render(st) { x0, y0, x1, y1, width ->
+                            drawLine(
+                                color = c,
+                                start = Offset(x0 * size.width, y0 * size.height),
+                                end = Offset(x1 * size.width, y1 * size.height),
+                                strokeWidth = width * density,
+                                cap = StrokeCap.Round,
+                                blendMode = blend
+                            )
+                        }
                     }
                 }
             }
