@@ -42,6 +42,7 @@ object IosAiSettings {
     var endpoint: String = "https://api.openai.com/v1/chat/completions"
     var apiKey: String = ""
     var model: String = "gpt-4o-mini"
+    var accent: androidx.compose.ui.graphics.Color = com.vic.inkflow.ui.theme.DefaultAccentColor
 }
 
 @Composable

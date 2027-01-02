@@ -69,14 +69,11 @@ fun InkFlowIosApp(source: DocumentSource = IosDocumentSource()) {
             androidx.compose.ui.text.font.FontFamily.Default
         )
     ) {
-        var exportedName by remember { mutableStateOf<String?>(null) }
         val scope = rememberCoroutineScope()
         val library = remember(source) { IosLibraryState(source, scope) }
         LaunchedEffect(source) { library.refresh() }
 
-        var openDoc by remember { mutableStateOf<DocumentRef?>(null) }
-        var showSync by remember { mutableStateOf(false) }
-        var showAi by remember { mutableStateOf(false) }
+        var screen by remember { mutableStateOf<IosRoute>(IosRoute.Library) }
         val picker = remember(scope) {
             com.vic.inkflow.ios.IosImportPicker { url ->
                 val name = url.lastPathComponent ?: "imported"
@@ -84,14 +81,15 @@ fun InkFlowIosApp(source: DocumentSource = IosDocumentSource()) {
                 if (path.isNotEmpty()) library.importFrom(path, name)
             }
         }
+        val palettes = IosAiSettings
         Box(Modifier.fillMaxSize()) {
             AuroraBackground(isDarkTheme = isDark, modifier = Modifier.fillMaxSize())
-            val doc = openDoc
-            if (showSync) {
-                IosSyncScreen(
+            val current = screen
+            when (current) {
+                is IosRoute.Sync -> IosSyncScreen(
                     isDark = isDark,
                     initialNoteUri = library.docs.firstOrNull()?.uri ?: "",
-                    onBack = { showSync = false },
+                    onBack = { screen = IosRoute.Library },
                     onPullStrokes = { h, p, k, remoteUri ->
                         scope.launch {
                             val client = com.vic.inkflow.sync.IosSyncClient(
@@ -150,38 +148,59 @@ fun InkFlowIosApp(source: DocumentSource = IosDocumentSource()) {
                         }
                     }
                 )
-            } else if (showAi) {
-                IosAiScreen(
+
+                is IosRoute.Ai -> IosAiScreen(
                     isDark = isDark,
-                    onBack = { showAi = false },
+                    onBack = { screen = IosRoute.Library },
                     noteUri = library.docs.firstOrNull()?.uri,
                     source = source
                 )
-            } else if (doc == null) {
-                IosLibraryScreen(
+
+                is IosRoute.Settings -> IosSettingsScreen(
                     isDark = isDark,
-                    docs = library.docs,
-                    error = library.error,
-                    status = library.status,
-                    onNew = { library.newDocument() },
-                    onImport = { picker.present() },
-                    onSync = { showSync = true },
-                    onAi = { showAi = true },
-                    onRefresh = { library.refresh() },
-                    onOpen = { openDoc = it },
-                    onDelete = { library.delete(it) },
-                    onRename = { d, n -> library.rename(d, n) }
-                )
-            } else {
-                IosEditorScreen(
-                    isDark = isDark,
-                    doc = doc,
                     source = source,
-                    onBack = { openDoc = null }
+                    onBack = { screen = IosRoute.Library }
                 )
+
+                else -> {
+                    val doc = (current as? IosRoute.Editor)?.doc
+                    if (doc == null) {
+                        IosLibraryScreen(
+                            isDark = isDark,
+                            docs = library.docs,
+                            error = library.error,
+                            status = library.status,
+                            onNew = { library.newDocument() },
+                            onImport = { picker.present() },
+                            onSync = { screen = IosRoute.Sync },
+                            onAi = { screen = IosRoute.Ai },
+                            onSettings = { screen = IosRoute.Settings },
+                            onRefresh = { library.refresh() },
+                            onOpen = { screen = IosRoute.Editor(it) },
+                            onDelete = { library.delete(it) },
+                            onRename = { d, n -> library.rename(d, n) }
+                        )
+                    } else {
+                        IosEditorScreen(
+                            isDark = isDark,
+                            doc = doc,
+                            source = source,
+                            onBack = { screen = IosRoute.Library }
+                        )
+                    }
+                }
             }
         }
     }
+}
+
+/** Tiny navigation graph for the iOS shell (no navigation-compose dependency). */
+sealed interface IosRoute {
+    data object Library : IosRoute
+    data object Sync : IosRoute
+    data object Ai : IosRoute
+    data object Settings : IosRoute
+    data class Editor(val doc: DocumentRef) : IosRoute
 }
 
 // ---------------------------------------------------------------------------
@@ -198,6 +217,7 @@ private fun IosLibraryScreen(
     onImport: () -> Unit,
     onSync: () -> Unit,
     onAi: () -> Unit,
+    onSettings: () -> Unit,
     onRefresh: () -> Unit,
     onOpen: (DocumentRef) -> Unit,
     onDelete: (DocumentRef) -> Unit = {},
@@ -228,6 +248,7 @@ private fun IosLibraryScreen(
             count = docs.size,
             onSync = onSync,
             onAi = onAi,
+            onSettings = onSettings,
             onRefresh = onRefresh,
             onNew = onNew,
             onImport = onImport
@@ -339,6 +360,7 @@ private fun LibraryHeader(
     count: Int,
     onSync: () -> Unit,
     onAi: () -> Unit,
+    onSettings: () -> Unit,
     onRefresh: () -> Unit,
     onNew: () -> Unit,
     onImport: () -> Unit
@@ -362,6 +384,7 @@ private fun LibraryHeader(
             HeaderButton(grid, isDark, contentColor, InkIcons.Refresh, IosStrings.refresh, onRefresh)
             HeaderButton(false, isDark, contentColor, InkIcons.Sync, IosStrings.sync, onSync)
             HeaderButton(false, isDark, contentColor, InkIcons.Sparkle, IosStrings.ai, onAi)
+            HeaderButton(false, isDark, contentColor, InkIcons.Settings, IosStrings.settings, onSettings)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Row(

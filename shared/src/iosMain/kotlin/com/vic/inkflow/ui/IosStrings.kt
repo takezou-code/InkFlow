@@ -77,4 +77,12 @@ object IosStrings {
 
     fun deleteTitleFor(name: String): String = deleteTitle.replace("%s", name)
     fun exportedFor(name: String): String = exported.replace("%s", name)
+    // Settings
+    const val settings = "設定"
+    const val aiSection = "AI"
+    const val appearanceSection = "外觀"
+    const val accentColor = "重點色"
+    const val accentHint = "套用共用配色預設"
+    const val aboutSection = "關於"
+    const val aboutBody = "手寫筆記與 PDF 閱讀器"
 }
