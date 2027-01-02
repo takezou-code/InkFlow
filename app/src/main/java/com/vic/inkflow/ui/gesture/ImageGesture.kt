@@ -279,16 +279,26 @@ internal suspend fun AwaitPointerEventScope.imageGesture(
                     pageIndexRef.value, pageCountRef.value
                 )
                 if (wrapped != null && totalDelta != Offset.Zero) {
+                    // 落點需與 VM 提交時的夾鉗一致，落定比對才對得上（見 InkCanvas settle）。
+                    val targetModelX = (selAnn.modelX + totalDelta.x * scaleX)
+                        .coerceIn(0f, viewModel.modelWidth)
+                    val targetModelY = wrapped.second.coerceIn(0f, viewModel.modelHeight)
                     viewModel.commitImageAnnotationMoveToPage(
-                        selAnn.id, wrapped.first,
-                        selAnn.modelX + totalDelta.x * scaleX, wrapped.second
+                        selAnn.id, wrapped.first, targetModelX, targetModelY
                     )
                     viewModel.setPageLock(false)
-                    // M1 全活頁：不激活不跳轉；脫選（M2 改框跟內容走）
-                    selectedImageAnnotationId = null
-                    imageMovePreview = Offset.Zero
+                    // 跨頁不立刻清預覽/選取/overlay：DB 非同步回報前先清＝舊頁閃回舊位、
+                    // 新頁空窗（實測閃爍）。設落定目標，圖離開本頁時由 InkCanvas 的
+                    // 落定 effect 收尾（清預覽＋脫選＋publish null），空窗期 overlay 續畫。
+                    pendingImageSettle = PendingImageSettle(
+                        id = selAnn.id,
+                        modelX = targetModelX,
+                        modelY = targetModelY,
+                        modelWidth = selAnn.modelWidth,
+                        modelHeight = selAnn.modelHeight,
+                        rotation = selAnn.rotation
+                    )
                     activePathVersion++
-                    viewModel.publishImageDragPreview(null)
                     return
                 }
                 viewModel.commitImageAnnotationMove(selAnn.id, totalDelta.x, totalDelta.y)

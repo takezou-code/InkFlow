@@ -1234,6 +1234,17 @@ update = { view ->
         }
     }
 
+    // 投遞驅動：不能只靠 AndroidView.update——update lambda 捕獲全是穩定值時會被
+    // 編譯器記憶化、AndroidView 被 skip，區塊根本不跑；抽屜 WebView 又永不離開
+    // composition、頁面不重載，load 路徑也不會再觸發。結果是新請求到達但
+    // deliverPendingRequest 從沒被叫過。用 effect 明確驅動（去重鍵擋重複投遞）。
+    androidx.compose.runtime.LaunchedEffect(request, webView, active) {
+        val wv = webView
+        if (wv != null && active && uploadState.isPageLoaded) {
+            deliverPendingRequest(wv, UPLOAD_ATTEMPTS_UPDATE, "effect")
+        }
+    }
+
     // 抽屜收起時熄燈：WebView 停止渲染與計時器（省電），但**不銷毀**，
     // 網頁 DOM／捲動位置／對話全部留著，重開即見原畫面。
     // 用 DisposableEffect 而非 update 塊：避免每次重組都重複呼叫 onResume/onPause。

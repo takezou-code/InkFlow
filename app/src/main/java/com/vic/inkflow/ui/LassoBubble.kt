@@ -119,8 +119,13 @@ private fun polygonBounds(points: List<Offset>): Rect? {
 }
 
 /**
- * 氣泡定位（pure）：以套索區為錨，優先貼在區上方、放不下改貼下方，鉗在紙內。
+ * 氣泡定位（pure）：以套索區為錨，優先貼在區上方、放不下改貼下方。
  * 全 px 進出，無 density 依賴。
+ *
+ * 座標系：回傳值是「item 座標系」offset（掛載點的 TopStart）。紙在 item 內有
+ * 置中＋padding，紙左緣=item 座標 [paperOriginXPx]，寬 [itemWidthPx]——少補
+ * 原點會整塊左偏（實測）。水平再鉗一道 [leftLimitPx]（item 座標）：AI 抽屜
+ * 開著時泡泡的左緣不進抽屜右緣以左，待在抽屜右邊的紙面可見區、不被蓋住。
  */
 internal fun bubbleTargetOffset(
     regionPolygon: List<Offset>,
@@ -132,7 +137,9 @@ internal fun bubbleTargetOffset(
     sidePaddingPx: Float,
     topSafePx: Float,
     modelW: Float,
-    modelH: Float
+    modelH: Float,
+    paperOriginXPx: Float = 0f,
+    leftLimitPx: Float = Float.MIN_VALUE
 ): IntOffset {
     val regionBounds = polygonBounds(regionPolygon)
     if (regionBounds == null || itemWidthPx <= 0 || modelW <= 0f || modelH <= 0f) {
@@ -146,15 +153,19 @@ internal fun bubbleTargetOffset(
     val top = regionBounds.top * sy
     val right = regionBounds.right * sx
     val bottom = regionBounds.bottom * sy
-    val cx = (left + right) / 2f
+    val cx = paperOriginXPx + (left + right) / 2f
     val bw = bubbleWidthPx.toFloat()
     val bh = bubbleHeightPx.toFloat()
     val aboveY = top - bh - gapPx
     val y = if (aboveY < topSafePx) bottom + gapPx else aboveY
-    val maxX = maxOf(sidePaddingPx, wF - bw - sidePaddingPx)
+    // 水平：左緣不進紙邊、也不進抽屜右緣以左（抽屜佔畫面左段，可見紙面在其右）；
+    // 抽屜右緣若越過紙右界就退回紙右界（極端），不讓 coerceIn(min>max) 拋例外。
+    val loX = paperOriginXPx + sidePaddingPx
+    val hiX = maxOf(loX, paperOriginXPx + wF - sidePaddingPx - bw)
+    val loEffX = minOf(maxOf(loX, leftLimitPx), hiX)
     val maxY = maxOf(topSafePx, hF - bh - topSafePx)
     return IntOffset(
-        ((cx - bw / 2f).coerceIn(sidePaddingPx, maxX)).roundToInt(),
+        (cx - bw / 2f).coerceIn(loEffX, hiX).roundToInt(),
         y.coerceIn(topSafePx, maxY).roundToInt()
     )
 }

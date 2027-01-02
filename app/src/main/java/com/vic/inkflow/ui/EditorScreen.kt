@@ -186,7 +186,9 @@ import androidx.compose.ui.draganddrop.toAndroidDragEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import android.util.Log
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -354,6 +356,8 @@ fun TabletEditorScreen(
 
     var showAiPanel by rememberSaveable { mutableStateOf(false) }
     var aiPanelWeight by rememberSaveable { mutableFloatStateOf(0.4f) }
+    // AI 抽屜卡片右緣的視窗座標（量測）：抽屜佔畫面左段，套索氣泡據此收在其右邊。
+    var aiDrawerRightPx by remember { mutableFloatStateOf(Float.MIN_VALUE) }
     // 拖曳調寬的預覽：拖曳中只畫目標線、卡片與 WebView 都不動，放開才提交到 aiPanelWeight。
     // WebView 每改一次寬度整頁 reflow 一次，邊拖邊改＝每幀 reflow，這就是「字慢慢移」的卡頓來源。
     // null＝沒在拖；非 null＝預覽中的寬度比例。
@@ -678,6 +682,7 @@ fun TabletEditorScreen(
                 val file = viewModel.capturePageToShareFile(context, pageIdx, bmp)
                 android.util.Log.d("InkFlowDbg", "PAGESHOT send p=$pageIdx bmpNull=${bmp == null} bytes=${file?.length() ?: -1}")
                 if (file != null) {
+                    AiDiag.log(context, aiProvider, "PAGESHOT_OK", "p=$pageIdx bytes=${file.length()}")
                     aiRequest = AiRequest(
                         id = ++aiRequestSeq,
                         action = AiAction.SEND_PROMPT,
@@ -690,6 +695,7 @@ fun TabletEditorScreen(
                     )
                     showAiPanel = true
                 } else {
+                    AiDiag.log(context, aiProvider, "PAGESHOT_FAIL", "p=$pageIdx bmpNull=${bmp == null}")
                     android.widget.Toast.makeText(context, "整頁截圖失敗，請稍後再試", android.widget.Toast.LENGTH_SHORT).show()
                 }
             } finally {
@@ -1433,7 +1439,12 @@ fun TabletEditorScreen(
                         db = db,
                         mainListState = mainListState,
                         onRequestPage = onRequestPage,
-                        onScrollPage = onScrollPage
+                        onScrollPage = onScrollPage,
+                        // 氣泡水平下限：抽屜開著時收在其右緣之外（留 8dp 呼吸），關閉不限。
+                        aiDrawerRightPx = if (showAiPanel) {
+                            aiDrawerRightPx + with(density) { 8.dp.toPx() }
+                        } else Float.MIN_VALUE,
+                        topBarInsetPx = with(density) { toolbarH.toPx() }
                     )
                 }
                 Row(Modifier.fillMaxSize()) {
@@ -1555,6 +1566,9 @@ Box(Modifier.weight(1f).fillMaxHeight()) {
                     modifier = Modifier
                         .width(cardWdp)
                         .fillMaxHeight()
+                        .onGloballyPositioned {
+                            aiDrawerRightPx = it.positionInWindow().x + it.size.width
+                        }
                         // 四邊等距內縮：舊碼只有 start=8 沒有 end，右邊完全不內縮，
                         // 網頁因此沒填滿、跟 26dp 圓角容器對不齊（四角切出缺口＝你看到的縫隙）。
                         .padding(

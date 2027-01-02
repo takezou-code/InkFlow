@@ -348,6 +348,9 @@ fun InkCanvas(
     // 只讓「歸屬紙」讓位：跨頁選取的其他紙仍要畫自己的那一段，否則拖曳中整段消失。
     val dragPreviewActive by viewModel.dragPreviewActive.collectAsState()
     val ownDragOverlayActive = dragPreviewActive && selectionState.page == pageIndex
+    // 圖片直接拖曳中：全圖交給 PageWorkspace 的 clip=false overlay 畫（跨頁切片），
+    // 紙內不再畫本體——雙繪（不同 bucket/裁切）就是拖曳中閃爍/疊色感來源。
+    val imageDragPreview by viewModel.imageDragPreview.collectAsState()
     // 套索虛線動畫按需組成：無選取時不跑 choreographer，省常駐喚醒；靜模式凍結
     val needLassoAnim = activeTool == Tool.LASSO && selectionState.items.strokes.isNotEmpty() && !LocalQuietMode.current
     val lassoDashPhase = if (needLassoAnim) {
@@ -527,6 +530,17 @@ fun InkCanvas(
                 imageResizeAnchor = null
                 imageRotatePreview = 0f
                 pendingImageSettle = null
+            } else if (now == null) {
+                // 跨頁搬走（或刪除）：落定目標不會在本頁命中，在此收尾——
+                // 清預覽/脫選/overlay，新頁本體繪製接手，畫面不跳不閃。
+                // （同頁提交時圖必在本頁，此分支只在跨頁離場時成立。）
+                imageMovePreview = Offset.Zero
+                imageResizeScale = 1f
+                imageResizeAnchor = null
+                imageRotatePreview = 0f
+                selectedImageAnnotationId = null
+                pendingImageSettle = null
+                viewModel.publishImageDragPreview(null)
             }
         }
         val txt = pendingTextSettle
@@ -1879,6 +1893,9 @@ fun InkCanvas(
                 // 跨頁拖曳 overlay 期間，選取中的圖片由 PageWorkspace 那個 clip=false 的層統一畫：
                 // 紙內這層會被紙界裁掉（拖往別頁時整張圖消失），也避免同像素／同選取框畫兩次。
                 if (ownDragOverlayActive && dbAnn.id in selectedImageAnnotationIds) return@forEach
+                // 圖片直接拖曳中（或跨頁放手、落定收尾前）：本體讓位給 overlay 畫，
+                // 紙內不畫——overlay 用同一份位移畫切片，紙內再畫就是雙繪閃爍。
+                if (imageDragPreview?.image?.id == dbAnn.id) return@forEach
                 // 圈選中的圖片改讀選取快照（見 selectedImageSnapshots 的說明：避免縮放閃爍）
                 val ann = selectedImageSnapshots[dbAnn.id] ?: dbAnn
                 // P0-B：依顯示長邊（model 尺寸 × 當下縮放，忽略旋轉微差，bucket 是 2 倍步距）選桶；缺圖 → 派發 decode

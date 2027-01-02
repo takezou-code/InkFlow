@@ -22,9 +22,11 @@ internal enum class DownRoute { CLAIM_INK, PASS_TO_HUB, REJECT }
  *  3. Touch in `PALM_REJECTION`, finger-sized, tool != ERASER → hub.
  *     (The eraser is the one tool a finger may use.)
  *  4. Inline text editor open → ink (the contact commits the text first).
- *  5. Any tool except IMAGE → ink.
- *  6. IMAGE tool → hub (blank paper pans; a hit on an image/handle consumes
- *     inside its own branch).
+ *  5. Any tool incl. IMAGE → ink (CLAIM_INK only means "reach the tool
+ *     branch"). IMAGE's branch then decides by hit test: image/handle hit
+ *     consumes (hub yields via isConsumed), blank does not (hub pans).
+ *     Routing IMAGE straight to the hub here would early-return before
+ *     that branch ever runs — images could never be dragged (實測).
  *
  * Reordering these rules changes behavior: e.g. moving (4) above (1) would
  * commit text on a `STYLUS_ONLY` finger contact that is supposed to pan.
@@ -44,5 +46,5 @@ internal fun routeInitialDown(
         return DownRoute.PASS_TO_HUB
     }
     if (inlineTextOpen) return DownRoute.CLAIM_INK
-    return if (tool != Tool.IMAGE) DownRoute.CLAIM_INK else DownRoute.PASS_TO_HUB
+    return DownRoute.CLAIM_INK
 }

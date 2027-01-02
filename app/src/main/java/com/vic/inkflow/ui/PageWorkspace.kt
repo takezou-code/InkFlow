@@ -111,7 +111,12 @@ internal fun Workspace(
     db: AppDatabase,
     mainListState: LazyListState = rememberLazyListState(),
     onRequestPage: (Int) -> Unit = {},
-    onScrollPage: (Int) -> Unit = {}
+    onScrollPage: (Int) -> Unit = {},
+    // 套索氣泡避開 AI 抽屜：抽屜右緣的 item 座標（關閉時 MIN_VALUE＝不限）。
+    // 抽屜佔畫面左段，泡泡收在其右邊的可見紙面。
+    aiDrawerRightPx: Float = Float.MIN_VALUE,
+    // 工具列高度（item 座標的安全上界）：泡泡不往工具列底下鑽。
+    topBarInsetPx: Float = 0f
 ) {
     val isDarkSurface = isDarkTheme || MaterialTheme.colorScheme.background.luminance() < 0.5f
     // 桌面全透明：底由 EditorScreen 根 Aurora 提供，紙直接浮在光斑上
@@ -151,7 +156,8 @@ internal fun Workspace(
     val pageGapPx = with(density) { 18.dp.toPx() }
     val bubbleGapPx = with(density) { 12.dp.toPx() }
     val bubbleSidePaddingPx = with(density) { 12.dp.toPx() }
-    val bubbleTopSafePx = with(density) { 12.dp.toPx() }
+    // 安全上界要墊在工具列下面：只留 12dp 時紙捲到頂，泡泡會鑽進工具列玻璃底下。
+    val bubbleTopSafePx = with(density) { 12.dp.toPx() } + topBarInsetPx
 
     // 橫移狀態（空白區單指＋雙指全域寫入，放手停留、跨頁保持）：
     // **全文件只有這一個水平數值**。縮放只改變夾鉗範圍，不換寫入目標。
@@ -254,6 +260,8 @@ internal fun Workspace(
     // 不再另加一份 centroid-drift dispatch（舊碼兩份同施＝飄的嫌疑犯之一）。
     val twoFingerModifier = Modifier.pointerInput(Unit) {
         val machine = GestureStateMachine(touchSlopPx = viewConfiguration.touchSlop)
+        // 兩指雙擊 undo：上一次合格雙指點按的放開時刻（跨手勢存活，pointerInput 只建一次）。
+        var lastDualTapUpMs = -1L
         // 嚴謹量測：每幀記「手指在哪／紙在哪」，手勢結束一次倒出來（tag InkFlowTrace），
         // 離線算接合延遲、跟手保真度、抖動、放手後位移。不再憑感覺。
         val tracer = TraceRecorder()
@@ -285,8 +293,13 @@ val allowSinglePan = startedBlank || fingerPanOnPaperAllowed(
             var sPoints = 0
             var sT0 = 0L
             var endedKind: GestureStateMachine.Kind? = null
+            // 兩指雙擊候選：第二隻算數手指落下時刻（-1＝未成立）；
+            // 機器一旦發出 GestureStart（PAN/PINCH 鎖定）候選即作廢。
+            var dualCandidateStartMs = -1L
+            var sawGestureStart = false
 
             fun startKind(kind: GestureStateMachine.Kind) {
+                sawGestureStart = true
                 // 再按住即殺 glide（新起點不疊加不亂飛）。
                 if (flingJob?.isActive == true) flingAbort = "gesture-start:${kind.name}"
                 flingJob?.cancel()
@@ -498,7 +511,25 @@ val allowSinglePan = startedBlank || fingerPanOnPaperAllowed(
                             )
                         }
                     }
+                    // 兩指雙擊候選起點：第二隻算數手指落下、且機器尚未鎖定。
+                    if (dualCandidateStartMs < 0L && !sawGestureStart &&
+                        pressed.count { isCountedFinger(it) } >= 2
+                    ) {
+                        dualCandidateStartMs = now
+                    }
                     if (pressed.isEmpty()) {
+                        // 兩指雙擊 undo：雙指短點（全程未鎖定＝位移/張距沒過門檻，
+                        // 350ms 內放開）連續兩下、間隔 ≤450ms。走既有 undo 入口。
+                        if (!sawGestureStart && dualCandidateStartMs > 0L &&
+                            now - dualCandidateStartMs <= 350L
+                        ) {
+                            if (lastDualTapUpMs > 0L && now - lastDualTapUpMs <= 450L) {
+                                viewModel.undo()
+                                lastDualTapUpMs = -1L
+                            } else {
+                                lastDualTapUpMs = now
+                            }
+                        }
                         // 單指放手 glide：只許 SINGLE_PAN（空白單指），雙指/筆/取消一律定住。
                         // 品質門（點數≥3、跨度≥50ms、>3 倍 minFling）：垃圾速度點不著火。
                         if (endedKind == GestureStateMachine.Kind.SINGLE_PAN) {
@@ -881,8 +912,19 @@ val allowSinglePan = startedBlank || fingerPanOnPaperAllowed(
             // M1 全活頁：每張紙都掛 InkCanvas，以下即本體（原作用頁分支）；
             // 作用頁概念僅剩側欄指示器＋落筆記憶。靜態分支已删除。
             var itemWidthPx by remember { mutableIntStateOf(0) }
+            var itemBoxWidthPx by remember { mutableIntStateOf(0) }
+            // 紙在 item 內的左緣（item 座標）：紙面寬=itemWidthPx，外框再加兩側
+            // 20dp padding；外框在 item 裡置中。氣泡 offset 從 item TopStart 起算，
+            // 少補這段原點整塊左偏。量不到 item 寬時退回只補 padding。
+            val paperPadPx = with(density) { 20.dp.toPx() }
+            val paperOriginXPx = if (itemBoxWidthPx > 0) {
+                (itemBoxWidthPx - (itemWidthPx + 2 * paperPadPx)) / 2f + paperPadPx
+            } else {
+                paperPadPx
+            }
                 val itemTargetOffset = remember(
-                    activeRegionPolygon, itemWidthPx, bubbleWidthPx, bubbleHeightPx, aspect
+                    activeRegionPolygon, itemWidthPx, bubbleWidthPx, bubbleHeightPx, aspect,
+                    paperOriginXPx, aiDrawerRightPx, bubbleTopSafePx
                 ) {
                     bubbleTargetOffset(
                         regionPolygon = activeRegionPolygon,
@@ -894,12 +936,15 @@ val allowSinglePan = startedBlank || fingerPanOnPaperAllowed(
                         sidePaddingPx = bubbleSidePaddingPx,
                         topSafePx = bubbleTopSafePx,
                         modelW = viewModel.modelWidth,
-                        modelH = viewModel.modelHeight
+                        modelH = viewModel.modelHeight,
+                        paperOriginXPx = paperOriginXPx,
+                        leftLimitPx = aiDrawerRightPx
                     )
                 }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .onSizeChanged { itemBoxWidthPx = it.width }
                         // 拖曳 overlay 置頂：溢出紙界的框/墨/圖不被後頁蓋住；
                         // 全活頁下只頂選取歸屬紙＋圖片拖曳重疊紙（其餘紙的 overlay 不畫，見下）
                         .zIndex(if (showDragOverlay) 1f else 0f),
@@ -1123,8 +1168,21 @@ private fun DragPreviewOverlay(
                 val fullCy = (d.image.pageIndex * modelH + d.image.modelY + d.dyModel +
                     d.image.modelHeight / 2f - pageIndex * modelH) * sy
                 rotate(d.image.rotation, androidx.compose.ui.geometry.Offset(fullCx, fullCy)) {
+                    // 切片必須裁源圖：整張壓進切片高，跨界時圖片會被壓扁（閃爍感來源）。
+                    val fullTopLocal = d.image.modelY + d.dyModel -
+                        (pageIndex - d.image.pageIndex) * modelH
+                    val imgH = d.image.modelHeight.coerceAtLeast(1f)
+                    val srcTopPx = (((lt - fullTopLocal) / imgH) * bmp.height).toInt()
+                        .coerceIn(0, bmp.height - 1)
+                    val srcHeightPx = (((lb - lt) / imgH) * bmp.height).toInt()
+                        .coerceAtLeast(1)
                     drawImage(
                         image = bmp,
+                        srcOffset = IntOffset(0, srcTopPx),
+                        srcSize = IntSize(
+                            bmp.width,
+                            minOf(srcHeightPx, bmp.height - srcTopPx)
+                        ),
                         dstOffset = IntOffset(rx.toInt(), (lt * sy).toInt()),
                         dstSize = IntSize(
                             (d.image.modelWidth * sx).toInt().coerceAtLeast(2),

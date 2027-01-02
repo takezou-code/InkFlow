@@ -32,9 +32,9 @@ class TouchRoutingTest {
                 DownRoute.PASS_TO_HUB
             // 4. Open inline editor: this contact commits it.
             inline -> DownRoute.CLAIM_INK
-            // 5/6. IMAGE is the only pass-through tool.
-            tool != Tool.IMAGE -> DownRoute.CLAIM_INK
-            else -> DownRoute.PASS_TO_HUB
+            // 5. Every tool reaches its branch (incl. IMAGE: its branch
+            //    consumes on image/handle hit, leaves blank to the hub).
+            else -> DownRoute.CLAIM_INK
         }
     }
 
@@ -80,9 +80,10 @@ class TouchRoutingTest {
             DownRoute.CLAIM_INK,
             routeInitialDown(InputMode.PALM_REJECTION, Tool.ERASER, PointerType.Touch, false, true, false)
         )
-        // IMAGE passes blank paper through, but an open editor still claims.
+        // IMAGE reaches its own branch (hit consumes / blank passes to hub
+        // there); routing it straight to the hub made image drag unreachable.
         assertEquals(
-            DownRoute.PASS_TO_HUB,
+            DownRoute.CLAIM_INK,
             routeInitialDown(InputMode.FREE, Tool.IMAGE, PointerType.Touch, false, false, false)
         )
         assertEquals(
