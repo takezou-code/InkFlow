@@ -55,7 +55,7 @@ fun IosSettingsScreen(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        SettingsBar(contentColor, onBack)
+        SettingsBar(isDark, contentColor, onBack)
 
         Column(
             modifier = Modifier
@@ -125,11 +125,11 @@ fun IosSettingsScreen(
 }
 
 @Composable
-private fun SettingsBar(contentColor: Color, onBack: () -> Unit) {
+private fun SettingsBar(isDark: Boolean, contentColor: Color, onBack: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .fauxGlassPanel(isDark = false, shape = RoundedCornerShape(18.dp))
+            .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(20.dp))
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

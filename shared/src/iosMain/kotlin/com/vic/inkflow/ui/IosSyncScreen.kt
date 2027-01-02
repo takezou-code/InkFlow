@@ -90,15 +90,15 @@ fun IosSyncScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(22.dp))
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(20.dp))
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                    .glassClickable(onClick = onBack, shape = RoundedCornerShape(12.dp))
-                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                    .glassClickable(onClick = onBack, shape = RoundedCornerShape(10.dp))
+                    .padding(4.dp)
             ) {
                 Icon(
                     com.vic.inkflow.ui.theme.InkIcons.ChevronLeft,
@@ -106,14 +106,14 @@ fun IosSyncScreen(
                     tint = DefaultAccentColor,
                     modifier = Modifier.size(20.dp)
                 )
-                Text(IosStrings.back, color = DefaultAccentColor, fontSize = 15.sp)
+                Text(IosStrings.back, color = DefaultAccentColor, fontSize = 14.sp)
             }
             Text(
                 text = IosStrings.syncTitle,
                 color = contentColor,
-                fontSize = 17.sp,
+                fontSize = 16.sp,
                 fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(start = 16.dp)
+                modifier = Modifier.padding(start = 12.dp)
             )
         }
 
@@ -124,10 +124,10 @@ fun IosSyncScreen(
         SyncField(IosStrings.noteUri, docUri, isDark, contentColor) { docUri = it }
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            SyncAction(if (busy) IosStrings.working else IosStrings.connect, contentColor, isDark, Modifier.weight(1f)) {
+            SyncAction(if (busy) IosStrings.working else IosStrings.connect, contentColor, isDark, Modifier.weight(1f), com.vic.inkflow.ui.theme.InkIcons.Sync) {
                 if (!busy) scope.launch { run() }
             }
-            SyncAction(IosStrings.push, DefaultAccentColor, isDark, Modifier.weight(1f)) {
+            SyncAction(IosStrings.push, DefaultAccentColor, isDark, Modifier.weight(1f), com.vic.inkflow.ui.theme.InkIcons.ArrowUp) {
                 if (!busy && docUri.isNotBlank()) {
                     onPushNote(
                         host.trim(),
@@ -139,12 +139,12 @@ fun IosSyncScreen(
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            SyncAction(IosStrings.pull, DefaultAccentColor, isDark, Modifier.weight(1f)) {
+            SyncAction(IosStrings.pull, DefaultAccentColor, isDark, Modifier.weight(1f), com.vic.inkflow.ui.theme.InkIcons.Download) {
                 if (!busy && docUri.isNotBlank()) {
                     onPullDoc(host.trim(), port.trim().toIntOrNull() ?: 53531, psk.trim(), docUri.trim())
                 }
             }
-            SyncAction(IosStrings.pullInk, DefaultAccentColor, isDark, Modifier.weight(1f)) {
+            SyncAction(IosStrings.pullInk, DefaultAccentColor, isDark, Modifier.weight(1f), com.vic.inkflow.ui.theme.InkIcons.Pen) {
                 if (!busy && docUri.isNotBlank()) {
                     onPullStrokes(host.trim(), port.trim().toIntOrNull() ?: 53531, psk.trim(), docUri.trim())
                 }
@@ -172,16 +172,22 @@ private fun SyncAction(
     color: androidx.compose.ui.graphics.Color,
     isDark: Boolean,
     modifier: Modifier = Modifier,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
     onClick: () -> Unit
 ) {
     Box(
         modifier = modifier
-            .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(16.dp))
-            .glassClickable(onClick = onClick, shape = RoundedCornerShape(16.dp))
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(14.dp))
+            .glassClickable(onClick = onClick, shape = RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 11.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(label, color = color, fontSize = 14.sp)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (icon != null) {
+                Icon(icon, contentDescription = label, tint = color, modifier = Modifier.size(17.dp))
+            }
+            Text(label, color = color, fontSize = 13.sp)
+        }
     }
 }
 

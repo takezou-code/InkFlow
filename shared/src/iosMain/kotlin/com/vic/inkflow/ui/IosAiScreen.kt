@@ -73,15 +73,15 @@ fun IosAiScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(22.dp))
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .fauxGlassPanel(isDark = isDark, shape = RoundedCornerShape(20.dp))
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                    .glassClickable(onClick = onBack, shape = RoundedCornerShape(12.dp))
-                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                    .glassClickable(onClick = onBack, shape = RoundedCornerShape(10.dp))
+                    .padding(4.dp)
             ) {
                 Icon(
                     com.vic.inkflow.ui.theme.InkIcons.ChevronLeft,
@@ -89,14 +89,14 @@ fun IosAiScreen(
                     tint = DefaultAccentColor,
                     modifier = Modifier.size(20.dp)
                 )
-                Text(IosStrings.back, color = DefaultAccentColor, fontSize = 15.sp)
+                Text(IosStrings.back, color = DefaultAccentColor, fontSize = 14.sp)
             }
             Text(
                 text = IosStrings.aiTitle,
                 color = contentColor,
-                fontSize = 17.sp,
+                fontSize = 16.sp,
                 fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(start = 16.dp)
+                modifier = Modifier.padding(start = 12.dp)
             )
         }
 
